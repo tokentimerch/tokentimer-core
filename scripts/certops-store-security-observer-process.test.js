@@ -4,9 +4,6 @@ const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createHash, generateKeyPairSync, randomBytes, sign, verify } = require("node:crypto");
 const { once } = require("node:events");
-const fs = require("node:fs/promises");
-const os = require("node:os");
-const path = require("node:path");
 const { test } = require("node:test");
 const { openStoreSecurityObserverProcess, openStoreCngObserverProcess, StoreAuditRetentionError, StoreAuditStartupError } =
   require("../infra/certops-adcs/store-security-observer-process.cjs");
@@ -39,35 +36,14 @@ test("calibration frames the exact benign Windows marker for the original audit 
   }
 });
 
-// The Windows 2025 runner misses the 600ms flush budget when these disk readers overlap.
-let diskReaders = Promise.resolve();
-const diskGates = new WeakMap();
-
-async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, startupFailure,
-  leaseAgeMs = 60000, afterStartup = {}, memoryRetention = false, traceEvent, captureEarlyStartupPeer, baselineAsBuffer = false } = {}) {
-  let gate = diskGates.get(t);
-  if (!gate) {
-    let releaseDisk;
-    const finished = new Promise(resolve => { releaseDisk = resolve; });
-    const previous = diskReaders;
-    diskReaders = finished;
-    t.after(releaseDisk);
-    gate = previous;
-    diskGates.set(t, gate);
-  }
-  await gate;
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-security-reader-proof-"));
-  t.after(async () => {
-    for (const name of await fs.readdir(dir)) {
-      assert.match(name, /^[a-f0-9]{64}\.bin$/);
-      await fs.unlink(path.join(dir, name));
-    }
-    await fs.rmdir(dir);
-  });
+async function setup(t, corruptReadback, { cng = false, changedFields = {}, beforeArm = false, backlog = 0, failedFlush, stalledFlush, startupFailure,
+  leaseAgeMs = 60000, afterStartup = {}, traceEvent, captureEarlyStartupPeer, baselineAsBuffer = false } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const storeId = sha(keys.publicKey.export({ type: "spki", format: "der" }));
   const flushStarted = Promise.withResolvers();
-  const retainedFixtureBytes = memoryRetention ? new Map() : undefined;
+  // In memory: the reader allows 600 ms for each receipt, and a disk flush on a
+  // busy Windows runner can take longer. The lab store has its own flush tests.
+  const retainedFixtureBytes = new Map();
   let startupComplete = false;
   const store = {
     publicKey: keys.publicKey,
@@ -75,26 +51,20 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
       signal.throwIfAborted();
       if (startupComplete && afterStartup.delivery === "flush") throw new Error("fixture-private-detail");
       if (failedFlush) throw failedFlush;
+      if (stalledFlush) await new Promise(() => {});
       if (startupFailure === "stderr-pending") {
         flushStarted.resolve();
         await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
       }
       assert.equal(sha(bytes), contentSha256);
-      if (retainedFixtureBytes) {
-        assert.ok(!retainedFixtureBytes.has(contentSha256));
-        retainedFixtureBytes.set(contentSha256, Buffer.from(bytes));
-      } else {
-        const file = await fs.open(path.join(dir, contentSha256 + ".bin"), "wx");
-        try { await file.writeFile(bytes); await file.sync(); }
-        finally { await file.close(); }
-      }
+      assert.ok(!retainedFixtureBytes.has(contentSha256));
+      retainedFixtureBytes.set(contentSha256, Buffer.from(bytes));
       return { receiptId: contentSha256, contentSha256, storeId, flushCompleted: true };
     },
     async readBack({ receiptId, nonce, maxBytes, signal }) {
+      signal.throwIfAborted();
       if (startupComplete && afterStartup.delivery === "readback") throw new Error("fixture-private-detail");
-      const bytes = retainedFixtureBytes
-        ? Buffer.from(retainedFixtureBytes.get(receiptId))
-        : await fs.readFile(path.join(dir, receiptId + ".bin"), { signal });
+      const bytes = Buffer.from(retainedFixtureBytes.get(receiptId));
       assert.ok(bytes.length <= maxBytes);
       const proof = Buffer.from(JSON.stringify({ receiptId, storeId, nonce, contentSha256: sha(bytes) }));
       return { bytes, signature: sign(null, proof, keys.privateKey) };
@@ -214,10 +184,12 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
   const ended = new Promise((resolve) => child.once("close", resolve));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await ended; });
   const owner = new AbortController();
-  // Real disk flushes across 12+ backlog frames on Windows 2025 CI exceed 8s.
   const options = { signal: AbortSignal.timeout(30000) };
+  // The child can answer an acknowledgement before the write callback runs here.
+  let retainedWritten;
   const backlogRetained = backlog ? once(child, "message", options).then(([notice]) => {
     assert.equal(notice, "backlog-retained");
+    return retainedWritten;
   }) : undefined;
   let startupRequests = 0;
   const writeFrame = child.stdin.write.bind(child.stdin);
@@ -227,6 +199,12 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
     if (kind === "retained" && startupComplete && afterStartup.delivery === "ack") {
       queueMicrotask(() => args.at(-1)(new Error("fixture-private-detail")));
       return true;
+    }
+    if (kind === "retained") {
+      const written = Promise.withResolvers();
+      retainedWritten = written.promise;
+      const onWritten = args.pop();
+      args.push(error => { onWritten(error); written.resolve(); });
     }
     return writeFrame(frame, ...args);
   };
@@ -276,7 +254,7 @@ async function setup(t, corruptReadback, { cng = false, changedFields = {}, befo
 const acmeContainer = jobId => buildEnrollmentContainerName(storeEnrollmentLockId(jobId));
 
 async function establishNamedCngReader(t, afterStartup = {}) {
-  const run = await setup(t, false, { cng: true, memoryRetention: true, afterStartup });
+  const run = await setup(t, false, { cng: true, afterStartup });
   const { source, options } = run;
   await source.arm(protectedBinding, options);
   await source.closeAndPublishWindow(protectedBinding, options);
@@ -408,7 +386,7 @@ test("reports only a bounded first post-startup cause of the original reader end
     ["delivery", "ack-write", { afterStartup: { delivery: "ack" } }],
   ]) {
     await t.test(action + " " + expected, async t => {
-      const run = await setup(t, false, { cng: true, memoryRetention: true, ...settings });
+      const run = await setup(t, false, { cng: true, ...settings });
       const { source, options } = run;
       await source.arm(protectedBinding, options);
       await source.closeAndPublishWindow(protectedBinding, options);
@@ -483,14 +461,12 @@ test("cancelled backlog catch-up refuses startup without an exact retained marke
 });
 
 test("a stopped pre-marker prefix keeps child, framing and catch-up failures distinct", async t => {
-  // Classification only. Disk flush latency can spend the 600ms receipt window
-  // and report retention before the injected child, framing, or catch-up failure.
   for (const [failure, expected] of [
     ["exit", "startup-child-exit"], ["stderr", "startup-child-stderr-ack-written"],
     ["framing", "startup-framing"], ["timeout", "startup-catchup-timeout"],
   ]) {
     const { source, options, backlogRetained, startupRequests, published, failStartup } =
-      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure, memoryRetention: true });
+      await setup(t, false, { backlog: failure === "exit" ? 131 : 1, startupFailure: failure });
     await source.arm(protectedBinding, options);
     const timeout = new AbortController();
     const pending = source.closeAndPublishWindow(protectedBinding, { signal: AbortSignal.any([options.signal, timeout.signal]) });
@@ -584,7 +560,7 @@ test("distinguishes ending ACK, named events, publication and cursor after the r
 
 test("a mismatched signed readback cancels the original reader before any startup claim", async (t) => {
   for (const corruption of ["bytes", "signature"]) {
-    const { source, options, published } = await setup(t, corruption, { memoryRetention: true });
+    const { source, options, published } = await setup(t, corruption);
     await source.arm(protectedBinding, options);
     await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
       error instanceof StoreAuditRetentionError && error.step === "receipt-readback" &&
@@ -606,6 +582,17 @@ test("a failed first write is distinguished from readback and never publishes a 
   assert.equal(source.reader.signal.aborted, true);
 });
 
+test("a stalled write closes the original reader when its receipt window ends", async t => {
+  const { source, options, published, startupRequests } = await setup(t, false, { stalledFlush: true });
+  await source.arm(protectedBinding, options);
+  await assert.rejects(source.closeAndPublishWindow(protectedBinding, options), error =>
+    error instanceof StoreAuditRetentionError && error.step === "receipt-flush" &&
+    error.startupStep === "receipt-flush-window");
+  assert.equal(startupRequests(), 0);
+  assert.equal(published(), undefined);
+  assert.equal(source.reader.signal.aborted, true);
+});
+
 test("the CNG startup diagnostic preserves the original reader failure category and never acknowledges a failed flush", async t => {
   const failedFlush = new StoreAuditWriteError("http-status", new Error("fixture private response"));
   const { source, options, published, startupRequests } = await setup(t, false, { cng: true, failedFlush });
@@ -620,7 +607,7 @@ test("the CNG startup diagnostic preserves the original reader failure category 
 
 test("independent CNG child advances only on its armed absent machine-key Open", async t => {
   const timeline = [];
-  const { source, options, readBack } = await setup(t, false, { cng: true, memoryRetention: true, traceEvent: event => timeline.push(event) });
+  const { source, options, readBack } = await setup(t, false, { cng: true, traceEvent: event => timeline.push(event) });
   await source.arm(protectedBinding, options);
   await source.closeAndPublishWindow(protectedBinding, options);
   const confirmed = timeline.find(event => event.event === "reader-startup-reply");

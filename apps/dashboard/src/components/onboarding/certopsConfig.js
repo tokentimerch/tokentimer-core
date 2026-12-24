@@ -238,6 +238,12 @@ export function windowsCredentialAclCommand(credentialsFile) {
 }
 
 /**
+ * verify-agent.ps1 creates this folder only after every check has passed, so
+ * the installation commands find nothing before the package is verified.
+ */
+export const WINDOWS_INSTALLER = String.raw`& "$env:ProgramFiles\TokenTimerAgentPackage-${AGENT_PACKAGE_VERSION}\package\scripts\install-agent.ps1"`;
+
+/**
  * Install command without the bootstrap token. The installer prompts for the
  * token, so it never lands in shell history or in this app's state.
  */
@@ -266,7 +272,7 @@ export function buildInstallCommand({
     ];
     if (caBundle) parts.push(`--ca-bundle ${psQuote(caBundle)}`);
     if (insecureLoopback) parts.push('--allow-insecure-local-http');
-    return `.\\scripts\\install-agent.ps1 \`\n  ${parts.join(' `\n  ')}`;
+    return `${WINDOWS_INSTALLER} \`\n  ${parts.join(' `\n  ')}`;
   }
   const flags = [
     `--api-url ${shQuote(apiUrl)}`,
@@ -336,9 +342,9 @@ export const REGISTRATION_NOTES = [
 // --write-path only applies to the Linux service sandbox. The Windows
 // installer takes the flag for parity but does not use it.
 export const WINDOWS_REGISTRATION_NOTES = [
-  `On the server, download the generic agent archive for TokenTimer ${AGENT_PACKAGE_VERSION}. Verify the archive, including windows-authenticode.json, before extracting it: the commands below check its SHA-256 checksum and the Authenticode signature of every Windows program and script. Use an empty folder owned by Administrators or SYSTEM, and system Node.js 22 or 24 installed machine-wide in a location only Administrators can change.`,
-  'Extract it and open an elevated PowerShell in the extracted folder, the one that contains scripts\\install-agent.ps1.',
-  'Run the install command below from that folder. Add --dry-run first to see what it will change.',
+  `On the server, download the files of TokenTimer ${AGENT_PACKAGE_VERSION} into a new folder.`,
+  'Check them with verify-agent.ps1. It extracts the package, which contains scripts\\install-agent.ps1, only if every check passes.',
+  'Run the install command below. Add --dry-run first to see what it will change.',
   'The installer asks for the bootstrap token with a hidden prompt: paste the token there. Do not put it on the command line.',
 ];
 
@@ -346,118 +352,54 @@ export function registrationNotesFor(os) {
   return os === 'windows' ? WINDOWS_REGISTRATION_NOTES : REGISTRATION_NOTES;
 }
 
-/**
- * Verifies the Windows files of an extracted generic archive against the
- * signed-file receipt beside it. Run from inside the package directory, after
- * the archive checksum matched. Same check as the install runbook ("Verify the
- * archive"). String.raw keeps the PowerShell backslashes exact.
- */
-export const WINDOWS_AUTHENTICODE_CHECK = String.raw`$receipt = Get-Content -LiteralPath ..\windows-authenticode.json -Raw | ConvertFrom-Json
-if ($receipt.status -ne 'passed' -or !$receipt.files.Count) { throw 'Missing signature evidence' }
-$expected = @{}
-foreach ($entry in $receipt.files) { $expected.Add($entry.path, $entry) }
-$root = (Get-Item -LiteralPath .).FullName
-foreach ($file in (Get-ChildItem -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.ps1' })) {
-    $path = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
-    $entry = $expected[$path]
-    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
-    if (!$entry -or $sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or !$sig.TimeStamperCertificate) {
-        throw "Unexpected file or invalid timestamped signature: $path"
-    }
-    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-    $cert = [IO.MemoryStream]::new($sig.SignerCertificate.RawData)
-    try { $publisher = (Get-FileHash -InputStream $cert -Algorithm SHA256).Hash } finally { $cert.Dispose() }
-    if ($hash -ine $entry.sha256 -or $publisher -ine $entry.publisherSha256) { throw "Digest or publisher mismatch: $path" }
-    $expected.Remove($path)
-}
-if ($expected.Count) { throw "Missing signed files: $($expected.Keys -join ', ')" }
-'All Windows files match the release receipt.'`;
-
-export function buildWindowsPackageLinks() {
-  const base = `${AGENT_RELEASE_BASE}/v${AGENT_PACKAGE_VERSION}`;
-  const archive = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`;
+export function buildWindowsPackageLinks(version = AGENT_PACKAGE_VERSION) {
+  const archive = `tokentimer-agent-${version}.tgz`;
+  const inventory = `tokentimer-agent-${version}.inventory.json`;
   return [
-    { label: 'Agent archive', url: `${base}/${archive}` },
-    { label: 'SHA-256 checksum', url: `${base}/${archive}.sha256` },
-    {
-      label: 'Windows signature receipt',
-      url: `${base}/windows-authenticode.json`,
-    },
-  ];
+    ['Verification script', 'verify-agent.ps1'],
+    ['Agent archive', archive],
+    ['SHA-256 checksum', `${archive}.sha256`],
+    ['Windows signature receipt', 'windows-authenticode.json'],
+    ['File inventory', inventory],
+    ['Inventory signature', `${inventory}.p7`],
+  ].map(([label, file]) => ({
+    label,
+    file,
+    url: `${AGENT_RELEASE_BASE}/v${version}/${file}`,
+  }));
 }
 
-/** Separate Windows steps, run in order in the same elevated PowerShell. */
-export function buildWindowsPackageSteps() {
-  const download = [
-    '& {',
-    "$ErrorActionPreference = 'Stop'",
-    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
-    `$Version = '${AGENT_PACKAGE_VERSION}'`,
-    `$Base = "${AGENT_RELEASE_BASE}/v$Version"`,
-    '$Archive = "tokentimer-agent-$Version.tgz"',
-    'Invoke-WebRequest "$Base/$Archive" -OutFile $Archive',
-    'Invoke-WebRequest "$Base/$Archive.sha256" -OutFile "$Archive.sha256"',
-    'Invoke-WebRequest "$Base/windows-authenticode.json" -OutFile windows-authenticode.json',
-    '}',
-  ].join('\n');
-  const verifyAndExtract = [
-    '& {',
-    "$ErrorActionPreference = 'Stop'",
-    '$global:TtArchiveVerified = $false; $global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
-    `$Version = '${AGENT_PACKAGE_VERSION}'`,
-    '$Archive = "tokentimer-agent-$Version.tgz"',
-    String.raw`$Expected = ((Get-Content "$Archive.sha256" -Raw).Trim() -split '\s+')[0]`,
-    '$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash',
-    "if ($Expected -notmatch '^[a-fA-F0-9]{64}$' -or $Actual -ine $Expected) { throw 'Agent archive checksum mismatch' }",
-    '$receipt = Get-Content -LiteralPath windows-authenticode.json -Raw | ConvertFrom-Json',
-    "if ($receipt.status -ne 'passed' -or $receipt.archiveSha256 -ine $Actual -or $receipt.version -ne $Version) { throw 'Signature receipt does not match this archive' }",
-    '$ReceiptPath = (Resolve-Path -LiteralPath windows-authenticode.json).Path',
-    '$ReceiptHash = (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash',
-    "if (Test-Path package) { throw 'Use an empty folder; package already exists' }",
-    'tar -xzf $Archive',
-    "if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed; stop and inspect the folder' }",
-    'Set-Location package',
-    '$global:TtVerifiedPackage = (Get-Location).Path',
-    '$global:TtVerifiedReceipt = $ReceiptPath; $global:TtVerifiedReceiptHash = $ReceiptHash',
-    '$global:TtArchiveVerified = $true',
-    '}',
-  ].join('\n');
-  const authenticode = [
-    '& {',
-    "$ErrorActionPreference = 'Stop'",
-    '$global:TtSignatureVerified = $false; $global:TtDryRunPassed = $false',
-    "if (-not $TtArchiveVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Return to the exact package extracted by the archive check' }",
-    '$ReceiptPath = (Resolve-Path -LiteralPath ..\\windows-authenticode.json).Path',
-    "if ($ReceiptPath -ine $TtVerifiedReceipt -or (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash -ine $TtVerifiedReceiptHash) { throw 'The signature receipt changed; stop and repeat verification' }",
-    WINDOWS_AUTHENTICODE_CHECK,
-    '$global:TtSignatureVerified = $true',
-    '}',
-  ].join('\n');
-  return { download, verifyAndExtract, authenticode };
-}
-
-/** Keep both Windows entry points gated on the same verified package. */
-export function buildWindowsInstallCommands(command) {
-  const guard =
-    "if (-not $TtSignatureVerified -or $TtVerifiedPackage -cne (Get-Location).Path) { throw 'Complete the signature check in this folder first' }";
+/**
+ * Same commands as the install runbook ("Verify the archive"). The script is
+ * signed, so its signature is checked before it runs.
+ */
+export function buildWindowsPackageSteps(version = AGENT_PACKAGE_VERSION) {
+  const files = buildWindowsPackageLinks(version).map(({ file }) => file);
   return {
-    dryRun: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\n$global:TtDryRunPassed = $false\n${command} --dry-run\nif ($LASTEXITCODE -ne 0) { throw 'Dry run failed; stop and review its output' }\n$global:TtDryRunPassed = $true\n}`,
-    install: `& {\n$ErrorActionPreference = 'Stop'\n${guard}\nif (-not $TtDryRunPassed) { throw 'Complete the dry run first' }\n${command}\n}`,
+    download: [
+      `$release = '${AGENT_RELEASE_BASE}/v${version}'`,
+      '$files = @(',
+      files.map(file => `  '${file}'`).join('\n'),
+      ')',
+      'foreach ($file in $files) { Invoke-WebRequest "$release/$file" -OutFile $file -UseBasicParsing }',
+    ].join('\n'),
+    checkSigner:
+      'Get-AuthenticodeSignature .\\verify-agent.ps1 | Format-List Status, SignerCertificate',
+    checkPackage: `.\\verify-agent.ps1 -Version ${version}`,
   };
 }
 
 /**
- * Download, checksum, receipt check and extract the generic agent archive. The
- * Windows command is the generic signed archive only: the bundled package and
- * its launcher are under qualification and are never offered here. Same
- * commands as the install runbook ("Verify the archive").
+ * Download, check and extract the generic agent archive. Windows gets the
+ * generic signed archive only: the bundled package and its launcher are under
+ * qualification and are never offered here.
  */
-export function buildPackageCommand(os) {
+export function buildPackageCommand(os, version = AGENT_PACKAGE_VERSION) {
   if (os === 'windows') {
-    return Object.values(buildWindowsPackageSteps()).join('\n');
+    return Object.values(buildWindowsPackageSteps(version)).join('\n');
   }
   return [
-    `VERSION="${AGENT_PACKAGE_VERSION}"`,
+    `VERSION="${version}"`,
     `BASE_URL="${AGENT_RELEASE_BASE}/v\${VERSION}"`,
     'TARBALL="tokentimer-agent-${VERSION}.tgz"',
     'curl -fsSL -O "${BASE_URL}/${TARBALL}" &&',

@@ -1,6 +1,6 @@
 # Azure inventory authentication
 
-Use this guide for a manual import into Core. Match the permissions below to the inventory you want to scan. After the scan, compare a known item's name and expiration with the source before importing it. For scheduled scans, see [Core auto-sync](../AUTO_SYNC.md).
+Use this guide for a manual import into Core. Match the permissions below to the inventory you want to scan. After the scan, compare a known item's name and expiration with the source before importing it. To call the scan and import API from a terminal or your own scheduler, [use a workspace automation token](../MANUAL_INTEGRATION_SCANS.md). Core does not offer built-in schedules for Azure.
 
 Azure Key Vault and Microsoft Entra (Azure AD) inventory scans accept either
 a pasted access token or an Entra app (`authMethod: client_credentials`,

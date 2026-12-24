@@ -237,6 +237,7 @@ async function runActivationFault({
       "USERPROFILE",
       "APPDATA",
       "LOCALAPPDATA",
+      "PSModuleAnalysisCachePath",
     ]
       .filter((key) => process.env[key] !== undefined)
       .map((key) => [key, process.env[key]]),
