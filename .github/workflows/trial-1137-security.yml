@@ -1,0 +1,41 @@
+name: Trial 1137 security
+on:
+  push:
+    branches: [test/024-1137-security]
+permissions:
+  contents: read
+jobs:
+  egress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
+          cache: false
+      - run: command -v strace || { sudo apt-get update -q && sudo apt-get install -yq strace; }
+      - run: |
+          set -euo pipefail
+          CERTOPS_REVOCATION_TEST_IP=$(hostname -I | tr ' ' '\n' | awk '!ip && /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ { ip = $0 } END { if (!ip) exit 1; print ip }')
+          echo "CERTOPS_REVOCATION_TEST_IP=$CERTOPS_REVOCATION_TEST_IP" >> "$GITHUB_ENV"
+      - run: cd packages/agent/reference/observed-revocation && go vet ./... && go test -count=1 -v ./...
+      - run: bash trial/egress.sh
+  private-ca:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['openbao/openbao:latest', 'hashicorp/vault:latest']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash trial/openbao.sh "$(hostname -I | awk '{print $1}')" "${{ matrix.image }}"
