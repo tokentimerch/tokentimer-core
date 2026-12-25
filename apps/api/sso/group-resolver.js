@@ -264,7 +264,8 @@ async function applyResolution({
                   OR ($5 AND m.system_admin_grant IS DISTINCT FROM 'created' AND t.origin = 'created'))))`,
         [userId, wsIds, grantOrigins, slug, resolution.strictSync === true],
       );
-      // An existing row is older than this grant, so losing the role never deletes it.
+      // An existing row is older than this grant, so losing the role restores it. Strict sync
+      // would have removed a row without a mapping, so that one goes away with the role.
       const grantQuery = await client.query(
         `INSERT INTO workspace_memberships
            (user_id, workspace_id, role, invited_by, source, source_provider_slug, system_admin_grant)
@@ -276,7 +277,8 @@ async function applyResolution({
                source_provider_slug = EXCLUDED.source_provider_slug,
                system_admin_grant = CASE
                  WHEN EXCLUDED.system_admin_grant IS NOT NULL
-                   AND workspace_memberships.role = 'viewer' THEN 'raised'
+                   AND workspace_memberships.role = 'viewer'
+                   THEN CASE WHEN $6 THEN EXCLUDED.system_admin_grant ELSE 'raised' END
                END
            WHERE (
              workspace_memberships.source = 'sso'
@@ -284,7 +286,7 @@ async function applyResolution({
              AND workspace_memberships.role IS DISTINCT FROM EXCLUDED.role
            )
          RETURNING workspace_id, role AS new_role, xmax = 0 AS inserted`,
-        [userId, wsIds, roles, slug, grantOrigins],
+        [userId, wsIds, roles, slug, grantOrigins, resolution.strictSync === true],
       );
       for (const row of grantQuery.rows) {
         appliedGrants.push({

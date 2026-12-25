@@ -538,6 +538,18 @@ it("removes access that strict sync would have removed without the system admin 
     assert.deepEqual(await access(), { manager: null, viewer: null, unmapped: null });
   }));
 
+it("removes mapped access that ends at the sign-in that grants the role, only under strict sync", async () => {
+  for (const [userId, strictSync, left] of [[39, true, null], [40, false, "viewer/sso"]]) {
+    await withSystemAdminProvider(userId, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+      await apply(await resolve({ strictSync }));
+      await apply(await resolve({ strictSync, idpGroups: ["platform"] }));
+      assert.deepEqual(await access(), everyWorkspace);
+      await setSystemAdmin(false);
+      assert.equal((await access()).viewer, left);
+    });
+  }
+});
+
 it("gives only mapped access when nothing grants the system admin role any more", () =>
   withSystemAdminProvider(36, ["team"], async ({ resolve, apply, access }) => {
     await pool.query("UPDATE users SET is_admin = TRUE, is_admin_manual = FALSE WHERE id = 36");
