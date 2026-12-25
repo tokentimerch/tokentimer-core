@@ -134,6 +134,12 @@ jobs:
           }
           Get-Content "$env:RUNNER_TEMP/api.err.log" -Tail 60
           throw 'API did not answer'
+      - name: Probe the API and show its logs
+        if: always()
+        run: |
+          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:4000/api/csrf-token'; "csrf status $($r.StatusCode)" } catch { "csrf probe: $($_.Exception.Message)" }
+          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:4000/'; "root status $($r.StatusCode)" } catch { "root probe: $($_.Exception.Message)" }
+          foreach ($f in 'api.log', 'api.err.log') { "--- $f"; Get-Content -LiteralPath "$env:RUNNER_TEMP/$f" -Tail 80 -ErrorAction SilentlyContinue }
       - name: Start the dashboard
         run: |
           $ErrorActionPreference = 'Stop'

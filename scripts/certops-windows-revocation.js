@@ -431,4 +431,8 @@ async function openBrowser(fixture, register) {
 }
 
 module.exports = { main };
-if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch((error) => {
+  // Undici reports network failures only through their cause.
+  console.error(error.message, error.cause ? `cause: ${error.cause.code || ""} ${error.cause.message || error.cause}` : "");
+  process.exitCode = 1;
+});
