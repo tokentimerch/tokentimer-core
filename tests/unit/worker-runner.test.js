@@ -520,7 +520,7 @@ describe("worker runner helpers", () => {
     assert.equal(result.status, "failed");
     assert.equal(result.error, error);
     assert.deepEqual(entries, [
-      ["worker-runner-job-failure", { worker: "test-worker", trigger: "manual", durationMs: 0 }],
+      ["worker-runner-job-failure", { worker: "test-worker", trigger: "manual", durationMs: 0, errorType: "Error" }],
     ]);
   });
 

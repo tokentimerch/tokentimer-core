@@ -27,6 +27,7 @@ import alertEligibility from "@tokentimer/alert-eligibility";
 import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deliveryWindow.js";
 import crypto from "node:crypto";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger, runWorkerJob } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
@@ -3201,8 +3202,8 @@ async function deliverAlerts({
                       });
                       try {
                         endTimerWA();
-                      } catch {
-                        logger.warn("WhatsApp operation failed");
+                      } catch (error) {
+                        logger.warn("WhatsApp operation failed", failureMetadata(error));
                       }
                       try {
                         cDelivery
@@ -3287,8 +3288,8 @@ async function deliverAlerts({
                       JSON.stringify({ group_id: groupIdUsed }),
                     ],
                   );
-                } catch {
-                  logger.warn("WhatsApp operation failed");
+                } catch (error) {
+                  logger.warn("WhatsApp operation failed", failureMetadata(error));
                 }
                 try {
                   cDelivery
@@ -3328,8 +3329,8 @@ async function deliverAlerts({
                     e.message,
                   ],
                 );
-              } catch {
-                logger.warn("WhatsApp operation failed");
+              } catch (error) {
+                logger.warn("WhatsApp operation failed", failureMetadata(error));
               }
               try {
                 cDelivery.labels("whatsapp", "whatsapp", "failed").inc();
@@ -3570,8 +3571,8 @@ async function deliverAlerts({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch {
-              logger.warn("WhatsApp operation failed");
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const failedChannels = deliveryOutcome.channels;
@@ -3614,8 +3615,8 @@ async function deliverAlerts({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch {
-              logger.warn("WhatsApp operation failed");
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const terminalRes = await client.query(

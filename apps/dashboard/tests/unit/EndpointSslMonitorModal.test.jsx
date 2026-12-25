@@ -50,7 +50,7 @@ const monitor = {
   last_health_check_at: '2026-11-19T08:00:00Z',
 };
 
-function renderMonitor(overrides) {
+function renderMonitor(overrides, props) {
   listMonitors.mockResolvedValue({
     data: { items: [{ ...monitor, ...overrides }] },
   });
@@ -62,6 +62,7 @@ function renderMonitor(overrides) {
           onClose={vi.fn()}
           contactGroups={[]}
           TOKEN_CATEGORIES={[]}
+          {...props}
         />
       </DashboardThemeProvider>
     </ChakraProvider>
@@ -150,6 +151,51 @@ describe.each([
     }
   );
 });
+
+it.each([
+  [
+    'an HTTP failure',
+    { status: 'unhealthy', statusCode: 503, error: 'HTTP 503' },
+    'Endpoint returned HTTP 503.',
+  ],
+  [
+    'an unreachable endpoint',
+    { status: 'error', statusCode: null, error: 'Request timeout' },
+    'The endpoint check failed: Request timeout.',
+  ],
+])(
+  'gives the cause and the request reference after %s',
+  async (_name, data, cause) => {
+    breakpoint.mockReturnValue(true);
+    renderMonitor();
+    postRequest.mockResolvedValueOnce({
+      data: { ...data, responseMs: 12 },
+      headers: { 'x-request-id': requestReference },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        `${cause} Verify the endpoint is reachable from TokenTimer, then check again. Request reference ${requestReference}.`
+      )
+    );
+  }
+);
+
+it.each([
+  ['a manager', { showDiagnostics: true }, 'unhealthy', true],
+  ['a viewer', { showDiagnostics: false }, 'unhealthy', false],
+  ['a healthy monitor', { showDiagnostics: true }, 'healthy', false],
+])(
+  'limits the monitor reference to failures that the user can act on: %s',
+  async (_name, props, status, visible) => {
+    breakpoint.mockReturnValue(false);
+    renderMonitor({ last_health_status: status }, props);
+    expect(await screen.findByText(status)).toBeVisible();
+    const reference = screen.queryByText(/Monitor reference monitor-1/);
+    if (visible) expect(reference).toBeVisible();
+    else expect(reference).not.toBeInTheDocument();
+  }
+);
 
 it('gives a recovery step when the endpoint check has no HTTP response', async () => {
   breakpoint.mockReturnValue(true);

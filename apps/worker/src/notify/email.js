@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "url";
+import { failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 import { sanitizeAutoSyncLocation } from "../shared/autoSyncLocation.js";
@@ -833,6 +834,7 @@ export async function sendEmailNotification({
               code,
               error,
               accountIndex: i + 1,
+              ...failureMetadata(e),
             }),
           );
         } catch (_err) {
@@ -918,6 +920,7 @@ export async function sendEmailNotification({
                   code,
                   error,
                   source: "database",
+                  ...failureMetadata(e),
                 }),
               );
             } catch (_err) {

@@ -1,7 +1,7 @@
 import pg from "pg";
 import fs from "fs";
 import { createRequire } from "module";
-import { recordConnectionFailure } from "./db-failure.js";
+import { recordConnectionFailure } from "./failure-metadata.js";
 
 const require = createRequire(import.meta.url);
 try {

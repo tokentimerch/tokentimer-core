@@ -1,4 +1,5 @@
 import { withClient } from "./db.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger, runWorkerJob } from "./logger.js";
 import {
   sendEmailNotification,
@@ -1096,15 +1097,19 @@ async function deliverWeeklyDigests() {
           row.contributingGroupIds,
         );
 
+        let sendResult = null;
         const outcome = await runOwnedDigestDelivery(client, claimInput, async ({ renew }) => {
           const timer = setInterval(() => {
-            renew().catch(() => {
-              logger.warn("Failed to renew digest delivery lease", digestRef);
+            renew().catch((error) => {
+              logger.warn("Failed to renew digest delivery lease", {
+                ...digestRef,
+                ...failureMetadata(error),
+              });
             });
           }, WEEKLY_DIGEST_LEASE_RENEW_MS);
           if (typeof timer.unref === "function") timer.unref();
           try {
-            return await deliverRecipientDigest({
+            sendResult = await deliverRecipientDigest({
               row,
               ws,
               weekStartDate,
@@ -1113,22 +1118,32 @@ async function deliverWeeklyDigests() {
               webhookByUrl,
               weeklyDigestTemplateSid,
             });
+            return sendResult;
           } catch (err) {
-            logger.error("Digest recipient send failed", digestRef);
+            logger.error("Digest recipient send failed", {
+              ...digestRef,
+              ...failureMetadata(err),
+            });
             return { success: false, uncertain: isUncertainProviderFailure(err) };
           } finally {
             clearInterval(timer);
           }
         });
         if (outcome.completion === "rejected") {
-          logger.warn("Digest delivery rejected", digestRef);
+          logger.warn("Digest delivery rejected", {
+            ...digestRef,
+            ...failureMetadata(sendResult),
+          });
           try {
             cWeeklyDigestSent.labels(row.channel, "failure").inc();
           } catch (_) {}
           continue;
         }
         if (outcome.completion !== "confirmed") {
-          logUnconfirmedDelivery(row, outcome.completion, digestRef);
+          logUnconfirmedDelivery(row, outcome.completion, {
+            ...digestRef,
+            ...failureMetadata(sendResult),
+          });
           continue;
         }
         logger.info("Digest delivery confirmed", digestRef);

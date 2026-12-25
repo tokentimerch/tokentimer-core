@@ -226,7 +226,7 @@ export async function sendWhatsApp({
         result: {
           success: false,
           error: errorMsg,
-          code: errorCode ? String(errorCode) : `HTTP_${status}`,
+          code: /^\d+$/.test(String(errorCode)) ? String(errorCode) : `HTTP_${status}`,
           providerError: data,
         },
       };

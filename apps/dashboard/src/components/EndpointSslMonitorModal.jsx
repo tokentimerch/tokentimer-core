@@ -494,7 +494,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
           [
             data.statusCode
               ? `Endpoint returned HTTP ${data.statusCode}.`
-              : 'The endpoint check failed.',
+              : `The endpoint check failed${data.error ? `: ${data.error}` : ''}.`,
             'Verify the endpoint is reachable from TokenTimer, then check again.',
             reference && `Request reference ${reference}.`,
           ]

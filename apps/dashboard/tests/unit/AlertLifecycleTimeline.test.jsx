@@ -212,6 +212,21 @@ describe('AlertLifecycleTimeline', () => {
     });
   });
 
+  it('keeps the alert reference and its next step from a viewer', async () => {
+    getAlertTimelineMock.mockResolvedValue({
+      items: [event({ error_message: 'Provider unavailable' })],
+      pagination: { hasMore: false },
+    });
+    renderTimeline(<AlertLifecycleTimeline tokenId={17} compact />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Provider unavailable/)).toBeVisible()
+    );
+    expect(screen.queryByText(/Alert reference|Next step/)).toBeNull();
+  });
+
   it('lets the operator reload after an alert history request fails', async () => {
     getAlertTimelineMock
       .mockRejectedValueOnce(

@@ -2409,8 +2409,12 @@ router.post(
         responseMs,
         checkedAt: new Date().toISOString(),
       });
-    } catch {
-      logger.error("Endpoint health check error");
+    } catch (e) {
+      logger.error("Endpoint health check error", {
+        monitorId: req.params.domainId,
+        workspaceId: req.workspace.id,
+        errorCode: e?.code,
+      });
       res.status(500).json({ error: "Health check failed" });
     }
   },

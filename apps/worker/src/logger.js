@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import winston from "winston";
 import logScrubber from "@tokentimer/log-scrub";
-import { databaseFailureMetadata } from "./db-failure.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { cLogError } from "./metrics.js";
 
 const { sanitizeLogRecord } = logScrubber;
@@ -52,7 +52,7 @@ function runWorkerJob(worker, work) {
       logger.info("Worker run finished");
       return result;
     } catch (error) {
-      logger.error("Worker run failed", databaseFailureMetadata(error));
+      logger.error("Worker run failed", failureMetadata(error));
       throw error;
     } finally {
       run.active = false;

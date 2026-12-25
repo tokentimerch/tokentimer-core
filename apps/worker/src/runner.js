@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { pool } from "./db.js";
-import { databaseFailureMetadata } from "./db-failure.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
@@ -453,7 +453,7 @@ export async function runWorkerOnce(
       worker: worker.name,
       trigger,
       durationMs,
-      ...databaseFailureMetadata(error),
+      ...failureMetadata(error),
     });
     if (exitOnError) throw error;
     return { status: "failed", error, durationMs };
@@ -756,7 +756,7 @@ async function main() {
     });
   } catch (error) {
     if (runningOnce) {
-      logger.error("worker-runner-once-failure");
+      logger.error("worker-runner-once-failure", failureMetadata(error));
     } else {
       logger.error("worker-runner-start-failure", { error: error.message });
     }

@@ -11,6 +11,7 @@ import { isAllowedOutboundUrl, OUTBOUND_POLICY_DENIED } from "@tokentimer/config
 import { pool, withClient } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger, runWorkerJob } from "./logger.js";
 import tls from "tls";
 import https from "https";
@@ -66,7 +67,9 @@ function fetchSSLCert(hostname, port = 443) {
     socket.on("error", reject);
     socket.on("timeout", () => {
       socket.destroy();
-      reject(new Error("TLS connection timeout"));
+      reject(
+        Object.assign(new Error("TLS connection timeout"), { code: "ETIMEDOUT" }),
+      );
     });
   });
 }
@@ -101,6 +104,7 @@ function checkHealth(url) {
         status: "error",
         statusCode: null,
         error: err.message,
+        errorCode: failureMetadata(err).errorCode,
         responseMs: Date.now() - startTime,
       });
     });
@@ -110,6 +114,7 @@ function checkHealth(url) {
         status: "error",
         statusCode: null,
         error: "Request timeout",
+        errorCode: "ETIMEDOUT",
         responseMs: Date.now() - startTime,
       });
     });
@@ -285,8 +290,11 @@ async function queueEndpointAlert(
     );
 
     return inserted.rows[0].id;
-  } catch {
-    logger.error("Failed to queue endpoint alert", monitorRef);
+  } catch (error) {
+    logger.error("Failed to queue endpoint alert", {
+      ...monitorRef,
+      ...failureMetadata(error),
+    });
   }
 }
 
@@ -399,8 +407,11 @@ async function checkDueEndpoints() {
           RETURNING id`,
           [id, claimId, CHECK_CLAIM_LEASE_MS],
         );
-      } catch {
-        logger.warn("Failed to renew endpoint check claim", monitorRef);
+      } catch (error) {
+        logger.warn("Failed to renew endpoint check claim", {
+          ...monitorRef,
+          ...failureMetadata(error),
+        });
         continue;
       }
       if (renewed.rows.length === 0) {
@@ -454,8 +465,11 @@ async function checkDueEndpoints() {
               if (!persisted) continue;
               domain.token_id = persisted.tokenId;
             }
-          } catch {
-            logger.warn("Endpoint TLS check failed", monitorRef);
+          } catch (error) {
+            logger.warn("Endpoint TLS check failed", {
+              ...monitorRef,
+              ...failureMetadata(error),
+            });
           }
         }
 
@@ -511,18 +525,27 @@ async function checkDueEndpoints() {
             },
           );
           if (result) {
-            logger.log(health.status === "healthy" ? "info" : "warn", "Endpoint health status saved", {
-              ...monitorRef,
-              status: health.status,
-              statusCode: health.statusCode,
-            });
+            // Warn once per outage: an endpoint can stay down for days.
+            logger.log(
+              result.transition === "down" ? "warn" : "info",
+              "Endpoint health status saved",
+              {
+                ...monitorRef,
+                status: health.status,
+                statusCode: health.statusCode,
+                errorCode: health.errorCode,
+              },
+            );
             if (result.alertId) {
               logger.info("Endpoint alert queued", { ...monitorRef, ...result });
             }
           }
         }
       } catch (domainErr) {
-        logger.error("Endpoint check failed", monitorRef);
+        logger.error("Endpoint check failed", {
+          ...monitorRef,
+          ...failureMetadata(domainErr),
+        });
 
         const alertId = await withOwnedEndpointResult(
           client,
@@ -593,8 +616,11 @@ async function checkDueEndpoints() {
                 AND check_claim_id = $2`,
             [id, claimId, deferredByPolicy],
           );
-        } catch {
-          logger.warn("Failed to release endpoint check claim", monitorRef);
+        } catch (error) {
+          logger.warn("Failed to release endpoint check claim", {
+            ...monitorRef,
+            ...failureMetadata(error),
+          });
         }
       }
     }

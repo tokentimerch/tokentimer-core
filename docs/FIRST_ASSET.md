@@ -68,6 +68,8 @@ docker compose logs --since 1h api worker-discovery worker-delivery worker-endpo
 - For an alert reference, match the exact `alertId` in discovery and delivery logs. Use the `runId` on each matching line to find the rest of that run. Compare the statuses and times to distinguish the failed attempt from a later retry.
 - For a monitor reference, match `monitorId` and the check time. If the check queued a notification, follow its `alertId` in delivery logs. For a weekly digest, use the workspace ID, week start date, and channel to locate its `runId`. Match `digestRecipientId` to follow the same digest delivery across runs.
 
+When a run stops, its `Worker run failed` line gives an `errorCode` and the program `location`, never the raw message. For example, `28P01` means that PostgreSQL refused the worker's password, and `42P01` that a table is missing. An `email-send-failed` line can also give the mail server's `statusCode`, such as `535` for a refused login.
+
 On Kubernetes, use the API pod logs and the retained worker Job logs for the same time range. Share the references and relevant redacted lines with the administrator.
 
 ## Continue
