@@ -37,8 +37,9 @@ export function failureMetadata(failure) {
     const location = failureLocation(failure);
     if (location) metadata.location = location;
   }
-  // Nodemailer keeps the network or TLS code that it replaces in originalCode.
-  const code = [failure?.originalCode, failure?.code, failure?.cause?.code]
+  // Nodemailer (originalCode) and webhook-safety (causeCode) replace the network
+  // or TLS code with a general one, so read the kept code first.
+  const code = [failure?.originalCode, failure?.causeCode, failure?.code, failure?.cause?.code]
     .map((value) => String(value ?? ""))
     .find((value) => value.length <= 60 && CODE_RE.test(value));
   if (code) metadata.errorCode = code;

@@ -1,6 +1,7 @@
 import { assertOutboundUrl, getNetworkConfig } from "@tokentimer/config/network";
 import axios from "axios";
 import crypto from "node:crypto";
+import { failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 
@@ -289,6 +290,15 @@ export async function sendWhatsApp({
     }
     return attempted.result;
   } catch (e) {
+    logger.error(
+      JSON.stringify({
+        level: "ERROR",
+        message: "whatsapp-send-failed",
+        to: maskPhone(to),
+        provider: "twilio",
+        ...failureMetadata(e),
+      }),
+    );
     const raw = String(e?.message || "").trim();
     return { success: false, error: raw || "SEND_ERROR", code: "SEND_ERROR" };
   }

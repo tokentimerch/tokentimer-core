@@ -812,6 +812,14 @@ test("bulk requeue retries a repaired webhook without resending its successful s
     record.message === "Alert claimed for delivery" && record.alertId === alertId
   );
   assert.deepEqual(claims.map(record => record.runId), statuses.map(record => record.runId));
+  const failures = records.filter(record =>
+    record.message === "webhook-send-failed" && record.alertId === alertId
+  );
+  assert.deepEqual(
+    failures.map(({ workspaceId, kind, statusCode, runId }) => ({ workspaceId, kind, statusCode, runId })),
+    [{ workspaceId: fixture.workspaceId, kind: "generic", statusCode: 401, runId: statuses[0].runId }],
+  );
+  assert.doesNotMatch(JSON.stringify(failures), /example\.test|HTTP 401/);
   assert.match(statuses[0].runId, /^[0-9a-f-]{36}$/);
   assert.match(statuses[1].runId, /^[0-9a-f-]{36}$/);
   assert.notEqual(statuses[0].runId, statuses[1].runId);
@@ -843,6 +851,35 @@ test("a webhook failure with no successful endpoint does not record partial succ
     [fixture.workspaceId, fixture.tokenId],
   );
   assert.equal(partialAudit.rows[0].n, 0);
+});
+
+test("an unexpected delivery error keeps its cause in the logs without its message", async (t) => {
+  migrate();
+  const fixture = await createWorkspace("webhook-unexpected-error", {
+    contact: {}, group: { webhook_names: ["Broken"] },
+    webhooks: [{ name: "Broken", kind: "generic", url: "https://broken.example.test/hook" }],
+  });
+  const alertId = await enqueue(fixture, ["webhooks"]);
+  const { deliveryWorkerJob } = await import("../../apps/worker/src/delivery-worker.js");
+  const { logger } = await import("../../apps/worker/src/logger.js");
+  const records = [];
+  const write = logger.write;
+  t.mock.method(logger, "write", function (record, ...args) {
+    const result = write.call(this, record, ...args);
+    records.push({ ...record });
+    return result;
+  });
+  await deliveryWorkerJob({
+    closePool: false,
+    incidentEmailSender: async () => ({ success: true }),
+    webhookSender: async () => { throw new TypeError("https://user:hunter2@broken.example.test/hook"); },
+  });
+  const failures = records.filter(record => record.message === "Alert channel delivery failed");
+  assert.deepEqual(
+    failures.map(({ alertId, workspaceId, channel, errorType }) => ({ alertId, workspaceId, channel, errorType })),
+    [{ alertId, workspaceId: fixture.workspaceId, channel: "webhooks", errorType: "TypeError" }],
+  );
+  assert.doesNotMatch(JSON.stringify(records), /hunter2|broken\.example/);
 });
 
 test("email worker reuses member proof without consent and blocks after membership removal", async () => {

@@ -2778,6 +2778,12 @@ async function deliverAlerts({
                   const endpointTerminal = !res.success && webhookEndpointTerminal(res);
                   if (!res.success) {
                     errors.push(`${kind}: ${res.error}`);
+                    logger.warn("webhook-send-failed", {
+                      alertId: alert.id,
+                      workspaceId: alert.workspace_id,
+                      kind,
+                      ...failureMetadata(res),
+                    });
                     if (endpointTerminal) {
                       permanentEndpoints += 1;
                       webhookEndpoints[urlHash] = "permanent";
@@ -3313,6 +3319,12 @@ async function deliverAlerts({
             success = false;
             errorMessage = e.message;
             if (e.message === "RECIPIENT_VERIFICATION_UNAVAILABLE") errorCode = e.message;
+            logger.error("Alert channel delivery failed", {
+              alertId: alert.id,
+              workspaceId: alert.workspace_id,
+              channel,
+              ...failureMetadata(e),
+            });
             // Catch-all: if an exception occurred during WhatsApp processing, log it
             if (channel === "whatsapp") {
               try {

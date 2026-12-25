@@ -32,6 +32,11 @@ describe("worker failure metadata", () => {
       { errorCode: "DEPTH_ZERO_SELF_SIGNED_CERT" },
     ],
     [
+      "webhook network",
+      { code: "WEBHOOK_UNREACHABLE", causeCode: "CERT_HAS_EXPIRED" },
+      { errorCode: "CERT_HAS_EXPIRED" },
+    ],
+    [
       "SMTP response",
       { code: "EAUTH", responseCode: 535 },
       { errorCode: "EAUTH", statusCode: 535 },

@@ -71,6 +71,7 @@ it("returns a safe error for HTTP failure, refusal, and timeout", async () => {
     );
     assert.equal(refused.success, false);
     assert.match(refused.error, /refused|unreachable/i);
+    assert.equal(refused.causeCode, "ECONNREFUSED");
     assert.doesNotMatch(refused.error, /undefined|null/i);
   } finally {
     server.closeAllConnections();
