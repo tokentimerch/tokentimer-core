@@ -219,8 +219,14 @@ if ($Mode -eq 'Provision') {
   Set-Publication -Crl @("54:http://$ip/missing/%3%8%9.crl", $localCrl) -Aia $aia
   Issue-Certificate -Name 'missing-crl' -Phase 'E' -Config $config
   $caThumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new($caCer).Thumbprint
-  Native certutil @('-silent', '-f', '-cert', $caThumbprint, '-sign', $base, (Join-Path $www "stale\$caName.crl"), 'now-10:00+05:00') | Out-Null
+  # certutil -sign returned a list that was still valid, so build it with the authority's own key.
+  $caWithKey = Get-Item -LiteralPath "Cert:\LocalMachine\My\$caThumbprint"
+  $number = [System.Numerics.BigInteger]::Zero
+  $builder = [Security.Cryptography.X509Certificates.CertificateRevocationListBuilder]::Load([IO.File]::ReadAllBytes($base), [ref]$number)
+  $expired = $builder.Build($caWithKey, $number, [DateTimeOffset]::UtcNow.AddDays(-5), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1, [DateTimeOffset]::UtcNow.AddDays(-10))
+  [IO.File]::WriteAllBytes((Join-Path $www "stale\$caName.crl"), $expired)
   Native certutil @('-dump', (Join-Path $www "stale\$caName.crl")) | Set-Content -LiteralPath (Join-Path $Out 'crl-stale.txt') -Encoding utf8
+  Get-Content -LiteralPath (Join-Path $Out 'crl-stale.txt') | Select-String -Pattern 'ThisUpdate|NextUpdate|CRL Number' | ForEach-Object { Write-Host "expired list: $($_.Line.Trim())" }
 
   # Phase F: the Windows Online Responder, with a signing certificate issued by this CA.
   $ocspRole = Install-WindowsFeature ADCS-Online-Cert -IncludeManagementTools

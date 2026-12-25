@@ -108,7 +108,10 @@ function pass1Record() {
 
 async function pass2Verify() {
   const records = [];
-  for (const entry of cases) {
+  const failures = [];
+  // Check every certificate, then fail once with the whole list.
+  const collect = async (check) => { try { await check(); } catch (error) { failures.push(String(error.message).split("\n")[0].slice(0, 500)); console.error(error); } };
+  for (const entry of cases) await collect(async () => {
     const expected = expectations[entry.name];
     assert.ok(expected, `No expectation for ${entry.name}`);
     const before = await observe(entry, []);
@@ -156,15 +159,16 @@ async function pass2Verify() {
     }
     records.push({ name: entry.name, beforeApproval: b, approved: a, originApproved: origins, negativeControl: `http://${state.ip}:8080` });
     console.log(JSON.stringify({ scenario: entry.name, verdict: a.verdict, chainStatus: a.chainStatus, reason: a.reason, origins, requests: a.requests, beforeApprovalRequests: b.requests.length }));
-  }
+  });
   // Control: the same certificate and answers must not pass when another CA is the trusted root.
-  for (const name of ["good", "reason-1-keyCompromise", "ocsp-good"]) {
+  for (const name of ["good", "reason-1-keyCompromise", "ocsp-good"]) await collect(async () => {
     const entry = cases.find((item) => item.name === name);
     const origins = records.find((item) => item.name === name).originApproved;
     const { verdict, reason, chainStatus } = summarize(await observe(entry, origins, [state.otherCaPem]));
     assert.equal(verdict, "unknown", `${name}: verified under a root that did not issue it`);
     console.log(JSON.stringify({ scenario: `${name}-under-another-root`, verdict, chainStatus, reason }));
-  }
+  });
+  assert.deepEqual(failures, [], `${failures.length} checks failed: ${failures.join(" || ")}`);
   return records;
 }
 
