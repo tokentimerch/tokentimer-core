@@ -10,6 +10,8 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { X509Certificate } = require("node:crypto");
 const { checkObservedCertificate, resolveHelperPath } = require("../packages/agent/src/revocation/helper.js");
+const { validateObservedRevocation, freshWindowsIntermediates } = require("../packages/agent/src/revocation/config.js");
+const { createScanChecker } = require("../packages/agent/src/revocation/observation.js");
 
 const outDir = path.resolve(__dirname, "..", "qualification-results", "adcs-revocation");
 const state = JSON.parse(fs.readFileSync(path.join(outDir, "state.json"), "utf8"));
@@ -172,6 +174,46 @@ async function pass2Verify() {
   return records;
 }
 
+// Pass 3: no trustAnchorFiles. The agent reads its trust from the machine stores, where AD CS put its
+// own root, as an enterprise host does. Each step starts a new scan, which reads the stores again.
+async function pass3MachineStores() {
+  const certutil = path.join(process.env.windir || "C:\\Windows", "System32", "certutil.exe");
+  const run = (...args) => execFileSync(certutil, args, { stdio: "pipe", encoding: "utf8" });
+  const caFile = path.join(outDir, "lab-ca.cer");
+  fs.writeFileSync(caFile, Buffer.from(state.caDerBase64, "base64"));
+  const thumbprint = new X509Certificate(fs.readFileSync(caFile)).fingerprint.replace(/:/g, "").toLowerCase();
+  const allowedOrigins = [`http://${state.ip}`, `http://${state.ip}:8085`];
+  const records = [];
+  const step = async (label, expected) => {
+    const stores = await freshWindowsIntermediates();
+    const inStores = { root: stores.root.has(thumbprint), intermediate: stores.ca.has(thumbprint), disallowed: stores.denied.has(thumbprint), rootCount: stores.root.size };
+    const check = await createScanChecker(validateObservedRevocation({ enabled: true, allowedOrigins }));
+    for (const [name, verdict] of Object.entries(expected)) {
+      const entry = cases.find((item) => item.name === name);
+      const result = await check({ certificatePem: entry.pem, fingerprintSha256: entry.fingerprint });
+      const record = { scenario: `machine-stores/${label}/${name}`, verdict: result.verdict, chainStatus: result.chainStatus, reason: result.reason ?? null, inStores };
+      records.push(record);
+      console.log(JSON.stringify(record));
+      assert.equal(result.verdict, verdict, `${record.scenario}: ${JSON.stringify(record)}`);
+      if (verdict === "unknown") assert.equal(result.reason, "chain_untrusted", record.scenario);
+    }
+    return inStores;
+  };
+  const trusted = { "good": "good", "reason-1-keyCompromise": "revoked", "ocsp-good": "good", "ocsp-revoked": "revoked" };
+  const refused = { "good": "unknown", "reason-1-keyCompromise": "unknown" };
+  assert.equal((await step("installed-by-adcs", trusted)).root, true, "AD CS did not put its root in the machine store");
+  try {
+    run("-delstore", "Root", thumbprint);
+    assert.equal((await step("root-removed", refused)).root, false, "The root is still in the store");
+  } finally { run("-f", "-addstore", "Root", caFile); }
+  try {
+    run("-f", "-addstore", "Disallowed", caFile);
+    assert.equal((await step("root-disallowed", refused)).disallowed, true, "The root is not in the Disallowed store");
+  } finally { run("-delstore", "Disallowed", thumbprint); }
+  await step("root-restored", trusted);
+  return records;
+}
+
 function setDoubleEscaping(value) {
   const location = `${state.siteName}/cdp`;
   const section = "system.webServer/security/requestFiltering";
@@ -186,6 +228,7 @@ function setDoubleEscaping(value) {
   assert.deepEqual(missing, [], "Certificates are missing from the lab");
   report.pass1DefaultFiltering = { requestFiltering: setDoubleEscaping("false"), records: await pass1Record() };
   report.pass2DoubleEscapingOnCdp = { requestFiltering: setDoubleEscaping("true"), records: await pass2Verify() };
+  report.pass3MachineStores = await pass3MachineStores();
   fs.writeFileSync(path.join(outDir, "results.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ pass1DefaultFiltering: report.pass1DefaultFiltering.records.map((r) => ({ name: r.name, verdict: r.approved.verdict, reason: r.approved.reason, requests: r.approved.requests })) }));
   console.log(`RESULTS ${JSON.stringify(report)}`);
