@@ -1,0 +1,153 @@
+name: Installed agent and contact groups
+on:
+  push:
+    branches: [test/024-1167-upgrade]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - run: |
+          node scripts/windows-bundle.cjs fetch --out "$RUNNER_TEMP/inputs" --verify-node-release
+          node packages/agent/scripts/pack-release.js --windows-runtime-dir "$RUNNER_TEMP/inputs" --windows-architecture amd64 --out-dir "$RUNNER_TEMP/packages"
+          (cd "$RUNNER_TEMP/packages" && ls -l && sha256sum -c *.sha256)
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -buildvcs=false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent-packages
+          path: ${{ runner.temp }}/packages/
+          retention-days: 2
+  install:
+    name: ${{ matrix.os }}, ${{ matrix.package }} package
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, windows-2022, windows-2025]
+        package: [generic, bundled]
+        exclude:
+          - { os: ubuntu-22.04, package: bundled }
+          - { os: ubuntu-24.04, package: bundled }
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${{ startsWith(matrix.os, 'windows') && '55432' || '5432' }}
+      DB_USER: ${{ startsWith(matrix.os, 'windows') && 'postgres' || 'tokentimer' }}
+      DB_PASSWORD: qualification-local-only
+      DB_NAME: certops_qualification
+      TRIAL_NAME: ${{ matrix.os }}, ${{ matrix.package }} package
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-packages
+          path: ${{ runner.temp }}/packages
+      - name: Start PostgreSQL and Mailpit on Linux
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name trial-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER="$DB_USER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -e POSTGRES_DB="$DB_NAME" postgres:16-alpine
+          docker run -d --name trial-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit:v1.27
+          for i in $(seq 1 60); do docker exec trial-postgres psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8025/api/v1/info > /dev/null && break; sleep 1; done
+      - name: Start PostgreSQL on Windows
+        if: runner.os == 'Windows'
+        run: node scripts/certops-windows-stop-offline-postgres.js setup
+      - run: pnpm --filter @tokentimer/api migrate
+      - name: Install the agent and follow the alerts on Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo mkdir /root/agent-package
+          sudo tar -xzf "$RUNNER_TEMP"/packages/tokentimer-agent-[0-9]*.[0-9].tgz -C /root/agent-package
+          sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package "$(command -v node)" .github/trial/agent-routing.js
+      - name: Install the agent and follow the alerts on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TRIAL_PACKAGE: ${{ matrix.package }}
+        run: |
+          $archive = Get-ChildItem "$env:RUNNER_TEMP\packages" -Filter *.tgz | Where-Object { ($_.Name -like '*-windows-amd64.tgz') -eq ($env:TRIAL_PACKAGE -eq 'bundled') }
+          if (@($archive).Count -ne 1) { throw 'one package expected' }
+          $folder = "$env:ProgramFiles\TokenTimerAgentPackage-trial"
+          $null = New-Item -ItemType Directory $folder
+          icacls $folder /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q
+          & "$env:SystemRoot\System32\tar.exe" -xzf $archive.FullName -C $folder
+          icacls $folder /setowner '*S-1-5-32-544' /T /Q
+          $env:TRIAL_PACKAGE_DIR = "$folder\package"
+          $node = (Get-Command node.exe).Source
+          $others = $env:PATH -split ';' | Where-Object { $_ -and !(Test-Path (Join-Path $_ 'node.exe')) }
+          $env:PATH = (@($(if ($env:TRIAL_PACKAGE -eq 'generic') { "$env:ProgramFiles\nodejs" })) + $others | Where-Object { $_ }) -join ';'
+          "$($archive.Name); Node.js on the PATH: $(try { (Get-Command node.exe -ErrorAction Stop).Source + ' ' + (node --version) } catch { 'none' })"
+          & $node .github/trial/agent-routing.js
+          exit $LASTEXITCODE
+  control-linux-without-feature:
+    name: control, Ubuntu 24.04, feature files from main
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_USER: tokentimer
+      DB_PASSWORD: qualification-local-only
+      DB_NAME: certops_qualification
+      TRIAL_NAME: control, Ubuntu 24.04 without the feature files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the two product files of the feature from main
+        run: git checkout 3f03347fd -- apps/api/services/certops/inventory.js apps/api/services/certops/agentObservations.js
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-packages
+          path: ${{ runner.temp }}/packages
+      - name: Start PostgreSQL and Mailpit
+        run: |
+          docker run -d --name trial-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER="$DB_USER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -e POSTGRES_DB="$DB_NAME" postgres:16-alpine
+          docker run -d --name trial-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit:v1.27
+          for i in $(seq 1 60); do docker exec trial-postgres psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8025/api/v1/info > /dev/null && break; sleep 1; done
+      - run: pnpm --filter @tokentimer/api migrate
+      - name: Install the agent and follow the alerts
+        run: |
+          set -euo pipefail
+          sudo mkdir /root/agent-package
+          sudo tar -xzf "$RUNNER_TEMP"/packages/tokentimer-agent-[0-9]*.[0-9].tgz -C /root/agent-package
+          sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package "$(command -v node)" .github/trial/agent-routing.js
