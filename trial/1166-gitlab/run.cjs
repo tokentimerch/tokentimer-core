@@ -59,7 +59,7 @@ async function workspace(token = GITLAB_TOKEN) {
 }
 async function assets(config) {
   const { rows } = await pool.query("SELECT * FROM tokens WHERE workspace_id = $1", [config.workspace_id]);
-  const drop = /^(id|workspace_id|user_id|created_by|created_at|updated_at|imported_at|last_seen.*|scan_id|last_scan.*|.*_config_id|auto_sync.*|contact_group.*|import.*|.*sync.*|last_used)$/;
+  const drop = /^(id|workspace_id|user_id|created_by|created_at|updated_at|imported_at|last_seen.*|scan_id|last_scan.*|.*_config_id|auto_sync.*|contact_group.*|import.*|.*sync.*|last_used|source_observed_at)$/;
   return rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !drop.test(key))))
     .map((row) => JSON.stringify(row)).sort();
 }
