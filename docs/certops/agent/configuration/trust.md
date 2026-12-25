@@ -85,7 +85,7 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
 | **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
-| **Response could not be verified** | The response is malformed or not signed by the issuing CA. | Check which CA the server publishes for. |
+| **Response could not be verified** | The response is malformed, not signed by the issuing CA, or an OCSP response that includes the certificate of the issuing CA. | Check which CA the server publishes for. In the last case, remove that certificate from the OCSP responses or publish a CRL. |
 | **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
 | **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
 | **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
