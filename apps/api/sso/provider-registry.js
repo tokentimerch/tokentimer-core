@@ -580,6 +580,19 @@ async function deleteProvider(pool, slug, opts = {}) {
     if (used) {
       await lockSystemAdminMutation(client);
       await requireLocalAdmin(client);
+      // A sign-in locks the person before their memberships. The other order could deadlock.
+      await client.query(
+        `SELECT id FROM users
+          WHERE id IN (
+            SELECT user_id FROM workspace_memberships
+             WHERE source = 'sso' AND source_provider_slug = $1
+            UNION
+            SELECT user_id FROM sso_system_admin_grants WHERE provider_slug = $1
+          )
+          ORDER BY id
+          FOR NO KEY UPDATE`,
+        [slug],
+      );
     }
     if (dependencies.identities_count > 0 && identityPolicy === "archive") {
       await client.query(

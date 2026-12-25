@@ -4,9 +4,10 @@ const { writeAudit } = require("./audit");
 const { logger } = require("../utils/logger");
 
 /**
- * Manager memberships of people who are not system admins, when the audit trail
- * does not show that a person granted that role. They may come from a former
- * system admin role. The trail can be incomplete, so this is a review list.
+ * Manager memberships of people who are not system admins, when they are still
+ * marked as added by that role or when the audit trail does not show that a
+ * person granted them. An earlier version can remove the role and leave the mark.
+ * The trail can be incomplete, so this is a review list.
  *
  * @param {{ userId?: number|null }} [options] Limit the list to one person.
  */
@@ -29,11 +30,11 @@ async function findManagerAccessWithoutRecordedGrant(db, { userId = null } = {})
           LIMIT 1
        ) recorded ON TRUE
       WHERE m.role = 'workspace_manager'
-        AND m.system_admin_grant IS NULL
         AND u.is_admin IS NOT TRUE
         AND u.email NOT LIKE '%@example.invalid'
         AND u.display_name IS DISTINCT FROM 'Deleted Account'
-        AND recorded.role IS DISTINCT FROM 'workspace_manager'
+        AND (m.system_admin_grant IS NOT NULL
+          OR recorded.role IS DISTINCT FROM 'workspace_manager')
         AND ($1::int IS NULL OR m.user_id = $1)
       ORDER BY m.user_id, m.workspace_id`,
     [userId],

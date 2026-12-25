@@ -422,7 +422,8 @@ async function withSystemAdminProvider(userId, groups, run) {
     [workspaces.manager, workspaces.viewer],
   );
   await registry.updateProvider(pool, "openid", { enabled: true });
-  const resolve = () => resolveSsoBindings({ pool, providerSlug: "openid", userId, idpGroups: groups });
+  const resolve = (options) =>
+    resolveSsoBindings({ pool, providerSlug: "openid", userId, idpGroups: groups, ...options });
   const apply = (resolution) => applyResolution({ pool, userId, providerSlug: "openid", resolution });
   const setSystemAdmin = async (isAdminManual) => {
     const client = await pool.connect();
@@ -514,6 +515,27 @@ it("keeps full access when the system admin role is given during sign-in", () =>
     assert.deepEqual(await access(), { ...everyWorkspace, unmapped: "workspace_manager/manual" });
     await setSystemAdmin(false);
     assert.deepEqual(await access(), mappedOnly);
+  }));
+
+it("follows a group mapping lowered to Viewer while the person is a system admin", () =>
+  withSystemAdminProvider(37, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await apply(await resolve());
+    await setSystemAdmin(true);
+    await pool.query("UPDATE sso_group_role_mappings SET role = 'viewer' WHERE idp_group = 'team'");
+    await apply(await resolve());
+    assert.deepEqual(await access(), { ...everyWorkspace, unmapped: "workspace_manager/manual" });
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), { ...mappedOnly, manager: "viewer/sso" });
+  }));
+
+it("removes access that strict sync would have removed without the system admin role", () =>
+  withSystemAdminProvider(38, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+    await apply(await resolve({ strictSync: true }));
+    await setSystemAdmin(true);
+    await apply(await resolve({ strictSync: true, idpGroups: [] }));
+    assert.deepEqual(await access(), { ...everyWorkspace, unmapped: "workspace_manager/manual" });
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), { manager: null, viewer: null, unmapped: null });
   }));
 
 it("gives only mapped access when nothing grants the system admin role any more", () =>
@@ -666,6 +688,44 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
   assert.equal((await pool.query(
     "SELECT actor_user_id FROM audit_events WHERE action = 'MEMBER_REMOVED' AND workspace_id = $1", [createdWorkspace])).rows[0].actor_user_id, 1);
   assert.equal((await pool.query("SELECT 1 FROM sso_deleted_external_identities_archive WHERE provider_slug = $1 AND deleted_by = 1", [slug])).rowCount, 1);
+});
+
+it("retires a provider while one of its system admins signs in", async () => {
+  const { ensureSystemAdminWorkspaceAccess } = require("../../apps/api/services/systemAdmin.js");
+  const slug = "retire-sign-in";
+  const workspaces = [randomUUID(), randomUUID()];
+  await registry.createProvider(pool, { type: "oidc", slug, config: oidc });
+  await pool.query("INSERT INTO workspaces VALUES ($1, 1), ($2, 1)", workspaces);
+  await pool.query(
+    "INSERT INTO users (id, is_admin, auth_method, email) VALUES (5, TRUE, 'sso', 'signing-in@example.test')");
+  await pool.query("INSERT INTO sso_system_admin_grants (user_id, provider_slug) VALUES (5, $1)", [slug]);
+  await pool.query(
+    `INSERT INTO workspace_memberships (user_id, workspace_id, role, source, source_provider_slug, system_admin_grant)
+     SELECT 5, id, 'workspace_manager', 'sso', $2, 'created' FROM UNNEST($1::uuid[]) AS id`, [workspaces, slug]);
+  const signIn = await pool.connect();
+  let retirement;
+  try {
+    const { rows: [{ pid }] } = await signIn.query("SELECT pg_backend_pid() AS pid");
+    await signIn.query("BEGIN");
+    // The sign-in holds the person, then reaches their memberships.
+    await signIn.query("SELECT id FROM users WHERE id = 5 FOR SHARE");
+    retirement = registry.deleteProvider(pool, slug, {
+      userId: 1, confirmRetirement: true, membershipPolicy: "convert-to-manual", identityPolicy: "drop",
+    }).then(() => null, (error) => error);
+    let waiting = false;
+    for (let attempt = 0; attempt < 100 && !waiting; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waiting = (await pool.query(
+        "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount > 0;
+    }
+    assert.equal(waiting, true, "the retirement must wait for the sign-in");
+    await ensureSystemAdminWorkspaceAccess(signIn, 5);
+    await signIn.query("COMMIT");
+  } finally {
+    signIn.release();
+  }
+  assert.equal(await retirement, null);
+  assert.equal((await pool.query("SELECT 1 FROM workspace_memberships WHERE user_id = 5")).rowCount, 0);
 });
 
 it("returns the committed provider and bounded warnings when post-commit status is unavailable", async (t) => {

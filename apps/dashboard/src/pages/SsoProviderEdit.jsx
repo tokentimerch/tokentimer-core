@@ -931,6 +931,12 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                         Provider-managed administrator grants:{' '}
                         {dependencyCounts.admin_grants_count}
                       </Text>
+                      {dependencyCounts.admin_grants_count > 0 && (
+                        <Text>
+                          People who are System admin only through this provider
+                          also lose the workspace access that role added.
+                        </Text>
+                      )}
                     </>
                   )}
                 </VStack>

@@ -888,13 +888,24 @@ router.patch(
           if (!currentRole) return "missing";
           if (currentRole === "admin") return "protected";
           if (currentRole === nextRole) {
-            // Confirming the role keeps this access if the person stops being a system admin.
-            await client.query(
-              `UPDATE workspace_memberships SET system_admin_grant = NULL
+            // Confirming access that the system admin role added makes it a role given here.
+            const confirmed = await client.query(
+              `UPDATE workspace_memberships
+                  SET system_admin_grant = NULL, source = 'manual', source_provider_slug = NULL
                 WHERE user_id = $1 AND workspace_id = $2 AND system_admin_grant IS NOT NULL`,
               [targetUserId, ws.id],
             );
-            return "unchanged";
+            if (confirmed.rowCount === 0) return "unchanged";
+            await writeAudit({
+              client,
+              actorUserId: userId,
+              subjectUserId: targetUserId,
+              action: "MEMBER_ROLE_CHANGED",
+              targetType: "workspace",
+              workspaceId: ws.id,
+              metadata: { role: nextRole, previous_role: currentRole, reason: "system_admin_access_confirmed" },
+            });
+            return "changed";
           }
 
           const updated = await client.query(

@@ -154,6 +154,7 @@ async function resolveSsoBindings({
     effectiveSystemAdmin,
     workspaceGrants,
     systemAdminGrants,
+    strictSync: strictSync === true,
     revoked,
     matchedGroups: Array.from(new Set(matchedGroups)),
   };
@@ -248,15 +249,20 @@ async function applyResolution({
       const roles = grants.map((g) => g.role);
       const grantOrigins = grants.map((g) => g.origin);
       // A group mapping takes over access that so far came from the system admin role.
+      // If the mapping now gives Viewer, only that role still justifies Manager. The same
+      // holds for any access without a mapping that strict sync would otherwise remove.
       await client.query(
         `UPDATE workspace_memberships m
             SET source = 'sso', source_provider_slug = $4, system_admin_grant = t.origin
            FROM UNNEST($2::text[], $3::text[]) AS t(ws_id, origin)
           WHERE m.user_id = $1 AND m.workspace_id = t.ws_id::uuid
             AND ((m.system_admin_grant = 'created' AND t.origin IS DISTINCT FROM 'created')
-              OR (m.system_admin_grant = 'raised' AND t.origin IS NULL
-                AND m.source = 'sso' AND m.source_provider_slug = $4))`,
-        [userId, wsIds, grantOrigins, slug],
+              OR (m.source = 'sso' AND m.source_provider_slug = $4
+                AND m.role = 'workspace_manager'
+                AND ((m.system_admin_grant = 'raised' AND t.origin IS NULL)
+                  OR (m.system_admin_grant IS NULL AND t.origin = 'raised')
+                  OR ($5 AND m.system_admin_grant IS DISTINCT FROM 'created' AND t.origin = 'created'))))`,
+        [userId, wsIds, grantOrigins, slug, resolution.strictSync === true],
       );
       // An existing row is older than this grant, so losing the role never deletes it.
       const grantQuery = await client.query(

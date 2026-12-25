@@ -9,6 +9,12 @@ Use the target release notes to choose a supported transition. Keep the API, das
 3. Read migration and compatibility notes for the target release. For agents, follow [upgrade ordering](https://github.com/tokentimerch/tokentimer-core/blob/main/docs/certops/agent/operations.md).
 4. Plan downtime if the release requires it. Keep the recovery set available before starting.
 
+### Upgrading to 0.24.0 system admin removal
+
+From 0.24.0, removing **System admin** also removes the workspace access that the role adds after the upgrade. Earlier access stays, even if you remove the role later, because TokenTimer cannot tell whether someone else also gave it.
+
+**Operator action:** after the upgrade, [list former system administrators](authentication/administration.md#former-system-administrators) and remove the access they no longer need. Remove the role only when every API replica runs 0.24.0. An older replica leaves the access in place, and the list then includes it.
+
 ### Upgrading to 0.17.0 fingerprint inventory
 
 Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fingerprint-inventory) before enabling the new CertOps actions. Back up the database and matching secrets, drain old automation, prevent lifecycle writes, and deploy matching API, workers and ingestion with migrations 62–66. Review ambiguous historical retirement evidence and verify grouping, rotation, endpoint removal/re-add, quota and decommission eligibility before resuming automation. Legacy retirement clients must supply the expected certificate identity. Reverting images does not reverse these migrations.

@@ -1081,7 +1081,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               <Text fontSize='sm' color={muted} mb={3}>
                 Workspace roles are viewer or manager. System admins
                 (installation-wide, System Settings access) can be granted
-                below; that is separate from workspace manager.
+                below; that is separate from workspace manager. Removing System
+                admin also removes the workspace access it added.
               </Text>
 
               {manualInvitesDisabled && (

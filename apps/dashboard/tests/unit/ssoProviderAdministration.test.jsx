@@ -336,6 +336,9 @@ describe('Core provider administration', () => {
     expect(
       screen.getByText('Provider-managed administrator grants: 1')
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/also lose the workspace access that role added/)
+    ).toBeInTheDocument();
     expect(retire).toBeDisabled();
     enter(/Linked identity cleanup/, 'archive');
     expect(retire).toBeDisabled();

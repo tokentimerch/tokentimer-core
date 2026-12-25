@@ -132,6 +132,22 @@ describe("Workspace access after system admin removal", () => {
     expect(await roleIn(byEmail)).to.equal("workspace_manager");
     expect(await roleIn(confirmed)).to.equal("workspace_manager");
     expect(await roleIn(lowered)).to.equal("viewer");
+    expect(await auditEvents("MEMBER_ROLE_CHANGED", confirmed)).to.deep.equal([{
+      actor_user_id: owner.id,
+      metadata: {
+        role: "workspace_manager", previous_role: "workspace_manager", reason: "system_admin_access_confirmed",
+      },
+    }]);
+    const [, revoked] = await auditEvents("SYSTEM_ADMIN_CHANGED");
+    expect(revoked.metadata.workspaces_to_review).to.equal(0);
+  });
+
+  it("gives nothing to a person without the role", async () => {
+    const [other, viewer] = [await createWorkspace(), await createWorkspace([[person, "viewer"]])];
+    expect(await ensureSystemAdminWorkspaceAccess(pool, person.id)).to.deep.equal({ applied: 0 });
+    await signIn(person);
+    expect(await roleIn(other)).to.equal(null);
+    expect(await roleIn(viewer)).to.equal("viewer");
   });
 
   it("keeps the role of an invitation accepted while a system admin", async () => {
@@ -191,6 +207,17 @@ describe("Workspace access after system admin removal", () => {
       { workspace_id: raised, source: "manual", source_provider_slug: null, last_recorded_role: "viewer" },
     ]);
     expect(JSON.stringify(report)).not.to.include(person.email);
+  });
+
+  it("reports added access that an earlier version left when it removed the role", async () => {
+    const [added, raised] = [await createWorkspace(), await createWorkspace([[person, "viewer"]])];
+    await setSystemAdmin(person, true);
+    await TestUtils.execQuery(
+      "UPDATE users SET is_admin = FALSE, is_admin_manual = FALSE WHERE id = $1", [person.id]);
+
+    const report = await runReport(pool);
+    const entry = report.former_system_admins.find((item) => item.user_id === person.id);
+    expect(entry?.workspaces.map((item) => item.workspace_id)).to.include.members([added, raised]);
   });
 
   it("adds nothing when a sign-in overlaps the removal", async () => {

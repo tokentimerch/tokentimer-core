@@ -13,7 +13,7 @@ Select **Save and run test** to save changes and check connectivity. **Test** ch
 
 ## Map groups and recover access
 
-In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**. This also removes the workspace access that the grant added.
+In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**. This also removes the workspace access that the grant added. Take the person out of the mapped IdP group first, or their next sign-in grants it again.
 
 Changing an SSO member's role in **Workspaces → Members** makes that membership manual. Group mappings then no longer update or remove it, even with strict sync. To return it to SSO, remove the member and ask them to sign in again.
 
