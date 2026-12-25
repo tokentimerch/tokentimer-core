@@ -236,6 +236,10 @@
           "never offers an origin that the agent configuration refuses",
           "keeps older agents, other workspaces, and agents that differ apart",
           "never shows an approval that only a replaced certificate file remembers",
+          "keeps two workspaces apart when their agents share an identifier, later report in a slot row",
+          "keeps two workspaces apart when their agents share an identifier, later report in an instance",
+          "drops the approval of a replaced file when the allowlist keeps its size",
+          "drops the approvals of a certificate store that is no longer scanned",
           "never describes a certificate with an approval from a past scan",
           "separates addresses that are not known from no address",
           "ignores hostile addresses without losing the observation"

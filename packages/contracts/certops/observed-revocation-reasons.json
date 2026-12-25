@@ -1,7 +1,7 @@
 {
   "contractName": "certops.observed-revocation-reasons",
   "version": "1.0.0",
-  "description": "Stable reason codes that explain why an observed certificate has no current revocation verdict. Codes are append-only: never rename, reuse or remove one. A reason never accompanies a verified verdict, and an unknown code must be shown as not verified. The readiness value groups codes for summaries such as workspace readiness.",
+  "description": "Stable reason codes that explain why an observed certificate has no current revocation verdict. Codes are append-only: never rename, reuse or remove one. A reason never accompanies a verified verdict, and an unknown code must be shown as not verified. The readiness value groups codes for summaries such as workspace readiness. The outcome of an endpoint is one of endpoint.outcomes, or a reason with reportedBy agent.",
   "readinessStates": ["needs_attention", "not_configured", "not_verified"],
   "reasons": [
     { "code": "monitoring_disabled", "reportedBy": "control_plane", "readiness": "not_configured" },

@@ -82,7 +82,7 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
 | **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
 | **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
-| **Server returned an error** | An approved address answered with an HTTP error. | Check that the CRL or OCSP service is published at this address. |
+| **Server returned an error** | An approved address answered with an HTTP error. | Check that the CRL or OCSP service is published at this address. If IIS serves an AD CS delta CRL, [allow the `+` in its name](#ad-cs-delta-crls-on-iis). |
 | **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
 | **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
@@ -121,8 +121,12 @@ Each reported observation is retained as workspace evidence; the inventory shows
 the latest result and, when a check fails, the last verified result. Evidence
 has no separate revocation retention setting and is deleted with the workspace.
 
-If IIS returns HTTP 404.11 for an AD CS delta CRL URL containing `+`, allow
-double escaping only on the dedicated CRL publication directory and verify the
-URL from the agent. This relaxes request filtering for that directory.
+#### AD CS delta CRLs on IIS
+
+By default, IIS refuses the `+` in the name of an AD CS delta CRL with HTTP
+404.11, and certificates checked through that CRL get no result. Set the request
+filtering option `allowDoubleEscaping` to `true` only on the dedicated CRL
+publication directory, then verify the URL from the agent. This relaxes request
+filtering for that directory.
 
 [Agent configuration](../configuration.md) · [Trust distribution and signing-key rotation](../trust-and-key-rotation.md)

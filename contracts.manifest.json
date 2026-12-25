@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "41f74b6be350c671483648de5b496b487254386752619147a597ae89c5630404"
+          "sha256": "1c3e8d227a9b9f3cab9f23ac7975d4c4e1b8389841c164ed91f02714d0bbb563"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "41f74b6be350c671483648de5b496b487254386752619147a597ae89c5630404"
+          "sha256": "1c3e8d227a9b9f3cab9f23ac7975d4c4e1b8389841c164ed91f02714d0bbb563"
         },
         {
           "id": "auth-route-compat-contract",
@@ -177,7 +177,7 @@
           "kind": "spec",
           "path": "packages/contracts/certops/observed-revocation-reasons.json",
           "status": "existing",
-          "sha256": "26c6011725cafb188b9bf4aa62c6e1e515e2f7e8525480ea0c591631c16ea7eb"
+          "sha256": "51fdd67526bad5003c02c14963c196d911a6ef8e7de6db60bb5ad8a8bdcfb50d"
         },
         {
           "id": "certops-inventory-schema",
@@ -434,7 +434,7 @@
           "kind": "module",
           "path": "apps/api/routes/mcpRemote.js",
           "status": "existing",
-          "sha256": "73c7a692881431aebe4e9990ec94edb3d02ee97a13ec0ca3101a0108e00ed503"
+          "sha256": "8d5cbff32c7b0a4fe6240164f9fc13c0e0aef2d4c4cf54d2f1b1b3d02a80126e"
         },
         {
           "id": "mcp-remote-authority",
@@ -476,7 +476,7 @@
           "kind": "module",
           "path": "packages/mcp/src/http.js",
           "status": "existing",
-          "sha256": "19d7240b13011066c21972383e3f8e4d1dd6c1c370577ef7a6c1078f9b73769a"
+          "sha256": "9fcda2bd175c5327f4ff209cb1c0991e4cd0e8fac1392dbf8f1620001df50fbb"
         },
         {
           "id": "mcp-remote-consent-page",
