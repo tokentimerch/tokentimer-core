@@ -125,7 +125,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore the two product files of the feature from main
-        run: git checkout 3f03347fd -- apps/api/services/certops/inventory.js apps/api/services/certops/agentObservations.js
+        run: |
+          git fetch --depth=1 origin 3f03347fd
+          git checkout 3f03347fd -- apps/api/services/certops/inventory.js apps/api/services/certops/agentObservations.js
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: '11.28.8'
@@ -151,3 +153,61 @@ jobs:
           sudo mkdir /root/agent-package
           sudo tar -xzf "$RUNNER_TEMP"/packages/tokentimer-agent-[0-9]*.[0-9].tgz -C /root/agent-package
           sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package "$(command -v node)" .github/trial/agent-routing.js
+  upgrade-linux:
+    name: upgrade from 0.23.0, Ubuntu 24.04, ${{ matrix.variant }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [with-groups, without-groups]
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_USER: tokentimer
+      DB_PASSWORD: qualification-local-only
+      DB_NAME: certops_qualification
+      TRIAL_NAME: upgrade from 0.23.0, Ubuntu 24.04, ${{ matrix.variant }}
+      AGENT_GROUPS: ${{ matrix.variant == 'with-groups' && 'host-team' || '' }}
+      OUTAGE_GROUPS: web-team
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-packages
+          path: ${{ runner.temp }}/packages
+      - name: Download the published 0.23.0 agent package and check its digest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old"
+          gh release download v0.23.0 --repo tokentimerch/tokentimer-core --pattern 'tokentimer-agent-0.23.0.tgz' --pattern 'tokentimer-agent-0.23.0.tgz.sha256' --dir "$RUNNER_TEMP/old"
+          (cd "$RUNNER_TEMP/old" && sha256sum -c tokentimer-agent-0.23.0.tgz.sha256)
+          sudo mkdir /root/agent-old && sudo tar -xzf "$RUNNER_TEMP/old/tokentimer-agent-0.23.0.tgz" -C /root/agent-old
+          sudo mkdir /root/agent-package && sudo tar -xzf "$RUNNER_TEMP"/packages/tokentimer-agent-[0-9]*.[0-9].tgz -C /root/agent-package
+      - name: Pull the published 0.23.0 API and worker images
+        run: |
+          docker pull ghcr.io/tokentimerch/tokentimer-core-api:0.23.0
+          docker pull ghcr.io/tokentimerch/tokentimer-core-worker:0.23.0
+      - name: Start PostgreSQL and Mailpit
+        run: |
+          docker run -d --name trial-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER="$DB_USER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -e POSTGRES_DB="$DB_NAME" postgres:16-alpine
+          docker run -d --name trial-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit:v1.27
+          for i in $(seq 1 60); do docker exec trial-postgres psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8025/api/v1/info > /dev/null && break; sleep 1; done
+      - name: Run the upgrade, rollback and agent checks
+        run: |
+          set -euo pipefail
+          sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package OLD_AGENT_PACKAGE_DIR=/root/agent-old/package "$(command -v node)" .github/trial/upgrade.js
