@@ -134,8 +134,10 @@ for _ in $(seq 1 60); do
   sleep 10
 done
 log "first run status: ${STATUS:-none}"
-psql_q "SELECT to_jsonb(r)::text FROM auto_sync_runs r" > "$EV/first-runs-'$BASE_TAG'.txt" || true
+psql_q "SELECT to_jsonb(r)::text FROM auto_sync_runs r" > "$EV/first-runs-$BASE_TAG.txt" || true
 psql_q "SELECT connection_key, last_sync_error FROM auto_sync_configs" | tee "$EV/config-errors-$BASE_TAG.txt" || true
+docker logs "$MOCK_NAME" > "$EV/mock-requests-$BASE_TAG.txt" 2>&1 || true
+dc logs --no-color --tail 400 api worker-auto-sync > "$EV/logs-api-worker-$BASE_TAG.txt" 2>&1 || true
 
 # ---------------------------------------------------------- pending request
 step "4. Pending request on $BASE_TAG, then upgrade"
@@ -194,3 +196,4 @@ psql_q "SELECT count(*) FROM pg_stat_activity WHERE datname = '$DB_NAME'" | tee 
 
 step "Trial finished"
 log "evidence in $EV"
+docker logs "$MOCK_NAME" > "$EV/mock-requests-final.txt" 2>&1 || true
