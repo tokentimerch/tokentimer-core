@@ -84,9 +84,14 @@ function Probe([string]$Url) {
 }
 
 function Remove-OwnedCaCertificates([string]$CaName) {
-  foreach ($store in @('Root', 'My', 'CA')) {
-    Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq "CN=$CaName" } | ForEach-Object { $_ | Remove-Item -DeleteKey }
-    if (Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq "CN=$CaName" }) { throw "Owned CA certificate remains in $store" }
+  # The certificate provider's Remove-Item has no -DeleteKey parameter in PowerShell 7; use the store API.
+  foreach ($storeName in @('Root', 'My', 'CA')) {
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new($storeName, 'LocalMachine')
+    $store.Open('ReadWrite')
+    try {
+      foreach ($certificate in @($store.Certificates | Where-Object { $_.Subject -eq "CN=$CaName" })) { $store.Remove($certificate) }
+      if (@($store.Certificates | Where-Object { $_.Subject -eq "CN=$CaName" }).Count) { throw "Owned CA certificate remains in $storeName" }
+    } finally { $store.Close() }
   }
 }
 
@@ -136,7 +141,9 @@ if ($Mode -eq 'Provision') {
   if ($default -and $default.State -eq 'Started') { Stop-Website -Name 'Default Web Site'; $script:state.owned.defaultSiteStopped = $true; Save-State }
   New-Website -Name $siteName -PhysicalPath $www -IPAddress $ip -Port 80 | Out-Null
   $script:state.owned.site = $true
-  Add-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $siteName -Filter 'system.webServer/staticContent' -Name '.' -Value @{ fileExtension = '.crl'; mimeType = 'application/pkix-crl' }
+  # Windows Server 2022 images already map .crl; only a duplicate-entry error is tolerated.
+  try { Add-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $siteName -Filter 'system.webServer/staticContent' -Name '.' -Value @{ fileExtension = '.crl'; mimeType = 'application/pkix-crl' } }
+  catch { if ($_.Exception.Message -notmatch 'duplicate') { throw } }
   $site = Get-Website -Name $siteName
   $script:state.siteId = $site.Id
   $script:state.logDir = Join-Path ([Environment]::ExpandEnvironmentVariables('%SystemDrive%')) "inetpub\logs\LogFiles\W3SVC$($site.Id)"
