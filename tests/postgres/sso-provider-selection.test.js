@@ -410,7 +410,7 @@ it("keeps an accepted explicit invitation after IdP group access is removed", as
 });
 
 // Run a change while another transaction deletes the workspace. Neither may fail.
-async function whileDeletingWorkspace(id, change, { membersGone = false } = {}) {
+async function whileDeletingWorkspace(id, change, { membersGone = false, whileWaiting = async () => {} } = {}) {
   const deletion = await pool.connect();
   const deleteMembers = () => deletion.query("DELETE FROM workspace_memberships WHERE workspace_id = $1", [id]);
   let outcome;
@@ -428,6 +428,7 @@ async function whileDeletingWorkspace(id, change, { membersGone = false } = {}) 
         "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount > 0;
     }
     assert.equal(waiting, true, "the change must wait for the deletion");
+    await whileWaiting();
     if (!membersGone) await deleteMembers();
     await deletion.query("DELETE FROM workspaces WHERE id = $1", [id]);
     await deletion.query("COMMIT");
@@ -443,7 +444,9 @@ async function whileDeletingWorkspace(id, change, { membersGone = false } = {}) 
 async function withSystemAdminProvider(userId, groups, run) {
   const { resolveSsoBindings, applyResolution } = require("../../apps/api/sso/group-resolver.js");
   const { applyManualSystemAdmin } = require("../../apps/api/sso/system-admin-sync.js");
-  const workspaces = Object.fromEntries(["manager", "viewer", "unmapped"].map((name) => [name, randomUUID()]));
+  // Workspaces are locked in this order.
+  const ids = Array.from({ length: 3 }, () => randomUUID()).sort();
+  const workspaces = Object.fromEntries(["manager", "viewer", "unmapped"].map((name, index) => [name, ids[index]]));
   await pool.query("INSERT INTO users(id, email) VALUES($1, $2)", [userId, `person-${userId}@example.test`]);
   for (const id of Object.values(workspaces)) await pool.query("INSERT INTO workspaces VALUES($1, 1)", [id]);
   await pool.query(
@@ -610,6 +613,34 @@ it("signs in while a workspace of the person is being deleted", () =>
     await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
     await whileDeletingWorkspace(workspaces.viewer, () => apply(resolution), { membersGone: true });
     assert.deepEqual(await access(), { ...everyWorkspace, viewer: null });
+  }));
+
+it("keeps a role given while a sign-in waits for the deletion of another workspace", () =>
+  withSystemAdminProvider(45, ["platform", "team"], async ({ resolve, apply, setSystemAdmin, access, workspaces }) => {
+    const resolution = await resolve();
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
+    await whileDeletingWorkspace(workspaces.viewer, () => apply(resolution), {
+      whileWaiting: () => pool.query(
+        "INSERT INTO workspace_memberships (user_id, workspace_id, role) VALUES (45, $1, 'workspace_manager')",
+        [workspaces.unmapped]),
+    });
+    const expected = { manager: "workspace_manager/sso", viewer: null, unmapped: "workspace_manager/manual" };
+    assert.deepEqual(await access(), expected);
+    await setSystemAdmin(false);
+    assert.deepEqual(await access(), expected);
+  }));
+
+it("removes access added while the removal of the role waits for a workspace deletion", () =>
+  withSystemAdminProvider(46, [], async ({ setSystemAdmin, access, workspaces }) => {
+    await setSystemAdmin(true);
+    await pool.query("DELETE FROM workspace_memberships WHERE user_id = 46 AND workspace_id = $1", [workspaces.unmapped]);
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
+    await whileDeletingWorkspace(workspaces.viewer, () => setSystemAdmin(false), {
+      whileWaiting: () => pool.query(
+        `INSERT INTO workspace_memberships (user_id, workspace_id, role, system_admin_grant)
+         VALUES (46, $1, 'workspace_manager', 'created')`, [workspaces.unmapped]),
+    });
+    assert.deepEqual(await access(), { manager: null, viewer: null, unmapped: null });
   }));
 
 it("gives only mapped access when nothing grants the system admin role any more", () =>
