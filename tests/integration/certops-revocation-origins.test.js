@@ -186,8 +186,9 @@ describe("Revocation origins on real PostgreSQL", function () {
 
   // A limit of 5 stores a certificate instance and 0 only a slot row. The later
   // report would win if the workspace were not part of the selection.
-  for (const [label, limits] of [["a slot row", [5, 0]], ["an instance", [0, 5]]]) {
-    it(`keeps two workspaces apart when their agents share an identifier, later report in ${label}`, async () => {
+  for (const label of ["a slot row", "an instance"]) {
+    it("keeps two workspaces apart when their agents share an identifier, later report in " + label, async () => {
+      const limits = label === "a slot row" ? [5, 0] : [0, 5];
       const [first, second] = [await workspace(limits[0]), await workspace(limits[1])], other = "http://other.internal.example";
       const one = await agent(first), two = await agent(second, one.agentId);
       await one.send(report("not_configured"));
