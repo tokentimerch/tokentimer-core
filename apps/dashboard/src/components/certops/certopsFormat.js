@@ -49,13 +49,19 @@ export function formatDateTime(value) {
   });
 }
 
+// The same names as in the certificate details, where a manager acts on them.
+const REVIEW_ADDRESSES =
+  'A workspace manager can change this in Revocation check → Review addresses.';
+const CHECKS_OFF = `Revocation checks are turned off on the agent. ${REVIEW_ADDRESSES}`;
+const NO_ADDRESS_APPROVED = `No address is approved on the agent, so it checks nothing. ${REVIEW_ADDRESSES}`;
+
 // Revocation is independent of the certificate lifecycle and location status.
 export function observedRevocationDescriptor(result, now = Date.now()) {
   if (!result)
     return {
       label: 'Revocation not checked',
       scheme: 'gray',
-      help: 'No revocation check has been reported. Configure monitoring and permitted responder origins on the agent.',
+      help: 'No agent has reported a revocation check. Open the certificate and read Revocation check.',
     };
   const previous = result.lastVerified;
   const previousChecked = Date.parse(previous?.checkedAt);
@@ -72,6 +78,7 @@ export function observedRevocationDescriptor(result, now = Date.now()) {
       result.verdict
     )
   ) {
+    const confirmed = `Revocation confirmed on ${formatDateTime(previous?.checkedAt)}.`;
     if (previousAdverse)
       return {
         label:
@@ -81,10 +88,10 @@ export function observedRevocationDescriptor(result, now = Date.now()) {
         scheme: 'red',
         help:
           result.verdict === 'disabled'
-            ? 'Revocation monitoring is disabled on the agent.'
+            ? `${confirmed} ${CHECKS_OFF}`
             : result.verdict === 'invalid_observation'
               ? 'The latest revocation observation was invalid; check the agent clock and configuration.'
-              : 'Revocation is not currently checked: configure permitted responder origins on the agent.',
+              : `${confirmed} ${NO_ADDRESS_APPROVED}`,
       };
     return {
       label:
@@ -96,10 +103,10 @@ export function observedRevocationDescriptor(result, now = Date.now()) {
       scheme: result.verdict === 'invalid_observation' ? 'orange' : 'gray',
       help:
         result.verdict === 'disabled'
-          ? 'Enable revocation monitoring on the agent to start checking.'
+          ? CHECKS_OFF
           : result.verdict === 'invalid_observation'
             ? 'The latest revocation observation was invalid; check the agent clock and configuration.'
-            : 'Configure permitted CRL/OCSP responder origins on the agent to start checking.',
+            : NO_ADDRESS_APPROVED,
     };
   }
   const checkedAt = Date.parse(result.checkedAt);

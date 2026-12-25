@@ -24,6 +24,35 @@ export function unlistedApprovedCount(agent) {
     : 0;
 }
 
+/** The operator has not touched this agent's settings. */
+export const NO_DRAFT = { enabled: null, origins: {} };
+
+/**
+ * Applies the operator's choices to what the agent reports now. Choices are
+ * kept apart from the report, so a new report never hides or repeats them.
+ * Approving an address turns monitoring on: an approval has no effect without it.
+ */
+export function applyRevocationDraft(agent, draft) {
+  const before = approvedOrigins(agent);
+  const selected = (agent?.origins || [])
+    .map(item => item.origin)
+    .filter(origin => draft.origins[origin] ?? before.includes(origin));
+  const approves = selected.some(origin => !before.includes(origin));
+  return {
+    enabled: draft.enabled ?? (agent?.monitoring !== 'disabled' || approves),
+    selected,
+  };
+}
+
+/**
+ * The setting as it is pasted into config.json, right after the first brace.
+ * The file always has other settings, so the final comma belongs there.
+ */
+function configSetting(enabled, allowedOrigins) {
+  const file = { observedRevocation: { enabled, allowedOrigins } };
+  return `${JSON.stringify(file, null, 2).slice(2, -2)},`;
+}
+
 /**
  * Prepares the change an operator applies on the agent host. Nothing is sent
  * to the agent: approval exists only in its own configuration file.
@@ -42,11 +71,22 @@ export function planRevocationChange(agent, { enabled, selected }) {
     changed: added.length > 0 || removed.length > 0 || enabled !== wasEnabled,
     leavesUnchecked:
       enabled && after.length === 0 && unlistedApprovedCount(agent) === 0,
+    // Approved addresses stay in the file but are not used.
+    uncontacted: !enabled && after.length + unlistedApprovedCount(agent) > 0,
     tooMany: after.length + unlistedApprovedCount(agent) > MAX_APPROVED_ORIGINS,
-    json: JSON.stringify(
-      { observedRevocation: { enabled, allowedOrigins: after } },
-      null,
-      2
-    ),
+    setting: configSetting(enabled, after),
   };
+}
+
+/**
+ * What a refresh found out about the change the operator is applying: null when
+ * there was none. The selection is compared with the new report, never reset by
+ * it, because an agent also reports without having read the file again.
+ */
+export function refreshOutcome(before, after, draft) {
+  const pending = report =>
+    planRevocationChange(report, applyRevocationDraft(report, draft)).changed;
+  if (before.reportedAt === after.reportedAt) return 'waiting';
+  if (pending(after)) return 'missing';
+  return pending(before) ? 'applied' : null;
 }

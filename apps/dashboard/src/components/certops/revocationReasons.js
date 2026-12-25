@@ -8,19 +8,23 @@ import { observedRevocationDescriptor } from './certopsFormat.js';
 export const REVOCATION_REASONS = {
   monitoring_disabled: {
     title: 'Revocation checks are turned off',
-    cause: 'The agent configuration turns revocation monitoring off.',
-    action: 'To start checking, turn monitoring on in the agent configuration.',
+    cause: 'The agent configuration turns these checks off.',
+    action:
+      'Select Review addresses, then approve the addresses you recognize. This also turns the checks on.',
   },
   origins_not_configured: {
     title: 'No address approved',
-    cause: 'Monitoring is on, but the agent may not contact any address yet.',
-    action: 'Approve the addresses that this certificate advertises.',
+    cause:
+      'Revocation checks are turned on, but the agent may not contact any address yet.',
+    action:
+      'Select Review addresses, then approve the addresses you recognize.',
   },
   origin_not_allowed: {
     title: 'Address not approved',
     cause:
       'The certificate or its CA chain advertises an address that the agent may not contact.',
-    action: 'Approve the address if you recognize it.',
+    action:
+      'Select Review addresses, then approve the address if you recognize it.',
   },
   responder_unreachable: {
     title: 'Server unreachable',
@@ -129,7 +133,7 @@ export const REVOCATION_REASONS = {
     title: 'Report not usable',
     cause: 'The last report from the agent was incomplete or inconsistent.',
     action:
-      'Check the clock of the agent host and update the agent, then wait for the next scan.',
+      'Check the clock of the agent host and update the agent, then restart it to start a scan.',
   },
   reason_not_reported: {
     title: 'No reason reported',
@@ -150,7 +154,8 @@ const CHECK_OUTDATED = {
 const NEVER_REPORTED = {
   title: 'Not checked yet',
   cause: 'No agent has reported a revocation check for this certificate.',
-  action: 'Update the agent if it is older, then wait for its next scan.',
+  action:
+    'Update the agent if it is older, then restart it. The agent scans its certificates when it starts.',
 };
 
 const STATE_CODES = {
@@ -164,6 +169,15 @@ export function describeRevocationReason(code) {
   return Object.hasOwn(REVOCATION_REASONS, code || '')
     ? REVOCATION_REASONS[code]
     : REVOCATION_REASONS.reason_not_reported;
+}
+
+/** Time of a confirmed revocation that no later check has replaced, or null. */
+export function lastKnownRevocationAt(result, now = Date.now()) {
+  return observedRevocationDescriptor(result, now).label.startsWith(
+    'Last known'
+  )
+    ? result.lastVerified.checkedAt
+    : null;
 }
 
 /**
