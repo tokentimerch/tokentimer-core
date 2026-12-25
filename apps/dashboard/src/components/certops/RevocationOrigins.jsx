@@ -126,6 +126,8 @@ function EndpointList({ endpoints, total }) {
 function ChangeInstructions({ agent, plan }) {
   const os = agent.platform === 'win32' ? 'windows' : 'linux';
   const unlisted = unlistedApprovedCount(agent);
+  // The console cannot name these addresses, so the setting is incomplete.
+  const incomplete = agent.approvedOriginCount === null || unlisted > 0;
   return (
     <VStack align='stretch' spacing={3} data-testid='revocation-change'>
       <StatusPanel status='warning' title='Not applied yet'>
@@ -179,12 +181,17 @@ function ChangeInstructions({ agent, plan }) {
       <Text fontSize='sm'>
         1. On the agent host, open <code>{agentConfigPathFor(os)}</code> as an
         administrator. Set <code>enabled</code> and <code>allowedOrigins</code>{' '}
-        in <code>observedRevocation</code> as shown. Keep{' '}
+        in <code>observedRevocation</code> as shown
+        {incomplete ? ', then add the addresses you keep' : ''}. Keep{' '}
         <code>trustAnchorFiles</code>, <code>intermediateFiles</code>, and every
         other setting.
       </Text>
       <CopyBlock
-        label='Setting to apply in config.json'
+        label={
+          incomplete
+            ? 'Setting to complete in config.json'
+            : 'Setting to apply in config.json'
+        }
         text={plan.json}
         language='json'
       />
