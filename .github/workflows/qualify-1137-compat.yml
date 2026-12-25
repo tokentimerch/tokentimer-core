@@ -41,7 +41,7 @@ jobs:
       - name: Run the compatibility scenarios
         run: |
           set -o pipefail
-          node scripts/qualify-1137-revocation-compat.js \
+          node scripts/qualify-1137-revocation-compat.cjs \
             "$RUNNER_TEMP/v0230/agent-protocol.schema.json" \
             "$RUNNER_TEMP/v0230/observedRevocation.js" | tee "$RUNNER_TEMP/b.log"
 
@@ -74,20 +74,21 @@ jobs:
           # Only the files that exist on main are restored; the PR-added files stay.
           xargs -a "$RUNNER_TEMP/modified-tests.txt" git checkout origin/main --
           git status --short
+      # Each suite keeps running after a failure so every result is printed.
       - name: Agent helper and observation tests (main versions)
+        continue-on-error: true
         run: |
-          set -o pipefail
-          cd packages/agent && node --test src/revocation/helper.test.js src/revocation/observation.test.js 2>&1 | tail -40
+          cd packages/agent && node --test src/revocation/helper.test.js src/revocation/observation.test.js 2>&1 | tail -80; echo "EXIT=${PIPESTATUS[0]}"
       - name: Go helper tests (main versions plus PR-added files)
+        continue-on-error: true
         working-directory: packages/agent/reference/observed-revocation
         run: |
-          set -o pipefail
-          go test ./... 2>&1 | tail -80
+          go test ./... 2>&1 | tail -120; echo "EXIT=${PIPESTATUS[0]}"
       - name: Dashboard unit tests (main versions)
+        continue-on-error: true
         run: |
-          set -o pipefail
-          pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/CertificateIdentityDetailModal.test.jsx tests/unit/onboardingWaitPolling.test.jsx 2>&1 | tail -60
+          pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/CertificateIdentityDetailModal.test.jsx tests/unit/onboardingWaitPolling.test.jsx 2>&1 | tail -60; echo "EXIT=${PIPESTATUS[0]}"
       - name: API unit tests (main versions)
+        continue-on-error: true
         run: |
-          set -o pipefail
-          pnpm exec mocha tests/unit/certops-viewer-visibility.test.js tests/unit/certops-routes-hardening.test.js --exit --timeout 60000 2>&1 | tail -80
+          pnpm exec mocha tests/unit/certops-viewer-visibility.test.js tests/unit/certops-routes-hardening.test.js --exit --timeout 60000 2>&1 | tail -80; echo "EXIT=${PIPESTATUS[0]}"

@@ -39,6 +39,7 @@ const scenarios = [
   { name: "issuer_revoked-24-others-room-for-3-endpoints", others: 24, result: { verdict: "issuer_revoked", chainStatus: "valid", checkedAt: CHECKED, validUntil: VALID, revokedIssuerFingerprintSha256: "a".repeat(64), endpoints: [endpoint(1)], endpointCount: 1 } },
 ];
 
+async function main() {
 let failures = 0;
 const results = [];
 for (const scenario of scenarios) {
@@ -73,3 +74,9 @@ for (const scenario of scenarios) {
 }
 console.log(`SUMMARY ${JSON.stringify({ scenarios: results.length, failures })}`);
 if (failures) process.exit(1);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
