@@ -466,6 +466,53 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
     expect(screen.queryByText('Starting sync…')).not.toBeInTheDocument();
   }, 15000);
 
+  it.each([
+    ['waits for the worker', { pending_manual_run: true, run_generation: '3' }],
+    ['already ran', { pending_manual_run: false, run_generation: '4' }],
+  ])(
+    'follows a request that %s when an older API does not name its run',
+    async (_state, saved) => {
+      const config = {
+        id: 'as-gitlab-1',
+        provider: 'gitlab',
+        name: 'Production',
+        enabled: true,
+        scan_params: {},
+        pending_manual_run: false,
+        run_generation: '3',
+      };
+      const run = { run_id: 'run-3', generation: '3', status: 'success' };
+      let runs = [run];
+      apiGetMock.mockImplementation(url =>
+        Promise.resolve({
+          data: { items: String(url).includes('/runs') ? runs : [config] },
+        })
+      );
+      apiClient.post.mockImplementationOnce(async () => {
+        Object.assign(config, saved);
+        return { data: { success: true, message: 'Sync queued' } };
+      });
+      render(
+        renderModal({
+          provider: 'gitlab',
+          integrationSubTab: 'manage',
+          autoSyncConfigId: config.id,
+        })
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+      expect(await screen.findByText('Starting sync…')).toBeVisible();
+      runs = [{ ...run, run_id: 'run-4', generation: '4' }, run];
+      await waitFor(
+        () =>
+          expect(showSuccessMessage).toHaveBeenCalledWith(
+            'Auto-sync completed (success)'
+          ),
+        { timeout: 5000 }
+      );
+    },
+    15000
+  );
+
   it('clears a previous provider error when switching integrations', async () => {
     render(renderModal({ provider: 'gitlab' }));
     fireEvent.click(
@@ -843,8 +890,7 @@ describe('Entra identity selection and saved filters', () => {
           .getByText(
             integrationSubTab === 'manage' ? 'Sync filters' : 'Scan Filters'
           )
-          .compareDocumentPosition(filters) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(
         screen.getByRole('checkbox', { name: 'Scan App Registrations' })

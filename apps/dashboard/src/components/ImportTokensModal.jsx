@@ -2019,17 +2019,30 @@ function ImportTokensModalContent({
     };
     const autoSyncUrl = `/api/v1/workspaces/${workspaceId}/auto-sync`;
     try {
-      const runRequest =
+      const fetchRuns = async () => {
+        const res = await apiClient.get(
+          `${autoSyncUrl}/${runConfigId}/runs?limit=5`
+        );
+        return res.data?.items || [];
+      };
+      let runRequest =
         unfinished ||
         (await apiClient.post(`${autoSyncUrl}/${runConfigId}/run`)).data;
+      if (!runRequest.run_generation) {
+        // During an upgrade, an older API does not say which run it requested.
+        const [configs, runs] = await Promise.all([
+          apiClient.get(autoSyncUrl),
+          fetchRuns(),
+        ]);
+        const cfg =
+          (configs.data?.items || []).find(c => c.id === runConfigId) || {};
+        runRequest = unfinishedAutoSyncRequest(cfg, runs) || {
+          run_generation: cfg.run_generation,
+        };
+      }
       const { outcome, run, phase } = await followAutoSyncRun({
         request: runRequest,
-        fetchRuns: async () => {
-          const res = await apiClient.get(
-            `${autoSyncUrl}/${runConfigId}/runs?limit=5`
-          );
-          return res.data?.items || [];
-        },
+        fetchRuns,
         onProgress: progress => {
           if (!isRunConfigShown()) return;
           setAutoSyncProgress({ ...progress, configId: runConfigId });
