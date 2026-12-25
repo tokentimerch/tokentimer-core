@@ -46,10 +46,12 @@ const secrets = { SESSION_SECRET: crypto.randomBytes(48).toString("hex"), CERTOP
 const apiEnv = { DB_HOST: "127.0.0.1", DB_PORT: "5432", DB_NAME: "tokentimer", DB_USER: "tokentimer", DB_PASSWORD: "password", APP_URL: "http://localhost:5173", API_URL: api, CERTOPS_ENABLED: "true",
   GLOBAL_RATE_LIMIT_MAX: "100000", GLOBAL_SLOWDOWN_DELAY_AFTER: "100000", LOGIN_RATE_LIMIT_MAX: "10000", LOGIN_EMAIL_RATE_LIMIT_MAX: "10000", TRUST_PROXY_HOPS: "1", SESSION_COOKIE_SECURE_LOCALHOST_OVERRIDE: "true", ADMIN_EMAIL: "admin@example.test", ADMIN_PASSWORD: "Trial-Only-123!", ADMIN_NAME: "Trial", ...secrets };
 const envArgs = () => Object.entries(apiEnv).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
-async function startApi(which) {
+async function startApi(which, { refused = false } = {}) {
   const migrated = spawnSync("docker", ["run", "--rm", "--network", "host", ...envArgs(), images[which], "node", "apps/api/migrations/migrate.js"], { encoding: "utf8", timeout: 300000 });
   print(`migrations of the ${which} image`, { exit: migrated.status, last: String(migrated.stdout + migrated.stderr).trim().split("\n").slice(-2) });
-  assert.equal(migrated.status, 0);
+  // The published release refuses a newer schema. The upgrade guide asks for a restored backup.
+  assert.equal(migrated.status, refused ? 1 : 0);
+  if (refused) assert.match(migrated.stdout + migrated.stderr, /Unsupported Core migration history/);
   run("docker", ["run", "-d", "--name", "trial-api", "--network", "host", ...envArgs(), images[which]], { quiet: true });
   await eventually(`${which} API`, async () => (await fetch(`${api}/health`)).status === 200, 120000)
     .catch((error) => { print("api log", spawnSync("docker", ["logs", "--tail", "40", "trial-api"], { encoding: "utf8" }).stdout); throw error; });
@@ -206,7 +208,10 @@ async function main() {
 
     // 2. Upgrade the API on the same database; the published agent keeps running.
     const appConfig = fs.readFileSync(configPath, "utf8");
-    stopApi(); await startApi("new"); await login();
+    stopApi();
+    const database = (args, options) => run("docker", ["exec", "-i", "trial-db", ...args], { quiet: true, maxBuffer: 256 * 1024 * 1024, ...options });
+    const backup = database(["pg_dump", "-U", "tokentimer", "--no-owner", "tokentimer"]);
+    await startApi("new"); await login();
     const stored = Object.fromEntries(Object.entries(await identities()).map(([key, item]) => [key, view(item)]));
     print("stored results read by the new API", stored);
     since = Date.now();
@@ -239,7 +244,7 @@ async function main() {
     await phase("5b new API, new agent, new helper again", current, since);
 
     // 6. Back to the published API image on the migrated database.
-    stopApi(); await startApi("old"); await login();
+    stopApi(); await startApi("old", { refused: true }); await login();
     print("stored results read by the old API", Object.fromEntries(Object.entries(await identities()).map(([key, item]) => [key, view(item)])));
     since = Date.now();
     await phase("6 rollback: old API, new agent", kept, since);
@@ -253,10 +258,17 @@ async function main() {
     assert.equal(still, paused, "reports arrive without an agent");
     service("start");
 
-    // 7. Forward again.
+    // 7. Documented recovery: published image with the backup made before the upgrade.
+    stopApi();
+    database(["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "tokentimer", "tokentimer"], { input: `DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n${backup}` });
+    await startApi("old"); await login();
+    since = Date.now();
+    await phase("7 restored backup: old API, new agent", kept, since);
+
+    // 8. Upgrade again.
     stopApi(); await startApi("new"); await login();
     since = Date.now();
-    await phase("7 new API again, new agent", current, since);
+    await phase("8 new API again, new agent", current, since);
     assert.deepEqual(await origins(), { monitoring: "enabled", reportsAddresses: true, approvedOriginCount: 3, origins: 4 });
     assert.deepEqual(leaks, [], "the old API shows responder addresses to viewers");
     status = "passed";

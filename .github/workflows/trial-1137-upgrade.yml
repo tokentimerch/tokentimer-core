@@ -68,6 +68,10 @@ jobs:
       DB_USER: tokentimer
       DB_PASSWORD: password
       NODE_ENV: test
+      CERTOPS_ENABLED: 'true'
+      SESSION_SECRET: test-session-secret-key
+      CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,4 +95,4 @@ jobs:
           [ "${{ matrix.tests }}" = main ] || files="$files tests/integration/certops-revocation-origins.test.js"
           files="$files $(git grep -lE 'observedRevocation|observed_revocation' -- tests/integration | grep '\.test\.js$' | grep -v -e certops-identity-routes -e certops-revocation-origins | tr '\n' ' ')"
           echo "$files"
-          pnpm exec mocha --timeout 120000 --exit $files 2>&1 | tail -80
+          pnpm exec mocha --timeout 120000 --exit $files 2>&1 | grep -vE '^\s*✔' | tail -150
