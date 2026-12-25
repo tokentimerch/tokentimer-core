@@ -29,6 +29,10 @@ const {
 } = require("../services/workspaceTokenTransfer");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
 const { auditMetadataForViewer } = require("../services/certops/viewerVisibility");
+const {
+  CONNECTION_INITIALIZED,
+  READ_ACTIVITY,
+} = require("../services/operator/activity");
 
 const router = require("express").Router();
 
@@ -1212,6 +1216,14 @@ function redactAuditTopologyForRole(row, role) {
   return metadata === row.metadata ? row : { ...row, metadata };
 }
 
+// Who connected an assistant and what it read is for audit readers. The row
+// itself is the disclosure, so this member-readable feed leaves it out instead
+// of redacting it.
+const AUDIT_ROLE_ONLY_ACTIONS = Object.freeze([
+  CONNECTION_INITIALIZED,
+  READ_ACTIVITY,
+]);
+
 // Audit feed (workspace-scoped)
 router.get("/api/v1/audit", getApiLimiter(), requireAuth, async (req, res) => {
   try {
@@ -1239,6 +1251,10 @@ router.get("/api/v1/audit", getApiLimiter(), requireAuth, async (req, res) => {
     if (eventType) {
       sql += ` AND ${auditActionSql("action")} = $4`;
       params.push(eventType);
+    }
+    if (!hasAtLeastRole(role, "workspace_manager")) {
+      params.push(AUDIT_ROLE_ONLY_ACTIONS);
+      sql += ` AND action <> ALL($${params.length}::text[])`;
     }
     sql += " ORDER BY occurred_at DESC LIMIT $2 OFFSET $3";
     const { rows } = await pool.query(sql, params);
