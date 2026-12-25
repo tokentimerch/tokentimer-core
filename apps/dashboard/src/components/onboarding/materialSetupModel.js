@@ -149,16 +149,38 @@ export function withoutDistribution(saved) {
 }
 
 /**
+ * Whether the agent is no longer in the workspace. The summary lists only some
+ * agents of a large workspace, so a partial list proves nothing.
+ */
+function agentGone(agents, id) {
+  const items = agents?.items;
+  return (
+    Array.isArray(items) &&
+    items.length === agents.total &&
+    !items.some(a => a.id === id)
+  );
+}
+
+/**
  * Whether picking this agent (null for a new one) leaves the agent that issued
  * the saved distribution. A publication sent without an answer must be resolved
- * first: its request key is what prevents a second order.
+ * first: its request key is what prevents a second order. Once its agent is
+ * removed, that order can no longer run and must not hold the guide.
  */
-export function changesIssuer(saved, agentId) {
+export function changesIssuer(saved, agentId, agents) {
   const issuer = saved.materialSetup?.issuerAgentId || saved.vaultIssuerAgentId;
-  const changed = Boolean(
-    issuer && (agentId ? agentId !== issuer : saved.chosenAgentId)
+  const unanswered = Boolean(
+    saved.vaultPublishRequestKey && !saved.vaultPublishJobId
   );
-  if (changed && saved.vaultPublishRequestKey && !saved.vaultPublishJobId)
+  if (unanswered && issuer && agentGone(agents, issuer)) return true;
+  // Saving the same pick again changes nothing, even when the store step uses
+  // another issuing agent than the one picked first.
+  const changed = Boolean(
+    issuer &&
+    agentId !== issuer &&
+    (agentId || undefined) !== (saved.chosenAgentId || undefined)
+  );
+  if (changed && unanswered)
     throw new Error(
       'Finish the publication you started in Configure material store before choosing another issuing agent.'
     );

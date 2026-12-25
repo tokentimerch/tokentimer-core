@@ -239,4 +239,117 @@ describe('sharing a certificate again', () => {
     expect(done(ctx)).toContain('certops_material_store');
     expect(done(ctx)).not.toContain('certops_consumers');
   });
+
+  const pickAgent = id => {
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /agent is already set up/ })
+    );
+    fireEvent.change(screen.getByLabelText('Choose your agent'), {
+      target: { value: id },
+    });
+  };
+  const unanswered = () => {
+    const ctx = finished();
+    delete ctx.session.progress.certops.vaultPublishJobId;
+    const { agents } = ctx.summary.certops;
+    agents.items = agents.items.filter(a => a.id !== ISSUER);
+    agents.total = agents.items.length;
+    return ctx;
+  };
+
+  it('lets go of an unanswered publication once its agent is removed', async () => {
+    const ctx = unanswered();
+    show(ObjectiveStep, ctx);
+    pickAgent(OTHER);
+    press('Continue');
+    await waitFor(() => expect(ctx.onDone).toHaveBeenCalled());
+    expect(ctx.session.progress.certops).not.toHaveProperty(
+      'vaultPublishRequestKey'
+    );
+  });
+
+  it('lets go of it for a new agent too', async () => {
+    const ctx = unanswered();
+    show(ObjectiveStep, ctx);
+    press('Continue');
+    await waitFor(() => expect(ctx.onDone).toHaveBeenCalled());
+    expect(ctx.session.progress.certops).not.toHaveProperty(
+      'vaultPublishRequestKey'
+    );
+  });
+
+  it('keeps it when the list of agents is not complete', async () => {
+    const ctx = unanswered();
+    ctx.summary.certops.agents.total = 11;
+    show(ObjectiveStep, ctx);
+    pickAgent(OTHER);
+    press('Continue');
+    await screen.findByText(/Finish the publication you started/);
+    expect(ctx.session.progress.certops.vaultPublishRequestKey).toBe(
+      'publish-key'
+    );
+  });
+
+  it('keeps the distribution when the same pick is saved again', async () => {
+    const ctx = finished();
+    Object.assign(ctx.session.progress.certops, {
+      chosenAgentId: OTHER,
+      chosenAgentConfirmed: OTHER,
+    });
+    show(ObjectiveStep, ctx);
+    press('Continue');
+    await waitFor(() => expect(ctx.onDone).toHaveBeenCalled());
+    expect(ctx.session.progress.certops.materialSetup.groupId).toBe(GROUP);
+  });
+
+  it('starts a new distribution when a finished guide reuses the same agent', async () => {
+    const ctx = finished();
+    ctx.journeyFinished = true;
+    ctx.controller.restart = vi.fn(async mutate => {
+      ctx.session = { ...mutate() };
+    });
+    ctx.summary.certops.agents.items[0].existedBeforeSession = true;
+    show(ObjectiveStep, ctx);
+    pickAgent(ISSUER);
+    press('Continue');
+    await waitFor(() => expect(ctx.onDone).toHaveBeenCalled());
+    expect(ctx.controller.restart).toHaveBeenCalled();
+    expect(ctx.session.progress.certops).toMatchObject({
+      chosenAgentId: ISSUER,
+      names: 'web.example.test',
+    });
+    expect(ctx.session.progress.certops).not.toHaveProperty('materialSetup');
+  });
+
+  it.each([
+    ['the first step', chooseWindows],
+    [
+      'the servers step',
+      async ctx => {
+        show(MaterialConsumerStep, ctx);
+        fireEvent.change(screen.getByLabelText('Consumer destination'), {
+          target: { value: 'windows-store' },
+        });
+        await waitFor(() =>
+          expect(ctx.session.progress.certops.materialDestination).toBe(
+            'windows-store'
+          )
+        );
+      },
+    ],
+  ])(
+    'asks for recipients and the final check again from %s',
+    async (_label, change) => {
+      const ctx = finished();
+      ctx.session.status = 'completed';
+      Object.assign(ctx.session.progress, {
+        verified: true,
+        recipientsConfirmedFor: 'certops_vault',
+      });
+      await change(ctx);
+      expect(ctx.session.status).toBe('in_progress');
+      expect(ctx.session.progress.verified).toBe(false);
+      expect(ctx.session.progress).not.toHaveProperty('recipientsConfirmedFor');
+    }
+  );
 });

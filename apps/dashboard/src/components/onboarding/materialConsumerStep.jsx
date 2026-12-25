@@ -731,7 +731,11 @@ function MaterialConsumerForm({ ctx }) {
               try {
                 await saveCertops(
                   ctx,
-                  destinationPatch(ctx.summary, saved, value)
+                  current => destinationPatch(ctx.summary, current, value),
+                  {
+                    startsOver: current =>
+                      sharedDestinationFor(current) !== value,
+                  }
                 );
               } catch (err) {
                 setError(materialActionError(err));

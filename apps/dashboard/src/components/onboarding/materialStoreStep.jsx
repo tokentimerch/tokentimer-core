@@ -209,17 +209,22 @@ function MaterialStoreForm({ ctx }) {
         return;
       }
       // Servers that already use this publication do not finish the next step.
-      await saveCertops(ctx, {
-        ...materialSetupPatch(saved, setup),
-        ...(setup.groupId !== materialSetup(saved).groupId
-          ? {
-              materialInstalledBefore: installedBefore(
-                ctx.summary,
-                setup.groupId
-              ),
-            }
-          : {}),
-      });
+      const another = setup.groupId !== materialSetup(saved).groupId;
+      await saveCertops(
+        ctx,
+        {
+          ...materialSetupPatch(saved, setup),
+          ...(another
+            ? {
+                materialInstalledBefore: installedBefore(
+                  ctx.summary,
+                  setup.groupId
+                ),
+              }
+            : {}),
+        },
+        { startsOver: () => another }
+      );
     });
   const publish = () =>
     run(async () => {

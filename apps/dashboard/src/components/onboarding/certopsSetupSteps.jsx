@@ -356,16 +356,32 @@ export function ObjectiveStep({ ctx }) {
         // distribution finished before must not mark its steps done.
         const before = scopeCertops(session.progress?.certops, objective);
         const next = change.progress.certops;
-        change.progress.certops = changesIssuer(before, nextAgentId)
-          ? {
+        const restarts =
+          ctx.journeyFinished &&
+          changesSetup(before, infra, nextAgentId, picked);
+        if (
+          changesIssuer(before, nextAgentId, ctx.summary?.certops?.agents) ||
+          restarts
+        ) {
+          return reopenGuide({
+            ...change.progress,
+            certops: {
               ...withoutDistribution(next),
               materialDestination: sharedDestination,
-            }
-          : {
-              ...next,
-              ...destinationPatch(ctx.summary, before, sharedDestination),
-            };
-        return change;
+            },
+          });
+        }
+        const progress = {
+          ...change.progress,
+          certops: {
+            ...next,
+            ...destinationPatch(ctx.summary, before, sharedDestination),
+          },
+        };
+        // Other servers: recipients and the final check are confirmed again.
+        return sharedDestination === sharedDestinationFor(before)
+          ? { ...change, progress }
+          : reopenGuide(progress);
       };
       await saveSetup(
         ctx,
