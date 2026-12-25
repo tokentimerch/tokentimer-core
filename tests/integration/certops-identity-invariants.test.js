@@ -1938,7 +1938,9 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       VALUES($1,TRUE,'[{"id":"expiry-ops","email_contact_ids":["contact"]}]'::jsonb,'expiry-ops')
       ON CONFLICT(workspace_id) DO UPDATE SET email_alerts_enabled=TRUE,
         contact_groups=EXCLUDED.contact_groups,default_contact_group_id=EXCLUDED.default_contact_group_id`, [ws]);
-    await source(ws, A, { tokenId: tid, sourceRef: ref, notAfter: "2027-01-01" });
+    // A past date never equals the new expiry, whatever the day of the run.
+    await db.query("UPDATE tokens SET expiration='2020-01-01' WHERE id=$1", [tid]);
+    await source(ws, A, { tokenId: tid, sourceRef: ref, notAfter: "2020-01-01" });
     for (const [threshold, state] of [[7, "pending"], [30, "sent"]]) {
       await db.query("INSERT INTO alert_queue(user_id,token_id,alert_key,threshold_days,due_date,channels,status) VALUES($1,$2,$3,$4,CURRENT_DATE,'[\"email\"]'::jsonb,$5)",
         [userId,tid,`token_expiry:${tid}:poswin:${threshold}`,threshold,state]);
@@ -1949,7 +1951,7 @@ describe("CertOps identity invariants on PostgreSQL", function () {
         status: "discovered", observedAt: new Date() }, 0);
     const history = (await db.query("SELECT id,alert_key,status,error_message FROM alert_queue WHERE token_id=$1", [tid])).rows;
     assert.equal(history.length, 2);
-    assert(history.every(row => row.alert_key.includes(":previous_expiration:2027-01-01:")));
+    assert(history.every(row => row.alert_key.includes(":previous_expiration:2020-01-01:")));
     assert.equal(history.find(row => row.alert_key.includes(":poswin:7:")).error_message, "Discarded: certificate expiry changed");
     assert.equal(history.find(row => row.alert_key.includes(":poswin:30:")).error_message, null);
     assert.equal((await db.query("SELECT count(*)::int AS count FROM alert_queue WHERE token_id=$1 AND alert_key NOT LIKE '%:previous_expiration:%'", [tid])).rows[0].count, 0);
