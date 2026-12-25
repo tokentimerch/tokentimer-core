@@ -21,6 +21,8 @@ const { persistAgentDiscoveryEvidenceBatch } = require("../apps/api/services/cer
 const { bindAuthenticatedCredential } = require("../apps/api/services/certops/agentCredentialFence");
 
 const apiRequire = createRequire(path.resolve(__dirname, "../apps/api/package.json"));
+// The agent encoder itself (packages/agent/src/revocation/diagnostics.js) builds the metadata.
+const { parseDiagnostics, appendDiagnostics } = require("../packages/agent/src/revocation/diagnostics");
 const { X509Certificate } = crypto;
 const UI = process.env.CERTOPS_BROWSER_URL || "http://localhost:5173";
 const API = process.env.CERTOPS_CSR_API_URL || "http://localhost:4000";
@@ -89,6 +91,17 @@ function report(state, { reason, origins = 0, addresses = [], total = addresses.
 // One endpoint as the agent serialises it. The origin decides what is approved.
 function endpoint({ host, approval = "not_approved", outcome = "origin_not_allowed", kind = "crl", ca = "Example Issuing CA", urlPath = "/ca.crl" }) {
   return JSON.stringify({ u: `http://${host}${urlPath}`, o: `http://${host}`, k: kind, s: "leaf", c: ca, a: approval, r: outcome });
+}
+
+// Verdict entries from report(), then the agent encoder output for addresses and count.
+function agentMetadata(state, { reason, approvedOriginCount = 0, endpoints = [], endpointCount = endpoints.length, rev } = {}) {
+  const verdict = report(state, { rev }).filter((e) => !/^(observedRevocationReason|observedRevocationPolicy|observedRevocationEndpoint)/.test(e.name));
+  const extra = [];
+  appendDiagnostics(extra, parseDiagnostics({ reason, endpoints, endpointCount }), { approvedOriginCount });
+  return [...verdict, ...extra];
+}
+function diagEndpoint({ host, approval = "not_approved", outcome = "origin_not_allowed", kind = "crl", ca = "Example Issuing CA", urlPath = "/ca.crl" }) {
+  return { url: `http://${host}${urlPath}`, origin: `http://${host}`, kind, source: "leaf", ca, approval, outcome };
 }
 
 async function makeAgent(fx, { name, platform = "linux", version = "0.24.0" }) {
@@ -282,14 +295,27 @@ async function main() {
     const xssHost = `pki-xss-${tag()}.example`;
     const rtlHost = `pki-rtl-${tag()}.example`;
     const credHost = `pki-cred-${tag()}.example`;
+    const longCaHost = `pki-longca-${tag()}.example`;
     const secret = `S3cr3t${tag()}`;
-    await observe(w2.fx, hostileAgent, hostile, report("not_configured", { addresses: [
-      endpoint({ host: longHost, urlPath: `/${"a".repeat(120)}.crl` }),
-      endpoint({ host: `pki-longca-${tag()}.example`, ca: "L".repeat(500) }),
-      endpoint({ host: xssHost, ca: '<img src=x onerror="window.__xss=1">Name' }),
-      endpoint({ host: rtlHost, ca: "Trusted\u202eCA" }),
+    await observe(w2.fx, hostileAgent, hostile, agentMetadata("not_configured", { endpoints: [
+      diagEndpoint({ host: longHost, urlPath: `/${"a".repeat(500)}.crl` }),
+      diagEndpoint({ host: longCaHost, ca: "L".repeat(500) }),
+      diagEndpoint({ host: xssHost, ca: '<img src=x onerror="window.__xss=1">Name' }),
+      diagEndpoint({ host: rtlHost, ca: "Trusted\u202eCA" }),
+    ] }));
+    const credAgent = await makeAgent(w2.fx, { name: "Lab hostile credentials" });
+    const credCert = makeCert(`hostile-cred-${tag()}`);
+    await observe(w2.fx, credAgent, credCert, report("not_configured", { addresses: [
       JSON.stringify({ u: `http://user:${secret}@${credHost}/ca.crl`, o: `http://user:${secret}@${credHost}`, k: "crl", s: "leaf", c: "Example Issuing CA", a: "not_approved", r: "origin_not_allowed" }),
     ] }));
+
+    // Unlisted approval: the agent approves two addresses but reports one of them.
+    const b5Cert = C("unlisted");
+    const b5Agent = await makeAgent(w1.fx, { name: "Lab unlisted approval" });
+    const b5Host = `pki-unlisted-${tag()}.example`;
+    hosts.b5 = b5Host;
+    await observe(w1.fx, b5Agent, b5Cert, agentMetadata("good", { approvedOriginCount: 2, endpointCount: 1,
+      endpoints: [diagEndpoint({ host: b5Host, approval: "approved", outcome: "answered" })] }));
 
     // Users: every session below belongs to one of these accounts.
     const w1Manager = await signedIn(browser, w1.manager);
@@ -410,6 +436,7 @@ async function main() {
       await w1Manager.page.evaluate((url) => fetch(url, { method: "POST", credentials: "include" }).then((r) => r.status), otherUrl).catch(() => null);
       await w1Manager.page.waitForTimeout(500);
       assert.ok(w1Manager.log.writes.length > 0, "Negative control failed: deliberate POST was not recorded");
+      w1Manager.log.writes.length = 0;
       return { writesDuringPreparation: 0, controlWriteRecorded: w1Manager.log.writes.length };
     });
 
@@ -483,10 +510,13 @@ async function main() {
       const panel = await panelFor(dialog);
       if (!(await panel.locator("label.chakra-checkbox", { hasText: longHost }).count())) throw new Error(`long-path origin not listed; panel: ${(await panel.innerText()).slice(0, 900)}`);
       await panel.locator("label.chakra-checkbox", { hasText: longHost }).click();
+      const approvedLong = extractJson(await dialog.getByTestId("revocation-change").innerText()).observedRevocation;
+      assert.ok(approvedLong.allowedOrigins.includes(`http://${longHost}`), "long-path origin not approvable");
       assert.equal(await page.evaluate(() => window.__xss ?? null), null, "Injected script executed");
       assert.equal(await dialog.locator("img").count(), 0, "An image element was rendered from an address");
       assert.ok(!(await dialog.innerText()).includes(secret), "Credential appeared on screen");
       assert.ok(!(await page.content()).includes(secret), "Credential appeared in the DOM");
+      assert.ok(!w2Manager.log.bodies.join("").includes(secret), "Credential appeared in an API response");
       const layout = {};
       for (const [w, h] of [[1360, 1000], [390, 844]]) {
         await page.setViewportSize({ width: w, height: h });
@@ -592,6 +622,163 @@ async function main() {
       await copy.press("Enter");
       return { copyNamed: true, activated: true };
     });
+    // ----- B5: unlisted approval wording and label -----
+    await scenario("B5-unlisted-approval", "Unlisted approval: warning, 'then add the addresses you keep', label to complete config.json", async () => {
+      const dialog = await openCertificate(w1Manager.page, w1Ws, b5Cert.cn);
+      const panel = await panelFor(dialog);
+      await panel.locator("label.chakra-checkbox", { hasText: `http://${b5Host}` }).click();
+      const block = dialog.getByTestId("revocation-change");
+      await block.waitFor();
+      await dialog.getByText("Keep 1 other approved address", { exact: true }).waitFor();
+      const text = await block.innerText();
+      assert.ok(text.includes("then add the addresses you keep"), "wording 'then add the addresses you keep' missing");
+      assert.ok(text.includes("Setting to complete in config.json"), "label 'Setting to complete in config.json' missing");
+      const json = extractJson(text).observedRevocation;
+      assert.deepEqual(json, { enabled: true, allowedOrigins: [] });
+      await shot(w1Manager.page, "unlisted-approval");
+      return { warning: "Keep 1 other approved address", label: "Setting to complete in config.json", json };
+    });
+
+    // ----- F: onboarding configuration step, reached by clicking through the real wizard -----
+    const draftUrl = `/api/v1/workspaces/${w1.fx.workspaceId}/onboarding/mega`;
+    await scenario("F0-seed-draft", "Saved onboarding draft for the certops observe goal (written by the page's API)", async () => {
+      const current = await w1.fx.request(draftUrl);
+      assert.equal(current.status, 200, "read onboarding draft");
+      const put = await w1.fx.request(draftUrl, "PUT", {
+        intent: { goal: "certops_observe" },
+        progress: { certops: { objective: "observe", infrastructure: "linux", names: "web.lab.test", zone: "lab.test", directories: "/etc/ssl/certs", executionAcknowledged: true } },
+        expectedRevision: current.body.session.revision,
+      });
+      assert.equal(put.status, 200, `save draft: ${put.status}`);
+      return { goal: "certops_observe" };
+    });
+
+    const openConfig = async (session) => {
+      await session.page.goto(new URL(`/onboarding?workspace=${w1.fx.workspaceId}`, UI).href);
+      await session.page.getByRole("button", { name: /Prepare the agent configuration/ }).first().click();
+      const area = session.page.getByLabel("Permitted CRL/OCSP origins (optional)", { exact: true });
+      await area.waitFor();
+      return area;
+    };
+    const configJson = async (page) => {
+      const text = await page.evaluate(() => {
+        const el = [...document.querySelectorAll("pre, code")].find((e) => e.textContent.includes('"observedRevocation"'));
+        return el ? el.textContent : null;
+      });
+      assert.ok(text, "No config.json block shows observedRevocation");
+      return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)).observedRevocation;
+    };
+    const lines = (value) => value.split(/\s+/).filter(Boolean);
+
+    for (const [who, session] of [["manager", w1Manager], ["admin", w1Admin]]) {
+      await scenario(`F1-${who}-config-offers-and-keeps`, `Configuration step as ${who}: offered origins, typed origins, invalid value, exact config.json`, async () => {
+        const area = await openConfig(session);
+        const group = session.page.getByRole("group", { name: "Addresses found by other agents" });
+        await group.waitFor();
+        const K = (await group.locator("label").first().innerText()).trim();
+        assert.ok(K.startsWith("http"), `offered origin not found: ${K}`);
+        await group.locator("label", { hasText: K }).first().click();
+        assert.ok(lines(await area.inputValue()).includes(K), "selecting an offered origin did not fill the field");
+        const M = `http://manual-${tag()}.example`;
+        await area.click();
+        await session.page.keyboard.press("Control+End");
+        await session.page.keyboard.press("Enter");
+        await session.page.keyboard.type(M);
+        await group.locator("label", { hasText: K }).first().click();
+        const afterClear = await area.inputValue();
+        assert.ok(!lines(afterClear).includes(K), "clearing the offered origin did not remove it");
+        assert.ok(lines(afterClear).includes(M), "clearing the offered origin removed the typed one");
+        await area.click();
+        await session.page.keyboard.press("Control+End");
+        await session.page.keyboard.press("Enter");
+        await session.page.keyboard.type("ftp://bad.example");
+        await session.page.keyboard.press("Tab");
+        await session.page.getByTestId("config-missing").waitFor();
+        const invalidField = await area.locator("xpath=ancestor::*[contains(@class,'chakra-form-control')][1]").innerText();
+        assert.ok(/HTTP/i.test(invalidField), `invalid value not explained: ${invalidField.slice(0, 200)}`);
+        await shot(session.page, `config-${who}-invalid`);
+        const valid = (await area.inputValue()).split("\n").filter((l) => !l.includes("ftp://")).join("\n");
+        await area.fill(valid);
+        await session.page.keyboard.press("Tab");
+        const cfg = await configJson(session.page);
+        const expected = lines(valid);
+        assert.equal(cfg.enabled, true);
+        assert.deepEqual([...cfg.allowedOrigins].sort(), [...expected].sort(), "config.json allowedOrigins differ from the final list");
+        assert.ok(expected.includes(M) && !expected.includes(K));
+        await shot(session.page, `config-${who}-final`);
+        return { offeredKept: K, typedKept: M, invalidExplained: true, allowedOrigins: cfg.allowedOrigins, enabled: cfg.enabled };
+      });
+    }
+
+    await scenario("F2-config-with-origins-500", "Configuration step with /revocation-origins answering 500: typing still works, config right", async () => {
+      const page = w1Manager.page;
+      await page.route("**/certops/revocation-origins*", async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        return route.fulfill({ status: 500, contentType: "application/json", headers: {
+          "access-control-allow-origin": route.request().headers().origin || UI, "access-control-allow-credentials": "true" },
+        body: JSON.stringify({ error: "Failed to list revocation origins", code: "INTERNAL_ERROR" }) });
+      });
+      try {
+        const area = await openConfig(w1Manager);
+        const offered = await page.getByRole("group", { name: "Addresses found by other agents" }).count();
+        const M = `http://typed-${tag()}.example`;
+        await area.click();
+        await page.keyboard.press("Control+End");
+        await page.keyboard.press("Enter");
+        await page.keyboard.type(M);
+        await page.keyboard.press("Tab");
+        const cfg = await configJson(page);
+        assert.ok(cfg.allowedOrigins.includes(M), "typed origin missing from config.json");
+        assert.equal(offered, 0, "offered origins shown despite the 500");
+        return { offeredGroupShown: offered, typedInConfig: true, allowedOrigins: cfg.allowedOrigins };
+      } finally {
+        await page.unroute("**/certops/revocation-origins*");
+      }
+    });
+
+    await scenario("F3-first-certificate-panel", "First-certificate step: panel lists the chosen agent's addresses and prepares the change", async () => {
+      const page = w1Manager.page;
+      await page.goto(new URL(`/onboarding?workspace=${w1.fx.workspaceId}`, UI).href);
+      const step = page.getByRole("button", { name: /See your first certificate/ }).first();
+      if (!(await step.count())) throw new Error("no rail entry for the first-certificate step");
+      const label = await step.getAttribute("aria-label");
+      await step.click({ timeout: 5000 }).catch((error) => { throw new Error(`first-certificate step not clickable (rail label: ${label}): ${error.message.slice(0, 200)}`); });
+      const details = page.getByTestId("onboarding-revocation");
+      await details.waitFor({ timeout: 15000 });
+      await details.locator("summary").click();
+      await page.getByTestId("revocation-origins").waitFor();
+      const listed = await page.getByTestId("revocation-origins").locator("label.chakra-checkbox").count();
+      assert.ok(listed >= 1, "first-certificate panel lists no addresses");
+      await shot(page, "first-certificate-panel");
+      return { rail: label, listed };
+    });
+
+    await scenario("A5-viewer-onboarding", "Viewer in onboarding: as far as the page goes, no revocation addresses returned", async () => {
+      const page = w1Viewer.page;
+      await page.goto(new URL(`/onboarding?workspace=${w1.fx.workspaceId}`, UI).href);
+      await page.waitForTimeout(3000);
+      const configButton = page.getByRole("button", { name: /Prepare the agent configuration/ }).first();
+      const reachable = (await configButton.count()) > 0 && !(await configButton.isDisabled());
+      let groupShown = 0;
+      if (reachable) {
+        await configButton.click();
+        await page.waitForTimeout(2000);
+        groupShown = await page.getByRole("group", { name: "Addresses found by other agents" }).count();
+      }
+      const revocationRequests = w1Viewer.log.requests.filter((r) => r.includes("revocation-origins")).length;
+      const html = await page.content();
+      const leaks = leakedNeedles(w1Viewer.log, html, Object.values(hosts));
+      assert.deepEqual(leaks, [], "Viewer saw a responder address in onboarding");
+      await shot(page, "viewer-onboarding-wizard");
+      return { configReachable: reachable, offeredGroupShown: groupShown, revocationRequests, leaks: 0, page: (await pageText(page)).slice(0, 240) };
+    });
+
+    await scenario("F4-no-revocation-writes", "No write request to a revocation route during onboarding", async () => {
+      const writes = [...w1Manager.log.writes, ...w1Admin.log.writes].filter((w) => /revocation/.test(w));
+      assert.deepEqual(writes, [], `revocation write requests: ${JSON.stringify(writes)}`);
+      return { revocationWrites: 0 };
+    });
+
   } finally {
     for (const session of sessions) await session.context.close().catch(() => {});
     await browser.close().catch(() => {});
@@ -601,6 +788,7 @@ async function main() {
     fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
     fs.writeFileSync(RESULTS, `${JSON.stringify(results, null, 2)}\n`);
     console.log(`SUMMARY ${JSON.stringify(rows.map(({ id, status }) => [id, status]))}`);
+    if (rows.some((row) => row.status === "failed")) process.exitCode = 1;
   }
 }
 
