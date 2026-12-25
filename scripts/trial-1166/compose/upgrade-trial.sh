@@ -81,6 +81,8 @@ setenv ADMIN_EMAIL "$ADMIN_EMAIL"
 setenv ADMIN_PASSWORD "$ADMIN_PASSWORD"
 setenv APP_URL "http://localhost:4000"
 setenv SESSION_COOKIE_SECURE_LOCALHOST_OVERRIDE "true"
+# Trial-only: the synthetic provider runs on a private Docker address, which the default guard blocks.
+setenv INTEGRATION_ALLOW_PRIVATE_IPS "true"
 setenv WORKER_AUTO_SYNC_CRON "*/1 * * * *"
 
 log "pulling $BASE_TAG images from the registry"
