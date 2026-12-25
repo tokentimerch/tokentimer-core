@@ -475,6 +475,7 @@ async function main() {
         await startAgent();
         await freshChecks("Checks under App Control");
         assert.deepEqual(blockedStarts(since), []);
+        console.log(`APP CONTROL signed program: started, results received, PowerShell runs in ${ps("$ExecutionContext.SessionState.LanguageMode").trim()}`);
         await stopAgent();
         flipByte();
         const changed = startRefusal(helperPath);

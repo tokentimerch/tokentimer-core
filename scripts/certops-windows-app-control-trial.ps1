@@ -13,13 +13,13 @@ param(
     [switch]$BuildOnly
 )
 $ErrorActionPreference = 'Stop'
-Import-Module ConfigCI
 $allowAll = Join-Path $env:windir 'schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml'
 $namespace = 'urn:schemas-microsoft-com:sipolicy'
 $ciTool = Join-Path $env:windir 'System32\CiTool.exe'
 # Server 2022 has no CiTool.exe. It takes one policy, in the older single-policy format.
 $multiplePolicies = Test-Path -LiteralPath $ciTool
 $idFile = Join-Path $WorkDir 'policy-id.txt'
+$nothingBlocked = Join-Path $WorkDir 'nothing-blocked.p7b'
 
 # Every folder and drive except the restricted one, as path rules.
 function Get-AllowedPath([string]$Restricted) {
@@ -48,11 +48,7 @@ function Set-PolicyIdentity([xml]$Policy, [string]$Id) {
     }
 }
 
-function Publish-Policy([string]$Xml, [string]$Id) {
-    $binary = Join-Path $WorkDir $(if ($multiplePolicies) { "$Id.cip" } else { 'SiPolicy.p7b' })
-    ConvertFrom-CIPolicy -XmlFilePath $Xml -BinaryFilePath $binary | Out-Null
-    "policy file: $((Get-Item -LiteralPath $binary).Length) bytes"
-    if ($BuildOnly) { return }
+function Publish-Policy([string]$binary) {
     if ($multiplePolicies) {
         & $ciTool --update-policy $binary -json
         if ($LASTEXITCODE) { throw "CiTool refused the policy: $LASTEXITCODE" }
@@ -72,17 +68,26 @@ if ($Action -ceq 'disable') {
         if ($LASTEXITCODE) { throw "CiTool could not remove the policy: $LASTEXITCODE" }
         Start-Sleep -Seconds 3
     } else {
-        [xml]$policy = Get-Content -Raw -LiteralPath $allowAll
-        Set-PolicyIdentity $policy
-        $xml = Join-Path $WorkDir 'allow-all.xml'
-        $policy.Save($xml)
-        Publish-Policy $xml
+        # The enforced policy restricts PowerShell on this version: only cmdlets work here.
+        Publish-Policy $nothingBlocked
         Remove-Item -LiteralPath (Join-Path $env:windir 'System32\CodeIntegrity\SiPolicy.p7b') -Force
     }
     'App Control policy removed'
     return
 }
 
+Import-Module ConfigCI
+if (-not $multiplePolicies) {
+    # This version cannot remove the only policy without a restart. A policy without the
+    # option that covers programs replaces it.
+    [xml]$policy = Get-Content -Raw -LiteralPath $allowAll
+    Set-PolicyIdentity $policy
+    $covered = $policy.SiPolicy.Rules.Rule | Where-Object { $_.Option -ceq 'Enabled:UMCI' }
+    $policy.SiPolicy.Rules.RemoveChild($covered) | Out-Null
+    $xml = Join-Path $WorkDir 'nothing-blocked.xml'
+    $policy.Save($xml)
+    ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath $nothingBlocked | Out-Null
+}
 [xml]$policy = Get-Content -Raw -LiteralPath $allowAll
 $id = "{$([Guid]::NewGuid().ToString().ToUpperInvariant())}"
 Set-PolicyIdentity $policy $id
@@ -114,5 +119,9 @@ $xml = Join-Path $WorkDir 'policy.xml'
 $policy.Save($xml)
 Add-SignerRule -FilePath $xml -CertificatePath $SignerCertificate -User
 Set-Content -LiteralPath $idFile -Value $id
-Publish-Policy $xml $id
+$binary = Join-Path $WorkDir $(if ($multiplePolicies) { "$id.cip" } else { 'SiPolicy.p7b' })
+ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath $binary | Out-Null
+"policy file: $((Get-Item -LiteralPath $binary).Length) bytes"
+if ($BuildOnly) { return }
+Publish-Policy $binary
 "App Control enforced: $($allowed.Count) folders allowed by path, only the given signer in $RestrictedFolder"
