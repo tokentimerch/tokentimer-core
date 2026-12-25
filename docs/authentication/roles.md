@@ -14,6 +14,8 @@ Workspaces created after the grant are added at the administrator's next sign-in
 
 Removing system admin access also removes the workspace access it added. People leave the workspaces they reached only through that role, and Viewers raised to Manager become Viewers again. Accepted invitations, roles given in a workspace and SSO group mappings stay. Access added before version 0.24.0 has no recorded origin, so it usually stays until you [review it](administration.md#former-system-administrators).
 
+Someone left without a workspace joins the [Default workspace](#default-workspace-on-join) as Manager at their next sign-in, or becomes its owner if that sign-in creates it. To prevent this, set their role to **Viewer** in one workspace before you remove **System admin**. For SSO, you can also enable [strict sync](sso.md#map-groups-and-recover-access), which refuses the sign-in when no group or invitation gives them access.
+
 ## Workspace permissions
 
 | Action | Viewer | Manager | Owner |

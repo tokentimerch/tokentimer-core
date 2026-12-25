@@ -15,6 +15,8 @@ From 0.24.0, removing **System admin** also removes the workspace access that th
 
 **Operator action:** Do not remove the role until every API replica runs 0.24.0. Then [list former system administrators](authentication/administration.md#former-system-administrators) and remove the access they no longer need. An older replica can leave added access in place or lose the record of its origin. The list includes both cases.
 
+Someone left without a workspace joins the [Default workspace](authentication/roles.md#default-workspace-on-join) as Manager at their next sign-in. To prevent this, first set their role to **Viewer** in one workspace.
+
 ### Upgrading to 0.17.0 fingerprint inventory
 
 Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fingerprint-inventory) before enabling the new CertOps actions. Back up the database and matching secrets, drain old automation, prevent lifecycle writes, and deploy matching API, workers and ingestion with migrations 62–66. Review ambiguous historical retirement evidence and verify grouping, rotation, endpoint removal/re-add, quota and decommission eligibility before resuming automation. Legacy retirement clients must supply the expected certificate identity. Reverting images does not reverse these migrations.

@@ -114,6 +114,29 @@ describe("Workspace access after system admin removal", () => {
     expect(await roleIn(later)).to.equal(null);
   });
 
+  it("joins Default workspace at the next sign-in unless the person has a role elsewhere", async () => {
+    const workspaces = async (user) => (await TestUtils.execQuery(
+      `SELECT w.name, m.role FROM workspace_memberships m JOIN workspaces w ON w.id = m.workspace_id
+        WHERE m.user_id = $1`, [user.id])).rows;
+    const viewer = await TestUtils.createVerifiedTestUser();
+    await TestUtils.execQuery("DELETE FROM workspaces WHERE created_by = ANY($1::int[])",
+      [[owner.id, person.id, viewer.id]]);
+    const ownerCookie = await signIn(owner); // Default workspace exists from here on
+    const id = await createWorkspace();
+    for (const user of [person, viewer]) await setSystemAdmin(user, true);
+    await request(BASE).patch(`/api/v1/workspaces/${id}/members/${viewer.id}`)
+      .set("Cookie", ownerCookie).send({ role: "viewer" }).expect(200);
+
+    for (const user of [person, viewer]) await setSystemAdmin(user, false);
+    expect(await workspaces(person)).to.deep.equal([]);
+    for (const user of [person, viewer]) await signIn(user);
+
+    expect(await workspaces(person)).to.deep.equal([
+      { name: "Default workspace", role: "workspace_manager" }]);
+    expect(await workspaces(viewer)).to.have.length(1);
+    expect(await roleIn(id, viewer)).to.equal("viewer");
+  });
+
   it("keeps a role that a workspace owner gives or confirms", async () => {
     const [byEmail, confirmed, lowered] = [
       await createWorkspace(), await createWorkspace(), await createWorkspace()];
