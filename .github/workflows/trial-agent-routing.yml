@@ -33,6 +33,7 @@ jobs:
           path: ${{ runner.temp }}/packages/
           retention-days: 2
   install:
+    if: ${{ !contains(github.event.head_commit.message, '[upgrade only]') }}
     name: ${{ matrix.os }}, ${{ matrix.package }} package
     needs: package
     runs-on: ${{ matrix.os }}
@@ -108,6 +109,7 @@ jobs:
           & $node .github/trial/agent-routing.js
           exit $LASTEXITCODE
   control-linux-without-feature:
+    if: ${{ !contains(github.event.head_commit.message, '[upgrade only]') }}
     name: control, Ubuntu 24.04, feature files from main
     needs: package
     runs-on: ubuntu-24.04

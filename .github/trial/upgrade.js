@@ -148,8 +148,8 @@ async function main() {
   const expectedMailIds = DEAD_GROUP ? ["workspace-default"] : OUTAGE_GROUPS;
   pass(`0.23.0 agent registered with groups [${INITIAL_GROUPS.join(", ")}] and downtime alerts on`);
 
-  const names = { preDefault: `pre-default-${suffix}.example.test`, preOperator: `pre-operator-${suffix}.example.test`, lateFive: `late-five-${suffix}.example.test`,
-    lateLong: `late-long-${suffix}.example.test`, postFive: `post-five-${suffix}.example.test`, rollback: `rollback-${suffix}.example.test` };
+  const names = { preDefault: `pre-default-${suffix}.example.test`, preOperator: `pre-operator-${suffix}.example.test`, lateSeven: `late-seven-${suffix}.example.test`,
+    lateLong: `late-long-${suffix}.example.test`, postSeven: `post-seven-${suffix}.example.test`, rollback: `rollback-${suffix}.example.test` };
   const tokenFor = async (name) => {
     const { rows } = await TestUtils.execQuery("SELECT id FROM tokens WHERE workspace_id=$1 AND name LIKE $2", [workspaceId, `%${name}%`]);
     assert.ok(rows.length <= 1, `${name}: ${rows.length} tokens`);
@@ -159,7 +159,7 @@ async function main() {
   const mailRecipients = async (name) => (await mailsAbout(name)).flatMap((mail) => mail.recipients).sort();
 
   // Before the upgrade: a default certificate, an operator-chosen group, and an alert already sent.
-  createCertificate(names.preDefault, 5);
+  createCertificate(names.preDefault, 7);
   const preDefault = await until("0.23.0 discovery of a certificate with default group", () => tokenFor(names.preDefault));
   assert.deepEqual(preDefault.contact_group_ids, []);
   pass("0.23.0 discovery: certificate gets the workspace default (no group), as before the feature");
@@ -178,10 +178,10 @@ async function main() {
   // The API is stopped; the agent keeps finding certificates and must hold their observations back.
   stopOldApi();
   assert.equal(await healthy(), false);
-  createCertificate(names.lateFive, 5);
+  createCertificate(names.lateSeven, 7);
   createCertificate(names.lateLong, 60);
   await wait(20000);
-  note(`during the outage the agent had groups [${INITIAL_GROUPS.join(", ")}] and found ${names.lateFive} and ${names.lateLong}`);
+  note(`during the outage the agent had groups [${INITIAL_GROUPS.join(", ")}] and found ${names.lateSeven} and ${names.lateLong}`);
   await TestUtils.execQuery("DELETE FROM certops_agent_contact_groups WHERE agent_id=$1 AND workspace_id=$2", [agentId, workspaceId]);
   for (const group of OUTAGE_GROUPS) await TestUtils.execQuery("INSERT INTO certops_agent_contact_groups (agent_id, workspace_id, contact_group_id) VALUES ($1,$2,$3)", [agentId, workspaceId, group]);
   note(`while the API was stopped, agent groups were set by direct SQL to [${OUTAGE_GROUPS.join(", ")}]`);
@@ -192,8 +192,8 @@ async function main() {
   pass("candidate migrations run on the 0.23.0 database");
   startCandidateApi();
   await waitHealthy();
-  const late = { lateFive: await until("late certificate after upgrade", () => tokenFor(names.lateFive)), lateLong: await until("late long certificate", () => tokenFor(names.lateLong)) };
-  assert.deepEqual(late.lateFive.contact_group_ids, expectedGroups, "admission-time groups");
+  const late = { lateSeven: await until("late certificate after upgrade", () => tokenFor(names.lateSeven)), lateLong: await until("late long certificate", () => tokenFor(names.lateLong)) };
+  assert.deepEqual(late.lateSeven.contact_group_ids, expectedGroups, "admission-time groups");
   assert.deepEqual(late.lateLong.contact_group_ids, expectedGroups, "admission-time groups");
   pass(`held-back certificates, found with groups [${INITIAL_GROUPS.join(", ")}], are admitted with the groups at admission [${OUTAGE_GROUPS.join(", ")}]`);
   assert.deepEqual((await tokenFor(names.preDefault)).contact_group_ids, []);
@@ -201,7 +201,7 @@ async function main() {
   pass("certificates found before the upgrade keep their groups");
   await runWorkers("candidate");
   assert.deepEqual(await mailRecipients(names.preDefault), baselineDefault);
-  assert.deepEqual(await mailRecipients(names.lateFive), emails(expectedMailIds));
+  assert.deepEqual(await mailRecipients(names.lateSeven), emails(expectedMailIds));
   pass("no alert sent twice for pre-upgrade certificates; held-back alert goes to the admission-time group only");
 
   // Replay: restart the agent so that it sends its reports again, unchanged.
@@ -210,15 +210,15 @@ async function main() {
   await wait(25000);
   await runWorkers("candidate");
   assert.equal((await collectMails()).length, mailsBefore);
-  assert.deepEqual((await tokenFor(names.lateFive)).contact_group_ids, expectedGroups);
+  assert.deepEqual((await tokenFor(names.lateSeven)).contact_group_ids, expectedGroups);
   pass("agent restart and replay of the same reports create no token and send no mail");
 
   // New certificate after the upgrade takes the agent's current groups.
-  createCertificate(names.postFive, 5);
-  await until("post-upgrade certificate", () => tokenFor(names.postFive));
+  createCertificate(names.postSeven, 7);
+  await until("post-upgrade certificate", () => tokenFor(names.postSeven));
   await runWorkers("candidate");
-  assert.deepEqual((await tokenFor(names.postFive)).contact_group_ids, expectedGroups);
-  assert.deepEqual(await mailRecipients(names.postFive), emails(expectedMailIds));
+  assert.deepEqual((await tokenFor(names.postSeven)).contact_group_ids, expectedGroups);
+  assert.deepEqual(await mailRecipients(names.postSeven), emails(expectedMailIds));
   pass("certificate added after the upgrade takes the agent's groups and alerts them");
 
   // Upgrade the agent package (the same 0.23.0 version number in this candidate).
@@ -234,8 +234,8 @@ async function main() {
   startOldApi();
   await waitHealthy();
   pass("the 0.23.0 API image starts on the database migrated by the candidate");
-  assert.deepEqual((await tokenFor(names.lateFive)).contact_group_ids, expectedGroups);
-  createCertificate(names.rollback, 5);
+  assert.deepEqual((await tokenFor(names.lateSeven)).contact_group_ids, expectedGroups);
+  createCertificate(names.rollback, 7);
   const rollbackToken = await until("rollback certificate", () => tokenFor(names.rollback));
   note(`after rollback, a new certificate gets groups [${rollbackToken.contact_group_ids.join(", ")}]`);
   await runWorkers("old");
