@@ -48,6 +48,11 @@ spec:
           image: {{ include "tokentimer.image" (dict "image" .Values.worker.image "global" .Values.global "defaultTag" .Chart.AppVersion) | quote }}
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
           command: ["node", "apps/worker/src/auto-sync-requests.js"]
+          # Ready while the listener is connected to PostgreSQL.
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/auto-sync-requests-ready"]
+            periodSeconds: 5
           envFrom:
             {{- include "tokentimer.envFrom" . | nindent 12 }}
             {{- with .Values.worker.envFrom }}

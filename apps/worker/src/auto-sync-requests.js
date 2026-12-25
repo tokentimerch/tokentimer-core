@@ -12,6 +12,8 @@
  * the next scheduled pass claims the request.
  */
 
+import fs from "node:fs";
+
 import { pool } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { logger } from "./logger.js";
@@ -26,6 +28,8 @@ const MAX_CONCURRENT_RUNS = 5;
 const SWEEP_INTERVAL_MS = 10_000;
 const RECONNECT_DELAY_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
+// The readiness probe of the Helm Deployment checks that this file exists.
+const READY_FILE = "/tmp/auto-sync-requests-ready";
 
 // A refused PostgreSQL connection can carry a code and an empty message.
 const errorText = (error) => error?.message || error?.code;
@@ -42,6 +46,7 @@ export function startAutoSyncRequestListener({
   execute = executeWithWorker,
   push = pushMetrics,
   log = logger,
+  onReady = () => {},
   maxConcurrentRuns = MAX_CONCURRENT_RUNS,
   sweepIntervalMs = SWEEP_INTERVAL_MS,
   reconnectDelayMs = RECONNECT_DELAY_MS,
@@ -119,6 +124,7 @@ export function startAutoSyncRequestListener({
   function dropConnection(current, error) {
     if (connection !== current) return;
     connection = null;
+    onReady(false);
     current.client.release(true);
     if (stopping) return;
     log.warn("Auto-sync request listener disconnected", {
@@ -141,6 +147,7 @@ export function startAutoSyncRequestListener({
       client.on("error", (error) => dropConnection(current, error));
       client.on("end", () => dropConnection(current));
       await client.query(`LISTEN ${AUTO_SYNC_REQUEST_CHANNEL}`);
+      onReady(true);
       log.info("Auto-sync request listener ready");
       requestClaim();
     } catch (error) {
@@ -206,8 +213,22 @@ export function startAutoSyncRequestListener({
 // Standalone entry point for deployments without a long-running worker.
 if (isNodeEntrypoint(import.meta.url)) {
   warnIfNodeUseEnvProxyUnsupported();
+  const setReady = (ready) => {
+    try {
+      if (ready) fs.writeFileSync(READY_FILE, "");
+      else fs.rmSync(READY_FILE, { force: true });
+    } catch (error) {
+      // Requested runs must start even if the probe cannot see it.
+      logger.warn("Could not update the readiness file", {
+        error: errorText(error),
+      });
+    }
+  };
+  // A restarted container keeps the files of the previous one.
+  setReady(false);
   const listener = startAutoSyncRequestListener({
     metricsJob: "auto-sync-requests",
+    onReady: setReady,
   });
   const shutdown = async (signal) => {
     logger.info("Auto-sync request listener stopping", { signal });

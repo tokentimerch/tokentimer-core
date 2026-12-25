@@ -55,7 +55,7 @@ You can close the window. When you open it again, it shows the progress of your 
 After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check. Check the worker for your installation:
 
 - **Compose**: `worker-auto-sync` must be running.
-- **Helm**: the `auto-sync-requests` Deployment must be running. If only this Deployment is down, the next `auto-sync` CronJob run takes the request.
+- **Helm**: the `auto-sync-requests` Deployment must be ready. It is not ready while it cannot connect to PostgreSQL, and its logs give the reason. If only this Deployment is down, the next `auto-sync` CronJob run takes the request.
 - **Helm with `worker.autoSyncRequests.enabled: false`**: there is no such Deployment. Requests always wait for the next `auto-sync` CronJob run, every minute by default. With a longer schedule, this message is expected.
 
 If the worker stops during a run, the run stays protected for up to 5 minutes. The next scheduled check then replaces it with a new run.

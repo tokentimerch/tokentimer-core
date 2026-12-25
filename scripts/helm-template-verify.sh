@@ -866,6 +866,7 @@ requests_custom="$(render_auto_sync_requests \
   --set worker.env.AUTO_SYNC_CRITICAL_THRESHOLD=99 \
   --set-string worker.env.AUTO_SYNC_MAX_ITEMS=500)"
 assert_contains "${requests_custom}" 'command: ["node", "apps/worker/src/auto-sync-requests.js"]' "listener command"
+assert_contains "${requests_custom}" 'command: ["test", "-f", "/tmp/auto-sync-requests-ready"]' "listener readiness"
 assert_contains "${requests_custom}" $'- name: AUTO_SYNC_CRITICAL_THRESHOLD\n              value: "4"' "listener shares the auto-sync threshold"
 assert_contains "${requests_custom}" $'- name: AUTO_SYNC_MAX_ITEMS\n              value: "500"' "listener shares the scan limit"
 [[ "$(grep -c 'name: AUTO_SYNC_CRITICAL_THRESHOLD' <<< "${requests_custom}")" -eq 1 ]] || fail "listener threshold env duplicated"

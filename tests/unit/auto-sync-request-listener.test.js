@@ -98,20 +98,24 @@ describe("Auto-sync request listener", () => {
     const dead = connection((sql) => sql === "SELECT 1"
       ? new Promise(() => {}) : Promise.resolve({ rows: [] }));
     const clients = [dead, connection()];
+    const ready = [];
     let connects = 0;
     const listener = start({
-      connect: async () => clients[connects++], claim: async () => [],
+      connect: async () => clients[connects++], claim: async () => [], onReady: (value) => ready.push(value),
       sweepIntervalMs: 10_000, reconnectDelayMs: 5_000,
     });
     await listener.ready;
     t.mock.timers.tick(10_000);
     await settle();
     assert.deepEqual(dead.released, [], "one unanswered check is not a loss yet");
+    assert.deepEqual(ready, [true]);
     t.mock.timers.tick(10_000);
     assert.deepEqual(dead.released, [true]);
+    assert.deepEqual(ready, [true, false], "not ready without a connection");
     t.mock.timers.tick(5_000);
     await settle();
     assert.equal(connects, 2);
+    assert.deepEqual(ready, [true, false, true]);
     await listener.stop();
   });
 
