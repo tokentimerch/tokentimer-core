@@ -35,11 +35,12 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const cliMechanics = require("./certops-windows-cli-oplock");
+const installedPaths = require("./certops-windows-installed-paths");
 const canonicalRoot = "C:\\ProgramData\\TokenTimerAgent";
 const suite = "windows-canonical-root-lifecycle";
 const requiredScenarios = ["windows-canonical-root-owned", "windows-canonical-unmodified-install", "windows-canonical-authenticated-registration", "windows-canonical-service-restart", "windows-canonical-candidate-reapplication", "windows-canonical-unmodified-uninstall", "windows-canonical-owned-cleanup"];
 const fields = ["initialRootAbsent", "initialServiceAbsent", "ownershipRecordedBeforeInstall", "originalInstallerBytesUnchanged", "canonicalInstalledHostVerified", "localSystemServiceVerified", "authenticatedRegistration", "bootstrapRegistryScrubbed", "restartChangedServicePid", "freshHeartbeatAfterRestart", "candidateReapplicationSucceeded", "configurationCredentialAndPinPreserved", "freshHeartbeatAfterReapplication", "unmodifiedUninstallerSucceeded", "serviceAndAppRemoved", "uninstallPreservedState", "exactOwnedRootRemoved"];
-const requiredSources = ["tests/e2e/helpers/certops-windows-fixed-root.js", "tests/e2e/certops-agent-e2e.test.js", "packages/agent/scripts/install-agent.ps1", "packages/agent/scripts/pack-release.js", "packages/agent/scripts/build-windows-chain-helper.js", "packages/agent/scripts/build-windows-service-host.js", "scripts/certops-windows-fixed-root.js", "scripts/certops-windows-fixed-root-cleanup.js", ".github/workflows/certops-windows-fixed-root.yml", "tests/e2e/helpers/certops-windows-cli-second-rename.js", "tests/e2e/helpers/certops-windows-cli-oplock.js", "tests/e2e/helpers/certops-windows-cli-oplock-driver.ps1", "tests/e2e/helpers/certops-windows-cli-oplock-launcher.ps1", "packages/agent/src/windows-cert-store/index.js", "packages/agent/src/windows-key-survivors/index.js", "packages/agent/src/issuers/chain-helper.js"];
+const requiredSources = ["tests/e2e/helpers/certops-windows-fixed-root.js", "tests/e2e/certops-agent-e2e.test.js", "packages/agent/scripts/install-agent.ps1", "packages/agent/scripts/pack-release.js", "packages/agent/scripts/build-windows-chain-helper.js", "packages/agent/scripts/build-windows-service-host.js", "scripts/certops-windows-fixed-root.js", "scripts/certops-windows-fixed-root-cleanup.js", ".github/workflows/certops-windows-fixed-root.yml", "tests/e2e/helpers/certops-windows-cli-second-rename.js", "tests/e2e/helpers/certops-windows-cli-oplock.js", "tests/e2e/helpers/certops-windows-cli-oplock-driver.ps1", "tests/e2e/helpers/certops-windows-cli-oplock-launcher.ps1", "tests/e2e/helpers/certops-windows-installed-paths.js", "packages/agent/src/windows-cert-store/index.js", "packages/agent/src/windows-key-survivors/index.js", "packages/agent/src/issuers/chain-helper.js"];
 function verifyProof(proof) {
   if (proof && proof.scope === "unmodified-fixed-root-existing-install") return verifyLocalContract(proof);
   assert.ok(proof && typeof proof === "object" && !Array.isArray(proof));
@@ -56,6 +57,14 @@ function assertCanonicalOwnership({ root, token, receipt, fileId, serviceAbsent 
   assert.equal(receipt.fileId, String(fileId));
   assert.equal(serviceAbsent, true, "Owned root must remain while the service exists");
   return true;
+}
+// The installer accepts a package only from a folder that other users cannot
+// change, so this run works in Program Files and not in RUNNER_TEMP.
+function assertOwnedWorkDir(workDir) {
+  const target = path.resolve(workDir || "");
+  assert.equal(path.dirname(target).toLowerCase(), path.resolve(process.env.ProgramFiles).toLowerCase(), "Refuse a work directory outside Program Files");
+  assert.match(path.basename(target), /^certops-fixed-root-[a-f0-9]{16}$/);
+  return target;
 }
 async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, repoRoot }) {
   assert.equal(process.platform, "win32");
@@ -85,7 +94,8 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
   const externalReceipt = path.resolve(process.env.CERTOPS_FIXED_ROOT_RECEIPT || "");
   assert.ok(externalReceipt.startsWith(path.resolve(process.env.RUNNER_TEMP) + path.sep));
   assert.equal(fs.existsSync(externalReceipt), false, "Refuse stale external ownership receipt");
-  const workDir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "certops-fixed-root-"));
+  const repoInstaller = path.join(repoRoot, "packages/agent/scripts/install-agent.ps1");
+  const workDir = assertOwnedWorkDir(installedPaths.createProtectedDirectory(ps, repoInstaller, `certops-fixed-root-${crypto.randomBytes(8).toString("hex")}`));
   const workDirFileId = fs.statSync(workDir, { bigint: true }).ino;
   const configDir = path.join(canonicalRoot, "state"), receiptPath = path.join(canonicalRoot, ".qualification-ownership.json");
   const expectedHost = path.join(canonicalRoot, "app/bin/tokentimer-agent-host-amd64.exe");
@@ -118,7 +128,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
   try {
     await gate.scenario(requiredScenarios[0], () => {
       assert.equal(fs.existsSync(canonicalRoot), false); assert.equal(absent(), true);
-      fs.mkdirSync(canonicalRoot); rootOwned = true; fileId = fs.statSync(canonicalRoot, { bigint: true }).ino; assert.ok(fileId > 0n);
+      installedPaths.createProtectedDirectory(ps, repoInstaller, path.win32.basename(canonicalRoot), `'${path.win32.dirname(canonicalRoot)}'`); rootOwned = true; fileId = fs.statSync(canonicalRoot, { bigint: true }).ino; assert.ok(fileId > 0n);
       fs.writeFileSync(receiptPath, JSON.stringify({ root: canonicalRoot, token, fileId: String(fileId), workDir, workDirFileId: String(workDirFileId) }), { flag: "wx" });
       fs.writeFileSync(externalReceipt, fs.readFileSync(receiptPath), { flag: "wx" });
       assertRoot(); proof.ownershipRecordedBeforeInstall = true;
@@ -130,8 +140,8 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
       const packaged = require(path.join(repoRoot, "packages/agent/scripts/pack-release")).main(["--out-dir", path.join(workDir, "release-package")]);
       require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyArchiveDigest(packaged.tarballPath, packaged.checksumPath);
       const extract = path.join(workDir, "candidate"); fs.mkdirSync(extract); run(path.join(process.env.SystemRoot, "System32/tar.exe"), ["-xzf", packaged.tarballPath, "-C", extract]);
-      const candidate = path.join(extract, "package"); installer = path.join(candidate, "scripts/install-agent.ps1"); originalBytes = fs.readFileSync(path.join(repoRoot, "packages/agent/scripts/install-agent.ps1"));
-      assert.deepEqual(fs.readFileSync(installer), originalBytes); assert.ok(originalBytes.toString("utf8").includes('$InstallRoot = "C:\\ProgramData\\TokenTimerAgent"'));
+      const candidate = path.join(extract, "package"); installer = path.join(candidate, "scripts/install-agent.ps1"); originalBytes = fs.readFileSync(repoInstaller);
+      assert.deepEqual(fs.readFileSync(installer), originalBytes); assert.ok(originalBytes.toString("utf8").includes('$LegacyInstallRoot = "C:\\ProgramData\\TokenTimerAgent"'));
       await install(); const value = assertService(); assert.equal(value.state, "Running");
       assert.deepEqual(fs.readFileSync(expectedHost), fs.readFileSync(path.join(candidate, "bin/tokentimer-agent-host-amd64.exe")));
       Object.assign(proof, { originalInstallerBytesUnchanged: true, canonicalInstalledHostVerified: true, localSystemServiceVerified: true });
@@ -173,8 +183,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
         const receipt = assertRoot(); assertCanonicalOwnership({ root: canonicalRoot, token, receipt, fileId, serviceAbsent: absent() });
         assertDrained(); fs.rmSync(canonicalRoot, { recursive: true }); assert.equal(fs.existsSync(canonicalRoot), false); proof.exactOwnedRootRemoved = true;
       }
-      const tempRoot = path.resolve(process.env.RUNNER_TEMP), target = path.resolve(workDir);
-      assert.ok(target.startsWith(tempRoot + path.sep) && path.basename(target).startsWith("certops-fixed-root-"));
+      const target = assertOwnedWorkDir(workDir);
       assertDrained(); assert.equal(absent(), true); fs.rmSync(target, { recursive: true });
       if (!primary) { verifyProof(proof); gate.report.nativeCanonicalRoot = proof; }
     }).catch(error => errors.push(error));
@@ -401,6 +410,7 @@ module.exports = {
   qualifyFixedRoot,
   verifyProof,
   assertCanonicalOwnership,
+  assertOwnedWorkDir,
   requiredScenarios,
   requiredSources,
   fields,
