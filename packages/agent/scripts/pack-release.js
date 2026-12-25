@@ -24,8 +24,11 @@ const {
   targets: observedRevocationTargets,
 } = require("./build-observed-revocation-helper.js");
 const { buildOne: buildWindowsHelper, TARGET_ARCHES } = require("./build-windows-chain-helper.js");
-const { buildWindowsArchives, WINDOWS_STORE_QUALIFICATION_PROFILES } =
-  require("./windows-runtime-package.js");
+const {
+  buildWindowsArchives,
+  EXECUTABLE_TARBALL_ENTRIES,
+  WINDOWS_STORE_QUALIFICATION_PROFILES,
+} = require("./windows-runtime-package.js");
 
 const packageRoot = path.resolve(__dirname, "..");
 const pkg = JSON.parse(
@@ -130,13 +133,6 @@ function assertNoPrivateKeyMaterial(tarballPath) {
   }
 }
 
-/** Entries operators run directly after extracting the tarball. */
-const EXECUTABLE_TARBALL_ENTRIES = Object.freeze([
-  "package/scripts/install-agent.sh",
-  "package/bin/tokentimer-observed-revocation-linux-amd64",
-  "package/bin/tokentimer-observed-revocation-linux-arm64",
-]);
-
 // Windows cannot represent Unix execute bits on source files. Normalize the
 // three known archive entries before computing the checksum so a release
 // packed on Windows remains runnable on Linux. Reject malformed/missing entries.
@@ -208,6 +204,7 @@ function parseArgs(argv) {
   let outDir = path.join(packageRoot, "dist");
   let windowsRuntimeDir;
   let windowsStoreQualification;
+  let windowsArchitecture;
   let linuxOnly = false;
   const qualificationProfiles = Object.keys(WINDOWS_STORE_QUALIFICATION_PROFILES).join(", ");
   for (let i = 0; i < argv.length; i += 1) {
@@ -235,11 +232,18 @@ function parseArgs(argv) {
         throw new Error(`--windows-store-qualification requires ${qualificationProfiles}`);
       }
       windowsStoreQualification = profile;
+    } else if (arg === "--windows-architecture") {
+      if (!argv[i + 1] || argv[i + 1].startsWith("--")) {
+        throw new Error("--windows-architecture requires amd64");
+      }
+      windowsArchitecture = argv[++i];
+    } else if (arg.startsWith("--windows-architecture=")) {
+      windowsArchitecture = arg.slice("--windows-architecture=".length);
     } else if (arg === "--linux-only") {
       linuxOnly = true;
     } else if (arg === "-h" || arg === "--help") {
       process.stdout.write("Usage: node scripts/pack-release.js [--out-dir DIR] " +
-        "[--windows-runtime-dir DIR [--windows-store-qualification PROFILE] | --linux-only]\n" +
+        "[--windows-runtime-dir DIR [--windows-architecture amd64] [--windows-store-qualification PROFILE] | --linux-only]\n" +
         `Windows Store qualification profiles (AMD64 only): ${qualificationProfiles}\n`);
       process.exit(0);
     } else {
@@ -252,7 +256,12 @@ function parseArgs(argv) {
   if (windowsStoreQualification && !windowsRuntimeDir) {
     throw new Error("Windows Store qualification requires --windows-runtime-dir");
   }
-  return { outDir, windowsRuntimeDir, windowsStoreQualification, linuxOnly };
+  if (windowsArchitecture !== undefined) {
+    if (windowsArchitecture !== "amd64") throw new Error("--windows-architecture supports only amd64");
+    if (!windowsRuntimeDir) throw new Error("--windows-architecture requires --windows-runtime-dir");
+    if (linuxOnly) throw new Error("--linux-only and --windows-architecture cannot be combined");
+  }
+  return { outDir, windowsRuntimeDir, windowsStoreQualification, windowsArchitecture, linuxOnly };
 }
 
 function sha256File(filePath) {
@@ -269,7 +278,7 @@ function main(argv = process.argv.slice(2)) {
     );
   }
 
-  const { outDir, windowsRuntimeDir, windowsStoreQualification, linuxOnly } = parseArgs(argv);
+  const { outDir, windowsRuntimeDir, windowsStoreQualification, windowsArchitecture, linuxOnly } = parseArgs(argv);
   if (linuxOnly) {
     assert.equal(process.platform, "linux");
     assert.deepEqual(pkg.os, ["linux"]);
@@ -350,8 +359,12 @@ function main(argv = process.argv.slice(2)) {
   // Coreutils `sha256sum -c` friendly format: "<hash>  <filename>"
   fs.writeFileSync(checksumPath, `${digest}  ${tarballName}\n`, "utf8");
 
+  // Default callers keep building both architectures; amd64-only packs never need the arm64 Node ZIP.
   const windowsArchives = windowsRuntimeDir
-    ? buildWindowsArchives(tarballPath, windowsRuntimeDir, outDir, pkg.version, { windowsStoreQualification })
+    ? buildWindowsArchives(tarballPath, windowsRuntimeDir, outDir, pkg.version, {
+      windowsStoreQualification,
+      ...(windowsArchitecture ? { architectures: [windowsArchitecture] } : {}),
+    })
     : [];
   for (const artifact of windowsArchives) {
     assertNoPrivateKeyMaterial(artifact.archive);

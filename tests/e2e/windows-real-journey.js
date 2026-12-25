@@ -13,6 +13,7 @@ const http = require("node:http");
 const tls = require("node:tls");
 const net = require("node:net");
 const { spawnSync } = require("node:child_process");
+const { installerFailure } = require("./helpers/certops-windows-native-checkpoint");
 // The outer API fixture must not erase database ownership after a failed
 // native cleanup. Missing/renamed root paths never release this registry.
 const unresolvedOwnedRoots = new Set();
@@ -76,6 +77,7 @@ function installerFailureCode(stderr) {
     ["preparation incomplete", "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["upgrade preparation failed", "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["recovery_required: package activation failed", "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["failed to activate the staged agent package", "ERR_WINDOWS_INSTALL_ACTIVATION"],
     ["recovery_required: upgrade health check failed", "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its health check", "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its post-install health check and was rolled back to the previous version", "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
@@ -213,7 +215,20 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   assert.equal(caEndpoint.protocol, "https:"); assert.equal(dnsEndpoint.protocol, "http:");
   for (const endpoint of [caEndpoint, dnsEndpoint]) assert.ok(["localhost", "127.0.0.1"].includes(endpoint.hostname));
   const installedPaths = require("./helpers/certops-windows-installed-paths");
-  const installedPathReceipt = installedPaths.createProtectedOwnedRoot(
+  const { plaintextToken } = await createBootstrap();
+  const bundledPackage = require("./helpers/certops-windows-bundled-package");
+  const bundled = bundledPackage.selectedPackage() === "bundled" ? await bundledPackage.installBundledPackage({
+    ps, command, repoRoot, baseUrl, workspaceId, bootstrapToken: plaintextToken, waitUntil, checkpoint,
+    registerOwnedRoot: registerOwnedCleanupRoot, commandEnvironment: nativeCommandEnvironment, installerFailureCode,
+  }) : null;
+  const bundledFactsPath = path.join(repoRoot, "qualification-results", bundledPackage.FACTS_NAME);
+  assert.equal(fs.existsSync(bundledFactsPath), false, "Refuse stale bundled package facts");
+  const passedScenarios = [];
+  if (bundled) {
+    const run = runNamedScenario;
+    runNamedScenario = async (name, work) => { const result = await run(name, work); passedScenarios.push(name); return result; };
+  }
+  const installedPathReceipt = bundled ? bundled.receipt : installedPaths.createProtectedOwnedRoot(
     ps, path.join(repoRoot, "packages/agent/scripts/install-agent.ps1"), historicalSupportingOnly,
   );
   const workDir = installedPathReceipt.root;
@@ -277,7 +292,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   assert.equal(fs.existsSync(serviceControlProofPath),false,"Refuse stale installed SCM control proof");
   const installedPathProofPath=path.join(repoRoot,"qualification-results",`windows-installed-paths-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`);
   assert.equal(fs.existsSync(installedPathProofPath),false,"Refuse stale Unicode installed-path proof");
-  const configDir = path.join(workDir, "state"); fs.mkdirSync(configDir);
+  const configDir = path.join(workDir, "state"); if (!bundled) fs.mkdirSync(configDir);
   let outputPrivacy, keyReuseRefusalProof, installedIisRefusalProof, installedCrashProof;
   let acmeRoot, removeOwnedAcmeRoot;
   const ownedIisRefusalShadows=[];
@@ -292,12 +307,12 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   const domain = `certops-${crypto.randomBytes(6).toString("hex")}.example.test`;
   const adoptionDomain = `certops-adopt-${crypto.randomBytes(6).toString("hex")}.example.test`;
   const site = `CertOps-${crypto.randomUUID()}`;
-  const agentId = `windows-${crypto.randomUUID()}`;
+  const agentId = bundled ? bundled.agentId : `windows-${crypto.randomUUID()}`;
   const socket = net.createServer(); await new Promise((resolve, reject) => { socket.once("error", reject); socket.listen(0, "127.0.0.1", resolve); });
   const port = socket.address().port; await new Promise((resolve) => socket.close(resolve));
   const roots = [];
   const ownedJobs = [];
-  let serviceOwned = false;
+  let serviceOwned = Boolean(bundled);
   let siteOwned = false;
   let certificateId, deployImport;
   const dryRun = require("./helpers/certops-windows-certificate-dry-run");
@@ -312,6 +327,13 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   await new Promise((resolve, reject) => { dnsProxy.once("error", reject); dnsProxy.listen(0, "127.0.0.1", resolve); });
   const cleanup = async (action) => { try { await action(); } catch (error) { errors.push(error); } };
   try {
+    if (bundled) {
+      // The installer already registered the agent. Stop it before the operator
+      // configuration is written, as documented for this package.
+      await assertBootstrapEnvironmentScrubbed({ pool, workspaceId, agentId, configDir });
+      command("sc.exe", ["stop", "TokenTimerAgent"]);
+      await waitUntil(() => /STOPPED/.test(command("sc.exe", ["query", "TokenTimerAgent"])), 30000);
+    }
     const management = "https://127.0.0.1:15000";
     for (const [endpoint, store] of [["roots/0", "Root"], ["intermediates/0", "CA"]]) {
       const pem = await fetchPem(`${management}/${endpoint}`);
@@ -333,31 +355,38 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     removeOwnedAcmeRoot=registerOwnedCleanupRoot(acmeRoot.root);
     outputPrivacy=await require("./helpers/certops-windows-output-privacy").prepareOutputPrivacy(workDir,commandBarrier?commandBarrier.argv[0]:bash,commandBarrier?commandBarrier.argv.slice(1):nativeAcmeArgs,baseUrl,{acmeRoot:acmeRoot.root});
     if(aliveGraceOnly)resultGateway=await require("./helpers/certops-acme-result-outage").startResultOutageGateway({upstreamUrl:outputPrivacy.agentUrl});
-    fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ serverUrl: resultGateway?resultGateway.agentUrl:outputPrivacy.agentUrl, agentId, allowInsecureLocalHttp: true, ...(aliveGraceOnly?{}:{pollIntervalMs:2000}), heartbeatIntervalMs: 5000, windowsDiscovery: { enabled: !aliveGraceOnly, intervalMs: 5000, stores: ["My"] }, declaredTargetSelectors: [domain, adoptionDomain], declaredCommandProfileNames: ["qualification-acmesh"], execution: { enabled: true, dryRun: false }, policy: { allowedPaths: [workDir], allowedCommands: { "qualification-acmesh": { argv: outputPrivacy.argv } }, allowedCaEndpoints: [caEndpoint.href], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] }, dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } }, dnsPropagation: { resolvers: [process.env.CERTOPS_PEBBLE_DNS_RESOLVER], checkAuthoritative: false, intervalMs: 500, timeoutMs: 30000 } }));
+    const installedConfig = bundled ? JSON.parse(fs.readFileSync(path.join(configDir, "config.json"), "utf8")) : {};
+    fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ ...installedConfig, serverUrl: resultGateway?resultGateway.agentUrl:outputPrivacy.agentUrl, agentId, allowInsecureLocalHttp: true, ...(aliveGraceOnly?{}:{pollIntervalMs:2000}), heartbeatIntervalMs: 5000, windowsDiscovery: { enabled: !aliveGraceOnly, intervalMs: 5000, stores: ["My"] }, declaredTargetSelectors: [domain, adoptionDomain], declaredCommandProfileNames: ["qualification-acmesh"], execution: { enabled: true, dryRun: false }, policy: { allowedPaths: [workDir], allowedCommands: { "qualification-acmesh": { argv: outputPrivacy.argv } }, allowedCaEndpoints: [caEndpoint.href], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] }, dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } }, dnsPropagation: { resolvers: [process.env.CERTOPS_PEBBLE_DNS_RESOLVER], checkAuthoritative: false, intervalMs: 500, timeoutMs: 30000 } }));
     const platform = require(path.join(repoRoot, "packages/agent/src/platform"));
-    platform.applyRestrictivePermissions(configDir, { kind: "directory" });
-    platform.applyRestrictivePermissions(path.join(configDir, "config.json"), { kind: "file" });
+    // The installer with bundled Node.js already set the permissions of its files.
+    if (!bundled) platform.applyRestrictivePermissions(configDir, { kind: "directory" });
+    if (!bundled) platform.applyRestrictivePermissions(path.join(configDir, "config.json"), { kind: "file" });
     platform.applyRestrictivePermissions(credentialsFile, { kind: "file" });
     siteOwned = true;
     ps(`Import-Module WebAdministration; New-Website -Name '${site}' -PhysicalPath '${workDir.replace(/'/g, "''")}' -IPAddress '*' -Port ${port} -HostHeader '${domain}' -Ssl | Out-Null; Set-WebBinding -Name '${site}' -BindingInformation '*:${port}:${domain}' -PropertyName sslFlags -Value 1`);
-    const { plaintextToken } = await createBootstrap();
     // Run the exact freshly packed candidate bytes, rather than resolving
     // runtime modules from the checkout. The source packer has no signing
     // authority; this proves candidate completeness, not release provenance.
-    checkpoint?.advance("candidate-pack");
-    const packaged = require(path.join(repoRoot, "packages/agent/scripts/pack-release")).main(["--out-dir", path.join(workDir, "release-package")]);
-    const checkedArchiveDigest = require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyArchiveDigest(packaged.tarballPath, packaged.checksumPath);
-    const packageDirectory = path.join(workDir, "candidate-package");
-    fs.mkdirSync(packageDirectory);
-    command("tar.exe", ["-xzf", packaged.tarballPath, "-C", packageDirectory]);
-    candidateRoot = path.join(packageDirectory, "package");
+    let checkedArchiveDigest;
+    if (bundled) {
+      candidateRoot = bundled.candidateRoot;
+      checkedArchiveDigest = bundled.package.sha256;
+    } else {
+      checkpoint?.advance("candidate-pack");
+      const packaged = require(path.join(repoRoot, "packages/agent/scripts/pack-release")).main(["--out-dir", path.join(workDir, "release-package")]);
+      checkedArchiveDigest = require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyArchiveDigest(packaged.tarballPath, packaged.checksumPath);
+      const packageDirectory = path.join(workDir, "candidate-package");
+      fs.mkdirSync(packageDirectory);
+      command("tar.exe", ["-xzf", packaged.tarballPath, "-C", packageDirectory]);
+      candidateRoot = path.join(packageDirectory, "package");
+    }
     const candidateVersion = JSON.parse(fs.readFileSync(path.join(candidateRoot, "package.json"))).version;
     assert.equal(candidateVersion, JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/agent/package.json"))).version);
     const host = path.join(candidateRoot, "bin", "tokentimer-agent-host-amd64.exe");
     require(path.join(repoRoot, "packages/agent/scripts/host/package-fixture")).verifyPeArchitecture(host, 0x8664);
-    const publicPackageEvidence = { version: candidateVersion, archiveSha256: checkedArchiveDigest, unsignedCandidate: true,
-      installerAdapter: "temporary-owned-root", nativeExecutionArchitecture: process.arch, helperDigests: {} };
-    for (const arch of ["amd64", "arm64"]) {
+    const publicPackageEvidence = { version: candidateVersion, windowsPackage: bundled ? "bundled" : "generic", archiveSha256: checkedArchiveDigest, unsignedCandidate: true,
+      installerAdapter: bundled ? "none" : "temporary-owned-root", nativeExecutionArchitecture: process.arch, helperDigests: {} };
+    for (const arch of bundled ? ["amd64"] : ["amd64", "arm64"]) {
       const name = `tokentimer-agent-host-${arch}.exe`;
       publicPackageEvidence.helperDigests[name] = crypto.createHash("sha256").update(fs.readFileSync(path.join(candidateRoot, "bin", name))).digest("hex");
     }
@@ -365,7 +394,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     if (historicalSupportingOnly) { assert.equal(fs.existsSync(reportDirectory), false, "Refuse prior historical supporting output directory"); fs.mkdirSync(reportDirectory, { recursive: false }); }
     else fs.mkdirSync(reportDirectory, { recursive: true });
     fs.writeFileSync(path.join(reportDirectory, `windows-candidate-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`), JSON.stringify(publicPackageEvidence));
-    installerFixture = writeOwnedInstallerAdapter(candidateRoot, workDir);
+    installerFixture = bundled ? bundled.installer : writeOwnedInstallerAdapter(candidateRoot, workDir);
     let initialInstaller = installerFixture;
     let initialHost = host;
     let historicalEvidence;
@@ -401,16 +430,20 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     // baseline before invoking either installer and never rewrite its value.
     fs.writeFileSync(path.join(workDir, "installer-ownership.json"), JSON.stringify({ service: "TokenTimerAgent", root: workDir, wer: werSnapshot }));
     serviceOwned = true;
-    checkpoint?.advance("scm-install");
-    const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
-      "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
-    { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
-    if (installed.status !== 0) {
-      const error = new Error("Checked product installer failed on the owned root");
-      error.code = installerFailureCode(installed.stderr);
-      throw error;
+    if (bundled) {
+      command("sc.exe", ["start", "TokenTimerAgent"]);
+      await waitUntil(() => /RUNNING/.test(command("sc.exe", ["query", "TokenTimerAgent"])), 30000);
+    } else {
+      checkpoint?.advance("scm-install");
+      const installStart = performance.now();
+      const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", initialInstaller,
+        "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
+      { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: plaintextToken }) });
+      if (installed.status !== 0) {
+        throw installerFailure("Checked product installer failed on the owned root", installed, performance.now() - installStart, installerFailureCode);
+      }
+      checkpoint?.advance("scm-activation");
     }
-    checkpoint?.advance("scm-activation");
     assert.deepEqual(readWerPolicy(), werSnapshot, "The installer must preserve existing WER policy");
     if (process.env.CERTOPS_WER_EXPERIMENTAL_PROBE === "1") {
       const probe = await require(path.join(repoRoot, "packages/agent/scripts/host/wer-abort-probe")).probeWerCustomDump({ workDir, powershell: ps });
@@ -418,7 +451,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"))).digest("hex"),
       crypto.createHash("sha256").update(fs.readFileSync(initialHost)).digest("hex"), "product installer must activate the checked native helper bytes");
-    checkpoint?.advance("enrollment");
+    if (!bundled) checkpoint?.advance("enrollment");
     await waitUntil(async () => (await pool.query("SELECT 1 FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2 AND retired_at IS NULL", [workspaceId, agentId])).rows.length);
     checkpoint?.advance("scm-identity");
     const identity = JSON.parse(ps("$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\"; $p=Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\"; $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid; [pscustomobject]@{state=$s.State; ownerSid=$owner.Sid} | ConvertTo-Json -Compress"));
@@ -445,13 +478,12 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       const historicalPin = fs.readFileSync(path.join(configDir, "signing-key-pin.json"));
       const historicalSeen = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
       const migratedBootstrap = await createBootstrap();
+      const migrationStart = performance.now();
       const migrated = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
       { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: migratedBootstrap.plaintextToken }) });
       if (migrated.error || migrated.status !== 0) {
-        const failure = new Error("Distinct historical-source version upgrade failed");
-        failure.code = migrated.error?.code === "ETIMEDOUT" ? "ERR_WINDOWS_INSTALL_TIMEOUT" : installerFailureCode(migrated.stderr);
-        throw failure;
+        throw installerFailure("Distinct historical-source version upgrade failed", migrated, performance.now() - migrationStart, installerFailureCode);
       }
       assert.deepEqual(readWerPolicy(),migrationWerPolicy,"Candidate upgrade must preserve existing legacy WER policy without claiming dump suppression");
       assert.deepEqual(fs.readFileSync(path.join(configDir, "credential")), historicalCredential);
@@ -486,7 +518,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     assert.ok((await pool.query("SELECT 1 FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2", [workspaceId, job.id])).rows.length, "agent result evidence must persist");
     publicIssuanceFacts.nativeJobSucceeded = true;
     publicIssuanceFacts.nativeCngIisTrustedTlsVerified = true;
-    installedPathProof = await runNamedScenario(installedPaths.scenarioName, () => installedPaths.qualifyInstalledPaths({ receipt: installedPathReceipt, configDir, candidateRoot, ps, pool, workspaceId, jobId: job.id, agentId, publicIssuanceFacts }));
+    installedPathProof = await runNamedScenario(bundled ? installedPaths.bundledScenarioName : installedPaths.scenarioName, () => installedPaths.qualifyInstalledPaths({ receipt: installedPathReceipt, configDir, candidateRoot, ps, pool, workspaceId, jobId: job.id, agentId, publicIssuanceFacts }));
     if(bindFailureOnly){
       bindFailureResult=await runNamedScenario(bindFailure.SCENARIO,()=>bindFailure.qualify({receipt:installedPathReceipt,configDir,ps,run:command,pool,workspaceId,certificateId,agentId,publicSession,ownedJobs,ownedShadows:ownedVerifyRollback,waitUntil,thumbprint,domain,site,port,roots}));
       deployedThumbprint=bindFailureResult.latestThumbprint;return;
@@ -507,247 +539,260 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     }
     const credentialDigest = crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex");
     serviceControlProof = await runNamedScenario(serviceControls.SCENARIO, () => serviceControls.qualifyServiceControls({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,agentId,thumbprint,domain,port,roots}));
-    if ((process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048") === "rsa-2048") {
-      // This supporting check executes only the AST-extracted production swap
-      // function against owned temporary files, then the full fixture below
-      // independently observes the actual installed service and trusted TLS.
-      checkpoint?.journeyStep("installer-swap");
-      const swapProof = JSON.parse(command("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(repoRoot,"scripts/certops-installer-swap.test.ps1")]));
-      for (const field of ["productionAstParsed","bothRenamesProtected","unexpectedPathsRefused","realFirstRenameRefused","predecessorPreserved","failedStagingRemoved","handleReleased","actualPositiveActivation","existingRecoveryPreserved","actualSecondRenameRestoration"]) assert.equal(swapProof[field],true,field);
-      assert.equal(swapProof.scope,"owned-temporary-filesystem-only");
-
-      checkpoint?.journeyStep("installer-pe");
-      const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
-      assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
-      checkpoint?.journeyStep("first-rename");
-      await require("./helpers/certops-windows-rename-refusal").qualifyRenameRefusal({pool,workspaceId,agentId,configDir,workDir,repoRoot,installerFixture,createBootstrap,baseUrl,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
-      checkpoint?.journeyStep("second-rename");
-      await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
-    }
-    checkpoint?.journeyStep("installer-upgrade");
     let lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
-    const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
-    const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
-    const upgradeBootstrap = await createBootstrap();
-    const upgrade = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
-      "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
-    { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: upgradeBootstrap.plaintextToken }) });
-    assert.equal(upgrade.status, 0, "product installer re-run must activate the candidate through its upgrade path");
-    assert.notEqual(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), preUpgradeServicePid,
-      "installer upgrade path must restart the real service host");
-    assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig, "installer re-run must preserve operator configuration");
-    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
-    await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > Date.parse(lastSeenBeforeRestart); });
-    assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
-    assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
-    lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
-    checkpoint?.journeyStep(null);
-    sourceJunctionProof=await runNamedScenario(sourceJunction.SCENARIO,()=>sourceJunction.qualify({receipt:installedPathReceipt,configDir,packageDir:candidateRoot,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil,thumbprint,domain,port,roots}));
-    // The elevated installer must reject an unreadable file while hashing the source, before staging.
-    const unreadableFixture = path.join(candidateRoot, "qualification-copy-denied.txt");
-    fs.writeFileSync(unreadableFixture, "public fixture: staging must fail closed\n");
-    const fixturePsPath = unreadableFixture.replace(/'/g, "''");
-    const originalFixtureAcl = ps(`(Get-Acl -LiteralPath '${fixturePsPath}').Sddl`);
-    const stageServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
-    const stagingBootstrap = await createBootstrap();
-    let stagingFailure;
-    try {
-      ps(`$acl=Get-Acl -LiteralPath '${fixturePsPath}'; $sid=New-Object Security.Principal.SecurityIdentifier('S-1-5-18'); $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::ReadData,[Security.AccessControl.AccessControlType]::Deny); $acl.AddAccessRule($rule); Set-Acl -LiteralPath '${fixturePsPath}' -AclObject $acl`);
-      assert.throws(() => fs.readFileSync(unreadableFixture), "native SYSTEM file read must actually be denied before invoking the installer");
-      stagingFailure = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
+    // The package with bundled Node.js never runs over an installed agent.
+    if (!bundled) {
+      if ((process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048") === "rsa-2048") {
+        // This supporting check executes only the AST-extracted production swap
+        // function against owned temporary files, then the full fixture below
+        // independently observes the actual installed service and trusted TLS.
+        checkpoint?.journeyStep("installer-swap");
+        const swapProof = JSON.parse(command("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(repoRoot,"scripts/certops-installer-swap.test.ps1")]));
+        for (const field of ["productionAstParsed","bothRenamesProtected","unexpectedPathsRefused","realFirstRenameRefused","predecessorPreserved","failedStagingRemoved","handleReleased","actualPositiveActivation","existingRecoveryPreserved","actualSecondRenameRestoration"]) assert.equal(swapProof[field],true,field);
+        assert.equal(swapProof.scope,"owned-temporary-filesystem-only");
+
+        checkpoint?.journeyStep("installer-pe");
+        const peProof=JSON.parse(command("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(repoRoot,"scripts/certops-installer-pe.test.ps1")]));
+        assert.equal(peProof.scope,"supporting-production-pe-preactivation-not-installer-service-execution");assert.equal(peProof.positiveRealCompiledImages,4);assert.equal(peProof.refusedCases.length,48);assert.equal(peProof.productionSourceAndStageHooks,true);assert.equal(peProof.replacementStagePreserved,true);
+        checkpoint?.journeyStep("first-rename");
+        await require("./helpers/certops-windows-rename-refusal").qualifyRenameRefusal({pool,workspaceId,agentId,configDir,workDir,repoRoot,installerFixture,createBootstrap,baseUrl,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
+        checkpoint?.journeyStep("second-rename");
+        await require("./helpers/certops-windows-second-rename").qualifySecondRename({receipt:installedPathReceipt,pool,workspaceId,agentId,configDir,workDir,repoRoot,packageDir:candidateRoot,installerFixture,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil});
+      }
+      checkpoint?.journeyStep("installer-upgrade");
+      const preUpgradeConfig = fs.readFileSync(path.join(configDir, "config.json"));
+      const preUpgradeServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
+      const upgradeBootstrap = await createBootstrap();
+      const upgradeStart = performance.now();
+      const upgrade = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
         "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
-      { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: stagingBootstrap.plaintextToken }) });
-    } finally {
-      ps(`$acl=Get-Acl -LiteralPath '${fixturePsPath}'; $acl.SetSecurityDescriptorSddlForm('${originalFixtureAcl.replace(/'/g, "''")}'); Set-Acl -LiteralPath '${fixturePsPath}' -AclObject $acl`);
-      fs.rmSync(unreadableFixture);
-    }
-    assert.ifError(stagingFailure.error);
-    assert.notEqual(stagingFailure.status, 0);
-    assert.equal(stagingFailure.signal, null);
-    assert.ok(refusedUnreadableSource(stagingFailure.stderr), "Expected the installer to refuse the unreadable source fixture before staging");
-    assert.deepEqual(fs.readdirSync(workDir).filter((name) => /^app\.(staging|previous)\./.test(name)), []);
-    assert.equal(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), stageServicePid,
-      "staging failure must not replace or restart the healthy previous service");
-    assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig);
-    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
-    assert.deepEqual(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe")), fs.readFileSync(host));
-    // Malformed selected helpers must be refused before touching the running
-    // service or activating any staging tree. Native protocol health remains a
-    // separate valid-PE control below.
-    if ((process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048") === "rsa-2048") {
-      const identity = () =>
-        ps(
-          "$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";$p=Get-CimInstance Win32_Process -Filter (\"ProcessId=\"+$s.ProcessId);@{pid=[int]$s.ProcessId;created=$p.CreationDate.ToUniversalTime().ToString('o');executable=$p.ExecutablePath;path=$s.PathName;state=$s.State}|ConvertTo-Json -Compress",
+      { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: upgradeBootstrap.plaintextToken }) });
+      if (upgrade.error || upgrade.status !== 0) {
+        throw installerFailure("product installer re-run must activate the candidate through its upgrade path", upgrade, performance.now() - upgradeStart, installerFailureCode);
+      }
+      const upgradedAt = Date.now();
+      checkpoint?.journeyStep("upgrade-service");
+      assert.notEqual(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), preUpgradeServicePid,
+        "installer upgrade path must restart the real service host");
+      checkpoint?.journeyStep("upgrade-state");
+      assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig, "installer re-run must preserve operator configuration");
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
+      checkpoint?.journeyStep("upgrade-heartbeat");
+      // A heartbeat sent by the previous agent during the installation does not count.
+      // The new agent removes the token file before its first heartbeat.
+      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > upgradedAt; });
+      assert.ok(fs.existsSync(path.join(workDir, "app/bin/tokentimer-agent.js")));
+      checkpoint?.journeyStep("upgrade-token-file");
+      assert.equal(fs.existsSync(path.join(configDir, "bootstrap.env")), false, "existing credential startup must remove the newly staged bootstrap environment");
+      lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
+      checkpoint?.journeyStep(null);
+      sourceJunctionProof=await runNamedScenario(sourceJunction.SCENARIO,()=>sourceJunction.qualify({receipt:installedPathReceipt,configDir,packageDir:candidateRoot,ps,pool,workspaceId,agentId,installerFixture,baseUrl,createBootstrap,waitUntil,thumbprint,domain,port,roots}));
+      // The elevated installer must reject an unreadable file while hashing the source, before staging.
+      const unreadableFixture = path.join(candidateRoot, "qualification-copy-denied.txt");
+      fs.writeFileSync(unreadableFixture, "public fixture: staging must fail closed\n");
+      const fixturePsPath = unreadableFixture.replace(/'/g, "''");
+      const originalFixtureAcl = ps(`(Get-Acl -LiteralPath '${fixturePsPath}').Sddl`);
+      const stageServicePid = ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId");
+      const stagingBootstrap = await createBootstrap();
+      let stagingFailure;
+      try {
+        ps(`$acl=Get-Acl -LiteralPath '${fixturePsPath}'; $sid=New-Object Security.Principal.SecurityIdentifier('S-1-5-18'); $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::ReadData,[Security.AccessControl.AccessControlType]::Deny); $acl.AddAccessRule($rule); Set-Acl -LiteralPath '${fixturePsPath}' -AclObject $acl`);
+        assert.throws(() => fs.readFileSync(unreadableFixture), "native SYSTEM file read must actually be denied before invoking the installer");
+        stagingFailure = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
+          "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
+        { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: stagingBootstrap.plaintextToken }) });
+      } finally {
+        ps(`$acl=Get-Acl -LiteralPath '${fixturePsPath}'; $acl.SetSecurityDescriptorSddlForm('${originalFixtureAcl.replace(/'/g, "''")}'); Set-Acl -LiteralPath '${fixturePsPath}' -AclObject $acl`);
+        fs.rmSync(unreadableFixture);
+      }
+      assert.ifError(stagingFailure.error);
+      assert.notEqual(stagingFailure.status, 0);
+      assert.equal(stagingFailure.signal, null);
+      assert.ok(refusedUnreadableSource(stagingFailure.stderr), "Expected the installer to refuse the unreadable source fixture before staging");
+      assert.deepEqual(fs.readdirSync(workDir).filter((name) => /^app\.(staging|previous)\./.test(name)), []);
+      assert.equal(ps("[string](Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\").ProcessId"), stageServicePid,
+        "staging failure must not replace or restart the healthy previous service");
+      assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig);
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
+      assert.deepEqual(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe")), fs.readFileSync(host));
+      // Malformed selected helpers must be refused before touching the running
+      // service or activating any staging tree. Native protocol health remains a
+      // separate valid-PE control below.
+      if ((process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048") === "rsa-2048") {
+        const identity = () =>
+          ps(
+            "$s=Get-CimInstance Win32_Service -Filter \"Name='TokenTimerAgent'\";$p=Get-CimInstance Win32_Process -Filter (\"ProcessId=\"+$s.ProcessId);@{pid=[int]$s.ProcessId;created=$p.CreationDate.ToUniversalTime().ToString('o');executable=$p.ExecutablePath;path=$s.PathName;state=$s.State}|ConvertTo-Json -Compress",
+          );
+        const originalIdentity = identity(),
+          originalPin = fs.readFileSync(path.join(configDir, "signing-key-pin.json"));
+        const originalInstalledHost = fs.readFileSync(
+          path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"),
         );
-      const originalIdentity = identity(),
-        originalPin = fs.readFileSync(path.join(configDir, "signing-key-pin.json"));
-      const originalInstalledHost = fs.readFileSync(
-        path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"),
-      );
-      const custody = () =>
-          JSON.parse(
-            ps(
-              `$c=Get-Item 'Cert:\\LocalMachine\\My\\${deployedThumbprint}';$k=$null;try{$k=${privateKeyGetter};@{der=[Convert]::ToBase64String($c.RawData);container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;machine=$k.Key.IsMachineKey;exportPolicy=[string]$k.Key.ExportPolicy;bits=$k.KeySize}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`,
+        const custody = () =>
+            JSON.parse(
+              ps(
+                `$c=Get-Item 'Cert:\\LocalMachine\\My\\${deployedThumbprint}';$k=$null;try{$k=${privateKeyGetter};@{der=[Convert]::ToBase64String($c.RawData);container=$k.Key.KeyName;provider=$k.Key.Provider.Provider;machine=$k.Key.IsMachineKey;exportPolicy=[string]$k.Key.ExportPolicy;bits=$k.KeySize}|ConvertTo-Json -Compress}finally{if($k){$k.Dispose()};$c.Dispose()}`,
+              ),
             ),
-          ),
-        originalCustody = custody();
-      const peerFingerprint = () =>
-        new Promise((resolve, reject) => {
-          const socket = tls.connect(
-            {
-              host: "127.0.0.1",
-              port,
-              servername: domain,
-              ca: roots.map((root) => root.pem),
-              rejectUnauthorized: true,
-            },
-            () => {
-              try {
-                assert.equal(socket.authorized, true);
-                resolve(socket.getPeerCertificate().fingerprint256);
-              } catch (error) {
-                reject(error);
-              } finally {
-                socket.destroy();
-              }
-            },
-          );
-          socket.once("error", reject);
-          socket.setTimeout(10000, () =>
-            socket.destroy(new Error("Preactivation refusal TLS deadline")),
-          );
-        });
-      const originalPeer = await peerFingerprint();
-      for (const kind of ["tokentimer-agent-host", "tokentimer-adcs-chain"])
-        for (const fault of ["missing", "truncated", "wrong-architecture"]) {
-          const selected = path.join(candidateRoot, "bin", `${kind}-amd64.exe`),
-            before = fs.readFileSync(selected),
-            bootstrap = await createBootstrap();
-          try {
-            if (fault === "missing") fs.unlinkSync(selected);
-            else if (fault === "truncated")
-              fs.writeFileSync(selected, before.subarray(0, 64));
-            else
-              fs.copyFileSync(
-                path.join(candidateRoot, "bin", `${kind}-arm64.exe`),
-                selected,
-              );
-            const refused = spawnSync(
-              "powershell.exe",
-              [
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                installerFixture,
-                "--api-url",
-                baseUrl,
-                "--workspace-id",
-                String(workspaceId),
-                "--allow-insecure-local-http",
-                "--no-trust-store",
-              ],
+          originalCustody = custody();
+        const peerFingerprint = () =>
+          new Promise((resolve, reject) => {
+            const socket = tls.connect(
               {
-                encoding: "utf8",
-                timeout: 180000,
-                env: nativeCommandEnvironment("powershell.exe", {
-                  TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: bootstrap.plaintextToken,
-                }),
+                host: "127.0.0.1",
+                port,
+                servername: domain,
+                ca: roots.map((root) => root.pem),
+                rejectUnauthorized: true,
+              },
+              () => {
+                try {
+                  assert.equal(socket.authorized, true);
+                  resolve(socket.getPeerCertificate().fingerprint256);
+                } catch (error) {
+                  reject(error);
+                } finally {
+                  socket.destroy();
+                }
               },
             );
-            assert.ifError(refused.error);
-            assert.notEqual(refused.status, 0);
-            assert.ok(
-              /native package preflight failed before installation changes/.test(
-                `${refused.stdout}\n${refused.stderr}`,
-              ),
-              "Malformed helper must reach preactivation refusal",
+            socket.once("error", reject);
+            socket.setTimeout(10000, () =>
+              socket.destroy(new Error("Preactivation refusal TLS deadline")),
             );
-            assert.equal(
-              identity() === originalIdentity,
-              true,
-              "Preactivation refusal changed the running service identity",
-            );
-            assert.ok(
-              fs
-                .readFileSync(
-                  path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"),
-                )
-                .equals(originalInstalledHost),
-              "Preactivation refusal changed installed helper bytes",
-            );
-            assert.ok(
-              require("node:util").isDeepStrictEqual(custody(), originalCustody),
-              "Preactivation refusal changed native certificate/key custody",
-            );
-            assert.equal(
-              await peerFingerprint(),
-              originalPeer,
-              "Preactivation refusal changed trusted TLS",
-            );
-            assert.ok(
-              fs
-                .readFileSync(path.join(configDir, "config.json"))
-                .equals(preUpgradeConfig),
-            );
-            assert.ok(
-              fs
-                .readFileSync(path.join(configDir, "signing-key-pin.json"))
-                .equals(originalPin),
-            );
-            assert.equal(
-              crypto
-                .createHash("sha256")
-                .update(fs.readFileSync(credentialFile))
-                .digest("hex"),
-              credentialDigest,
-            );
-            assert.equal(
-              (
-                await pool.query(
-                  "SELECT status FROM certops_agent_bootstrap_tokens WHERE workspace_id=$1 AND id=$2",
-                  [workspaceId, bootstrap.token.id],
-                )
-              ).rows[0].status,
-              "active",
-            );
-            assert.equal(
-              fs
-                .readdirSync(workDir)
-                .some((name) => /^app\.(?:staging|previous)\./.test(name)),
-              false,
-              "Preactivation refusal must not create swap directories",
-            );
-          } finally {
-            fs.writeFileSync(selected, before);
+          });
+        const originalPeer = await peerFingerprint();
+        for (const kind of ["tokentimer-agent-host", "tokentimer-adcs-chain"])
+          for (const fault of ["missing", "truncated", "wrong-architecture"]) {
+            const selected = path.join(candidateRoot, "bin", `${kind}-amd64.exe`),
+              before = fs.readFileSync(selected),
+              bootstrap = await createBootstrap();
+            try {
+              if (fault === "missing") fs.unlinkSync(selected);
+              else if (fault === "truncated")
+                fs.writeFileSync(selected, before.subarray(0, 64));
+              else
+                fs.copyFileSync(
+                  path.join(candidateRoot, "bin", `${kind}-arm64.exe`),
+                  selected,
+                );
+              const refused = spawnSync(
+                "powershell.exe",
+                [
+                  "-NoProfile",
+                  "-NonInteractive",
+                  "-ExecutionPolicy",
+                  "Bypass",
+                  "-File",
+                  installerFixture,
+                  "--api-url",
+                  baseUrl,
+                  "--workspace-id",
+                  String(workspaceId),
+                  "--allow-insecure-local-http",
+                  "--no-trust-store",
+                ],
+                {
+                  encoding: "utf8",
+                  timeout: 180000,
+                  env: nativeCommandEnvironment("powershell.exe", {
+                    TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: bootstrap.plaintextToken,
+                  }),
+                },
+              );
+              assert.ifError(refused.error);
+              assert.notEqual(refused.status, 0);
+              assert.ok(
+                /native package preflight failed before installation changes/.test(
+                  `${refused.stdout}\n${refused.stderr}`,
+                ),
+                "Malformed helper must reach preactivation refusal",
+              );
+              assert.equal(
+                identity() === originalIdentity,
+                true,
+                "Preactivation refusal changed the running service identity",
+              );
+              assert.ok(
+                fs
+                  .readFileSync(
+                    path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"),
+                  )
+                  .equals(originalInstalledHost),
+                "Preactivation refusal changed installed helper bytes",
+              );
+              assert.ok(
+                require("node:util").isDeepStrictEqual(custody(), originalCustody),
+                "Preactivation refusal changed native certificate/key custody",
+              );
+              assert.equal(
+                await peerFingerprint(),
+                originalPeer,
+                "Preactivation refusal changed trusted TLS",
+              );
+              assert.ok(
+                fs
+                  .readFileSync(path.join(configDir, "config.json"))
+                  .equals(preUpgradeConfig),
+              );
+              assert.ok(
+                fs
+                  .readFileSync(path.join(configDir, "signing-key-pin.json"))
+                  .equals(originalPin),
+              );
+              assert.equal(
+                crypto
+                  .createHash("sha256")
+                  .update(fs.readFileSync(credentialFile))
+                  .digest("hex"),
+                credentialDigest,
+              );
+              assert.equal(
+                (
+                  await pool.query(
+                    "SELECT status FROM certops_agent_bootstrap_tokens WHERE workspace_id=$1 AND id=$2",
+                    [workspaceId, bootstrap.token.id],
+                  )
+                ).rows[0].status,
+                "active",
+              );
+              assert.equal(
+                fs
+                  .readdirSync(workDir)
+                  .some((name) => /^app\.(?:staging|previous)\./.test(name)),
+                false,
+                "Preactivation refusal must not create swap directories",
+              );
+            } finally {
+              fs.writeFileSync(selected, before);
+            }
           }
-        }
+      }
+      // A real, architecture-valid chain helper is not an SCM host. It passes PE
+      // validation but fails the service protocol, preserving health-check rollback.
+      // Only the extracted disposable candidate is sabotaged; the archive and
+      // previously installed bytes remain the checked candidate.
+      const intactCandidateHost = fs.readFileSync(host);
+      const rollbackBootstrap = await createBootstrap();
+      let failedUpgrade;
+      try {
+        fs.copyFileSync(path.join(candidateRoot,"bin/tokentimer-adcs-chain-amd64.exe"),host);
+        failedUpgrade = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
+          "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
+        { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: rollbackBootstrap.plaintextToken }) });
+      } finally { fs.writeFileSync(host, intactCandidateHost); }
+      assert.ifError(failedUpgrade.error);
+      assert.notEqual(failedUpgrade.status, 0, "valid PE with the wrong runtime service protocol must fail upgrade qualification");
+      assert.ok(/rolled back to the previous version/.test(`${failedUpgrade.stdout}\n${failedUpgrade.stderr}`),
+        "failure must reach the product health-check rollback, not an unrelated prerequisite error");
+      assert.deepEqual(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe")), intactCandidateHost,
+        "rollback must restore exact previously installed native helper bytes");
+      assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig);
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
+      await waitUntil(() => ps("[string](Get-Service -Name TokenTimerAgent).Status") === "Running");
+      await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > Date.parse(lastSeenBeforeRestart); });
+      lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
     }
-    // A real, architecture-valid chain helper is not an SCM host. It passes PE
-    // validation but fails the service protocol, preserving health-check rollback.
-    // Only the extracted disposable candidate is sabotaged; the archive and
-    // previously installed bytes remain the checked candidate.
-    const intactCandidateHost = fs.readFileSync(host);
-    const rollbackBootstrap = await createBootstrap();
-    let failedUpgrade;
-    try {
-      fs.copyFileSync(path.join(candidateRoot,"bin/tokentimer-adcs-chain-amd64.exe"),host);
-      failedUpgrade = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerFixture,
-        "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http", "--no-trust-store"],
-      { encoding: "utf8", timeout: 180000, env: nativeCommandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: rollbackBootstrap.plaintextToken }) });
-    } finally { fs.writeFileSync(host, intactCandidateHost); }
-    assert.ifError(failedUpgrade.error);
-    assert.notEqual(failedUpgrade.status, 0, "valid PE with the wrong runtime service protocol must fail upgrade qualification");
-    assert.ok(/rolled back to the previous version/.test(`${failedUpgrade.stdout}\n${failedUpgrade.stderr}`),
-      "failure must reach the product health-check rollback, not an unrelated prerequisite error");
-    assert.deepEqual(fs.readFileSync(path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe")), intactCandidateHost,
-      "rollback must restore exact previously installed native helper bytes");
-    assert.deepEqual(fs.readFileSync(path.join(configDir, "config.json")), preUpgradeConfig);
-    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(credentialFile)).digest("hex"), credentialDigest);
-    await waitUntil(() => ps("[string](Get-Service -Name TokenTimerAgent).Status") === "Running");
-    await waitUntil(async () => { const row = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0]; return row && Date.parse(row.last_seen_at) > Date.parse(lastSeenBeforeRestart); });
-    lastSeenBeforeRestart = (await pool.query("SELECT last_seen_at FROM certops_agents WHERE workspace_id=$1 AND agent_id=$2", [workspaceId, agentId])).rows[0].last_seen_at;
     // Negative startup and crash fixtures own the restart decision; suppress
     // installer recovery so independent observations cannot race a 5s restart.
     command("sc.exe", ["failure", "TokenTimerAgent", "reset=", "60", "actions=", ""]);
@@ -843,6 +888,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     keyReuseRefusalProof = await runNamedScenario(reuseHelper.scenarioName, () => reuseHelper.qualifyKeyReuseRefusal({publicSession,pool,workspaceId,certificateId,profileId:managed.profile_id,configDir,domain,port,roots,thumbprint,powershell:ps,run:command,dnsRequestCount:requestCount}));
     reuseHelper.verifyProof(keyReuseRefusalProof);
     multiTargetAdmissionProof=await runNamedScenario(multiTargetAdmission.SCENARIO,()=>multiTargetAdmission.qualify({receipt:installedPathReceipt,configDir,ps,pool,workspaceId,certificateId,profileId:managed.profile_id,agentId,publicSession,dnsRequestCount:requestCount,acmeReceiptDirectory:outputPrivacy.directory,ownedJobs,thumbprint,domain,port,roots}));
+    checkpoint?.journeyStep("wrong-key");
     await require("./helpers/certops-windows-wrong-leaf").qualifyWrongLeaf({publicSession,pool,workspaceId,agentId,certificateId,configDir,workDir,repoRoot,domain,port,roots,thumbprint,powershell:ps,run:command,waitUntil,ownedJobs});
     const worker = await import(require("node:url").pathToFileURL(path.join(repoRoot, "apps/worker/src/certops-worker.js")).href);
     const renewals = require("./helpers/certops-windows-two-renewals");
@@ -897,7 +943,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     await runNamedScenario(ownedProcess.scenarioName, async () => {
     checkpoint?.journeyStep("capture-agent");
     const crashIdentity = ownedProcess.captureInstalledAgentIdentity({
-      powershell: ps, workDir, configDir, nodePath: process.execPath,
+      powershell: ps, workDir, configDir, nodePath: installedPaths.installedNode(installedPathReceipt),
       commandRoots: [path.join(workDir, "app/bin/tokentimer-agent.js"),
         path.join(workDir, "app/bin/tokentimer-agent-host-amd64.exe"),
         configDir, outputPrivacy.directory],
@@ -969,7 +1015,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
 
   } catch (error) {
     journeyFailure = error;
-    checkpoint?.fail(error);
+    // Read now: the cleanup below removes these jobs.
+    checkpoint?.fail(error, await require("./windows-adoption-retention-journey").readFailureFacts(pool, workspaceId,
+      outputPrivacy && { directory: outputPrivacy.directory, runId: outputPrivacy.recipe.runId }));
     throw error;
   } finally {
     // Startup can fail after native holder creation but before its caller gets
@@ -1003,8 +1051,10 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     require("./helpers/certops-windows-installed-iis-refusal").assertCleanupSafe(ownedIisRefusalShadows);
     for(const resource of ownedHandoffs)await cleanup(()=>resource.close());
     if(ownedHandoffs.some(resource=>resource.hasLiveChild()||resource.hasOwnershipReceipt()))throw new AggregateError([...(journeyFailure?[journeyFailure]:[]),...errors],"Preserve installed Windows fixtures while SCM handoff ownership is unresolved");
+    // The uninstall step may have removed the service. Windows PowerShell exits
+    // with 1 after an ignored lookup error; a real error still stops the script.
     if (serviceOwned) {
-      await cleanup(async () => { ps("$s=Get-Service -Name TokenTimerAgent -ErrorAction SilentlyContinue; if ($s) { if ($s.Status -ne 'Stopped') { Stop-Service -Name TokenTimerAgent }; $s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }"); });
+      await cleanup(async () => { ps("$s=Get-Service -Name TokenTimerAgent -ErrorAction SilentlyContinue; if ($s) { if ($s.Status -ne 'Stopped') { Stop-Service -Name TokenTimerAgent }; $s.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }; exit 0"); });
       await cleanup(async () => { if (spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status === 0) { command("sc.exe", ["delete", "TokenTimerAgent"]); await waitUntil(() => spawnSync("sc.exe", ["query", "TokenTimerAgent"]).status !== 0, 20000); } });
     }
     // An uncertain service stop must never authorize endpoint/key destruction.
@@ -1068,6 +1118,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
         removeOwnedAcmeRoot();
       }
       removeOwnedRootAfterNativeCleanup();
+      bundled?.removeSource();
     });
     if(stoppedOfflineOnly&&!journeyFailure&&errors.length===0){
       stoppedOfflineResult.facts.exactOwnedCleanupCompleted=true;
@@ -1081,7 +1132,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       require("./helpers/certops-windows-owned-process").verifyPublicProof(installedCrashProof);fs.writeFileSync(crashProofPath,JSON.stringify(installedCrashProof),{flag:"wx"});
       publicRetirement.verifyProof(publicRetirementProof);
       fs.writeFileSync(publicRetirementProofPath,JSON.stringify(publicRetirementProof),{flag:"wx"});
-      sourceJunction.verifyProof(sourceJunctionProof);fs.writeFileSync(sourceJunctionProofPath,JSON.stringify(sourceJunctionProof),{flag:"wx"});
+      if(!bundled){sourceJunction.verifyProof(sourceJunctionProof);fs.writeFileSync(sourceJunctionProofPath,JSON.stringify(sourceJunctionProof),{flag:"wx"});}
       weakAcl.verifyProof(weakAclProof);fs.writeFileSync(weakAclProofPath,JSON.stringify(weakAclProof),{flag:"wx"});
       credentialRefusal.verifyProof(credentialRefusalProof);
       signingPinRefusal.verifyProof(signingPinRefusalProof);
@@ -1099,13 +1150,18 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
       fs.writeFileSync(activeServiceProofPath,JSON.stringify(activeServiceControlProof),{flag:"wx"});
       serviceControls.verifyProof(serviceControlProof);
       fs.writeFileSync(serviceControlProofPath,JSON.stringify(serviceControlProof),{flag:"wx"});
-      installedPaths.verifyProof(installedPathProof);
+      installedPaths.verifyProof(installedPathProof,bundled?installedPaths.BUNDLED_SCOPE:installedPaths.SCOPE);
       fs.writeFileSync(installedPathProofPath, JSON.stringify(installedPathProof), { flag: "wx" });
       require("./helpers/certops-windows-installed-iis-refusal").verifyProof(installedIisRefusalProof);fs.writeFileSync(installedIisRefusalProofPath,JSON.stringify(installedIisRefusalProof),{flag:"wx"});
       require("./helpers/certops-windows-key-reuse-refusal").verifyProof(keyReuseRefusalProof);fs.writeFileSync(reuseProofPath,JSON.stringify(keyReuseRefusalProof),{flag:"wx"});
       require("./helpers/certops-windows-public-issuance").verifyPublicIssuanceFacts(publicIssuanceFacts);
       fs.writeFileSync(publicIssueProofPath,JSON.stringify(publicIssuanceFacts),{flag:"wx"});
       require("./helpers/certops-windows-installed-handoff").verifyProof(installedHandoffProof);fs.writeFileSync(handoffProofPath,JSON.stringify(installedHandoffProof),{flag:"wx"});
+    }
+    if (bundled && !journeyFailure && errors.length === 0) {
+      installedPaths.verifyProof(installedPathProof, installedPaths.BUNDLED_SCOPE);
+      const fullJourney = !bindFailureOnly && !failedRollbackOnly && !aliveGraceOnly && !stoppedOfflineOnly;
+      fs.writeFileSync(bundledFactsPath, JSON.stringify(bundledPackage.bundledFacts({ bundled, scenarios: passedScenarios, fullJourney })), { flag: "wx" });
     }
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Windows real journey owned cleanup failed", { cause: journeyFailure });
   }

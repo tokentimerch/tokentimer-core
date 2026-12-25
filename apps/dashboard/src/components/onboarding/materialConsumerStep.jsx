@@ -34,6 +34,7 @@ import {
 } from './approvalPolicy.jsx';
 import JobActivity from './JobActivity.jsx';
 import WindowsStoreBindingGuide from './WindowsStoreBindingGuide.jsx';
+import { sharedDestinationFor } from './certopsMatrix.js';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { LocalStoreFields, materialActionError } from './materialStoreStep.jsx';
 import {
@@ -516,7 +517,7 @@ function IisBindingGuide({ ctx, setup, agents, enabled, soloConfirmation }) {
         >
           {agents.map(a => (
             <option key={a.id} value={a.id}>
-              {a.name || a.id}
+              {a.name || a.hostname || a.wireAgentId || a.id}
             </option>
           ))}
         </Select>
@@ -598,7 +599,9 @@ export function MaterialConsumerStep({ ctx }) {
 function MaterialConsumerForm({ ctx }) {
   const saved = certopsProgress(ctx),
     setup = materialSetup(saved);
-  const [destination, setDestination] = useState('linux');
+  const [destination, setDestination] = useState(() =>
+    sharedDestinationFor(saved)
+  );
   const storeOnly = destination === 'windows-store';
   const platform = storeOnly ? 'win32' : destination;
   const [address, setAddress] = useState(''),
@@ -655,6 +658,11 @@ function MaterialConsumerForm({ ctx }) {
     mount,
     caFile: setup.provider === 'azure-key-vault' ? '' : caFile,
     ...materialCertificateInput(saved),
+    // An existing publication can cover other names than the ones entered
+    // earlier in this guide. The agent accepts only the published ones.
+    ...(group?.publication?.names?.length
+      ? { names: group.publication.names }
+      : {}),
     consumerDeliveryMode: assurance === 'installed' ? 'files' : 'service',
     consumerReloadService: service,
     deployPath: path,
@@ -677,6 +685,12 @@ function MaterialConsumerForm({ ctx }) {
           ? ctx.docs(
               provider.configurationDoc,
               `${provider.label} configuration`
+            )
+          : []),
+        ...(storeOnly
+          ? ctx.docs(
+              'certops.windowsDistribution',
+              'Install a shared certificate on Windows'
             )
           : []),
         ...ctx.docs(
@@ -705,7 +719,18 @@ function MaterialConsumerForm({ ctx }) {
           <FormLabel>Consumer destination</FormLabel>
           <Select
             value={destination}
-            onChange={e => setDestination(e.target.value)}
+            onChange={async e => {
+              const value = e.target.value;
+              setDestination(value);
+              setCaFile('');
+              // IIS is not a destination the setup can keep: it is gated.
+              if (value === 'win32') return;
+              try {
+                await saveCertops(ctx, { materialDestination: value });
+              } catch (err) {
+                setError(materialActionError(err));
+              }
+            }}
           >
             <option value='linux'>Linux endpoint</option>
             <option value='win32'>
@@ -729,10 +754,10 @@ function MaterialConsumerForm({ ctx }) {
             defaultOpen={!consumers.length}
           >
             <Text fontSize='sm'>
-              Install a separate agent in this workspace using the linked
-              installation guide. Keep execution disabled until its binding is
-              authorized below, then merge the generated configuration while
-              retaining its enrolled identity.
+              Install a separate agent on the destination server using the
+              linked installation guide. Leave execution disabled for now:
+              authorize the agent below first, then merge the generated
+              configuration and keep its enrolled identity.
             </Text>
             <ConsumerBootstrapToken workspaceId={ctx.workspaceId} />
           </DetailsSection>
@@ -913,6 +938,8 @@ function MaterialConsumerForm({ ctx }) {
             agents={consumers}
             enabled={storeEnabled}
             group={group}
+            names={config.names}
+            store={{ address, setAddress, mount, setMount, caFile, setCaFile }}
           />
         ) : (
           <IisBindingGuide

@@ -18,8 +18,8 @@
  * Idempotency mirrors the endpoint_health pattern in
  * apps/worker/src/endpoint-check-worker.js: one alert_key per job
  * (cert_renewal_failed:<jobId>), existence-checked before insert. That anchor
- * is what makes a redelivered outbox event safe. A retry wave that fails again
- * creates a new job, so no date suffix is needed.
+ * is what makes a redelivered outbox event safe. Automatic retries are separate
+ * jobs: only the first and the last failure of a series alert.
  *
  * Zero-custody: alert rows carry only ids and the frozen error code; the
  * delivery worker renders name/type from the joined token row. No payload
@@ -30,6 +30,7 @@ const { pool } = require("../../db/database");
 const {
   RENEWAL_ALERTING_OPERATIONS,
 } = require("./renewalAlertPolicy");
+const { isFollowedByRetry } = require("./renewalRetry");
 const {
   shouldSkipRetiredCertificateAlert,
   loadRenewalAlertCertificate,
@@ -141,6 +142,10 @@ async function queueCertRenewalFailedAlert({
   );
   if (existing.rows.length > 0) {
     return { queued: false, reason: "already_queued", alertKey };
+  }
+
+  if (await isFollowedByRetry({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId })) {
+    return { queued: false, reason: "automatic_retry_scheduled", alertKey };
   }
 
   // Anchor token: the linked token row of the subject managed certificate.

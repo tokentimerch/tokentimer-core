@@ -140,12 +140,7 @@ async function qualify(c) {
   assert.equal(before.profile.length, 1);
   const profile = before.profile[0].public_metadata.renewalProfile,
     targets = proposedTargets(profile);
-  const expected = {
-    host: path.join(receipt.root, "app/bin/tokentimer-agent-host-amd64.exe"),
-    node: process.execPath,
-    entry: path.join(receipt.root, "app/bin/tokentimer-agent.js"),
-    config: configDir,
-  };
+  const expected = installed.installedService(receipt, configDir);
   const observe = () => {
     installed.assertOwnedRoot(receipt);
     const value = JSON.parse(ps(installed.observationScript()));

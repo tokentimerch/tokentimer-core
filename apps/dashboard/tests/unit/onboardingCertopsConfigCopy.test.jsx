@@ -58,7 +58,7 @@ describe('before you start', () => {
   it('shows provider-neutral prerequisites and keeps web servers optional for file delivery', () => {
     mount(<ObjectiveStep ctx={makeCtx('certops_vault')} />);
     expect(screen.getByTestId('before-you-start').textContent).toMatch(
-      /material store reachable over HTTPS.*two Linux hosts/
+      /material store reachable over HTTPS.*A Linux host to issue the certificate, and at least one other Linux or Windows server/
     );
     expect(
       screen.getByText(/web server only for service activation/)

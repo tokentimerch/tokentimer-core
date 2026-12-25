@@ -152,11 +152,17 @@ jobs:
           $archive = Join-Path $env:TT_SIGNING_STAGE "unsigned/tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
           $files = Join-Path $env:TT_SIGNING_STAGE 'files'
           python scripts/windows-agent-release-archive.py extract --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files
+      - name: Stage the verification script published beside the release archive
+        if: inputs.package_profile == 'release'
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+        run: Copy-Item -LiteralPath scripts/verify-agent.ps1 -Destination $env:TT_SIGNING_STAGE
       - name: Authenticode sign the Windows executables and PowerShell scripts
         uses: ./.github/actions/windows-agent-sign
         with:
           package-root: ${{ steps.stage.outputs.path }}/files/package
           architecture: generic
+          standalone-script: ${{ inputs.package_profile == 'release' && format('{0}/verify-agent.ps1', steps.stage.outputs.path) || '' }}
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}
@@ -169,15 +175,33 @@ jobs:
         id: repack
         env:
           TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+          PACKAGE_PROFILE: ${{ inputs.package_profile }}
         run: |
           $name = "tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
           $archive = Join-Path $env:TT_SIGNING_STAGE "unsigned/$name"
           $files = Join-Path $env:TT_SIGNING_STAGE 'files'
           $signed = Join-Path $env:TT_SIGNING_STAGE 'signed'
           New-Item -ItemType Directory -Path $signed | Out-Null
-          $digest = python scripts/windows-agent-release-archive.py repack --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files --output (Join-Path $signed $name)
+          # Only the release archive gets an inventory. The qualification archive has the same name and publisher.
+          $inventory = $env:PACKAGE_PROFILE -ceq 'release' ? @('--inventory-commit', $env:GITHUB_SHA) : @()
+          $digest = python scripts/windows-agent-release-archive.py repack --archive $archive --sha256 $env:TT_ARCHIVE_SHA256 --version $env:TT_AGENT_VERSION --stage $files --output (Join-Path $signed $name) @inventory
           if ($LASTEXITCODE -ne 0 -or $digest -cnotmatch '^[a-f0-9]{64}$') { throw 'Failed to produce the signed Windows agent archive' }
           "sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Sign the release inventory with the same publisher certificate
+        if: inputs.package_profile == 'release'
+        env:
+          TT_SIGNING_STAGE: ${{ steps.stage.outputs.path }}
+          PILOT_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          PILOT_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PILOT_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          PILOT_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+          PILOT_ISSUER_SHA256: ${{ vars.AZURE_SIGNING_ISSUER_SHA256 }}
+        run: |
+          $root = Join-Path $env:TT_SIGNING_STAGE 'files/package'
+          $files = node -e 'for (const file of require(process.argv[1]).collect(process.argv[2], "generic")) console.log(file);' (Resolve-Path scripts/windows-signing-targets.cjs) $root
+          if ($LASTEXITCODE -ne 0) { throw 'No Windows signing targets' }
+          $verifyScript = Copy-Item -LiteralPath (Join-Path $env:TT_SIGNING_STAGE 'verify-agent.ps1') -Destination (Join-Path $env:TT_SIGNING_STAGE 'signed') -PassThru
+          ./scripts/windows-inventory-signing.ps1 -Stage $env:TT_SIGNING_STAGE -Package generic -Version $env:TT_AGENT_VERSION -SignedFile (@($files) + $verifyScript.FullName)
       - name: Transfer the signed archive for independent Windows verification
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -231,10 +255,11 @@ jobs:
           TT_SIGNING_ISSUER_SHA256: ${{ needs.sign.outputs.issuer-sha256 }}
           TT_PRODUCER_RUN: ${{ github.run_id }}
           TT_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          TT_PACKAGE_PROFILE: ${{ inputs.package_profile }}
         run: |
           $directory = Join-Path $env:TT_SIGNING_STAGE 'signed'
           $archive = Join-Path $directory "tokentimer-agent-$env:TT_AGENT_VERSION.tgz"
-          & ./scripts/verify-windows-release-agent.ps1 -Archive $archive -Stage (Join-Path $env:TT_SIGNING_STAGE 'files') -Version $env:TT_AGENT_VERSION
+          & ./scripts/verify-windows-release-agent.ps1 -Archive $archive -Stage (Join-Path $env:TT_SIGNING_STAGE 'files') -Version $env:TT_AGENT_VERSION -PackageProfile $env:TT_PACKAGE_PROFILE
           node scripts/check-agent-signing-handoff.cjs receipt $directory
           if ($LASTEXITCODE -ne 0) { throw 'Signed archive receipt refused' }
       - name: Verify the exact shared-material IIS capability overlay
@@ -246,7 +271,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'IIS qualification overlay refused' }
       - name: Exercise the native Authenticode refusal paths
         run: ./scripts/windows-release-authenticode.test.ps1
-      - name: Upload the verified release archive and signature receipt
+      - name: Upload the verified release archive, signed inventory, verification script and receipt
         if: inputs.package_profile == 'release'
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

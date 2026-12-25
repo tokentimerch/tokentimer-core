@@ -259,11 +259,18 @@ test("privileged workflow jobs use the verified source and keep the release pref
   const createRelease = release["create-release"].steps.find(step => step.run?.includes("gh release create"));
   const upload = createRelease.run.slice(createRelease.run.indexOf("gh release create"));
   assert.match(upload, /--verify-tag/);
-  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" agent-dist/windows-authenticode.json');
+  // The locked bundle list is empty unless the publication switch is enabled.
+  assert.equal(upload.trim().split("\n").at(-1).trim(), '"$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json agent-dist/verify-agent.ps1 "${bundle_attach[@]}"');
   const packageUpload = release["pack-agent"].steps.find(step => step.id === "upload-agent");
-  assert.ok(packageUpload.with.path.split(/\s+/).includes("agent-dist/windows-authenticode.json"));
+  for (const file of ["windows-authenticode.json", "*.inventory.json", "*.inventory.json.p7", "verify-agent.ps1"]) {
+    assert.ok(packageUpload.with.path.split(/\s+/).includes(`agent-dist/${file}`), file);
+  }
   assert.doesNotMatch(upload, /agent-dist\/\*.(?:tgz|sha256)/);
   assert.equal(createRelease.env.EXPECTED_ARCHIVE_SHA256, "${{ needs.verify-release.outputs.agent-archive-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_INVENTORY_SHA256, "${{ needs.pack-agent.outputs.inventory-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_INVENTORY_SIGNATURE_SHA256, "${{ needs.pack-agent.outputs.inventory-signature-sha256 }}");
+  assert.equal(createRelease.env.EXPECTED_VERIFY_SCRIPT_SHA256, "${{ needs.pack-agent.outputs.verify-script-sha256 }}");
+  assert.match(createRelease.run, /"\$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist\/verify-agent\.ps1 \| sha256sum --strict -c -/);
   const manual = workflow("publish");
   assert.equal(manual["validate-tags"].permissions.contents, "read");
   assert.equal(manual["validate-tags"].permissions.packages, undefined);
@@ -294,6 +301,24 @@ test("privileged workflow jobs use the verified source and keep the release pref
   assert.equal(downloadSigned.with["artifact-ids"], "${{ steps.signed-agent.outputs.artifact-id }}");
   assert.equal(downloadSigned.with["digest-mismatch"], "error");
   assert.match(verifySigned.run, /check-agent-signing-handoff\.cjs receipt agent-dist/);
+  // Without a package profile, the handoff requires the signed release inventory.
+  assert.equal(verifySigned.env.TT_PACKAGE_PROFILE, undefined);
+  assert.equal(release["pack-agent"].outputs["inventory-sha256"], "${{ steps.receipt.outputs.inventory-sha256 }}");
+  assert.equal(verifySigned.id, "receipt");
+  const signInventory = workflow("windows-agent-release-signing").sign.steps
+    .find(step => step.run?.includes("windows-inventory-signing.ps1"));
+  assert.equal(signInventory.if, "inputs.package_profile == 'release'");
+  // The verification script is signed with the package and published only with a release.
+  const signSteps = workflow("windows-agent-release-signing").sign.steps;
+  const stageScript = signSteps.find(step => step.run?.includes("Copy-Item -LiteralPath scripts/verify-agent.ps1"));
+  const signFiles = signSteps.find(step => step.uses === "./.github/actions/windows-agent-sign");
+  const inventoryIndex = signSteps.findIndex(step => step.run?.includes("windows-inventory-signing.ps1"));
+  assert.equal(stageScript.if, signInventory.if);
+  assert.ok(signSteps.indexOf(stageScript) < signSteps.indexOf(signFiles) && signSteps.indexOf(signFiles) < inventoryIndex);
+  assert.equal(signFiles.with["standalone-script"],
+    "${{ inputs.package_profile == 'release' && format('{0}/verify-agent.ps1', steps.stage.outputs.path) || '' }}");
+  assert.match(signInventory.run, /-SignedFile \(@\(\$files\) \+ \$verifyScript\.FullName\)/);
+  assert.equal(release["pack-agent"].outputs["verify-script-sha256"], "${{ steps.receipt.outputs.verify-script-sha256 }}");
   assert.equal(agent.steps.some(step => step.run?.includes("pack-release.js")), false);
   const verifyNative = agent.steps.find(step => step.name === "Verify shipped native toolchain and provenance");
   const ordered = [setupGo, resolveSigned, downloadSigned, verifySigned, verifyNative].map(step => agent.steps.indexOf(step));
@@ -384,4 +409,41 @@ test("a chart retry compares the Helm archive layer and rejects ambiguous missin
     await assert.rejects(planPublication(chart, registryResponse(status, '{"errors":[{"code":"DENIED"}]}')),
       /Unable to inspect the current registry version/);
   }
+});
+
+test("the Windows bundle publication lock is closed by default and runs only from the signed tag lines", () => {
+  const yaml = require("node:module").createRequire(require.resolve("mocha/package.json"))("js-yaml");
+  const release = yaml.load(readFileSync(join(__dirname, "../../.github/workflows/release.yml"), "utf8"));
+  assert.equal(release.env.WINDOWS_BUNDLE_PUBLICATION, "withheld");
+  const packAgent = release.jobs["pack-agent"].steps;
+  const byName = name => packAgent.find(step => step.name === name);
+  const resolve = byName("Resolve the optional Windows bundle publication lock");
+  assert.equal(resolve.run, "node scripts/check-windows-bundle-publication.cjs resolve");
+  for (const name of ["Download the signed Windows bundle candidate", "Download the Windows bundle qualification record"]) {
+    const step = byName(name);
+    assert.equal(step.if, "steps.bundle.outputs.present == 'true'", name);
+    assert.equal(step.with["digest-mismatch"], "error", name);
+  }
+  const verify = byName("Verify the Windows bundle candidate against its qualification");
+  assert.equal(verify.if, "steps.bundle.outputs.present == 'true'");
+  assert.equal(verify.run, "node scripts/check-windows-bundle-publication.cjs verify windows-bundle/candidate windows-bundle/qualification");
+  assert.ok(packAgent.indexOf(verify) < packAgent.indexOf(byName("Upload agent release artifacts")), "lock must precede the upload");
+  assert.deepEqual(release.jobs["pack-agent"].permissions, { contents: "read", actions: "read" });
+});
+
+test("only an enabled switch downloads or attaches the locked bundle, and the default never uploads it", () => {
+  const yaml = require("node:module").createRequire(require.resolve("mocha/package.json"))("js-yaml");
+  const release = yaml.load(readFileSync(join(__dirname, "../../.github/workflows/release.yml"), "utf8"));
+  const create = release.jobs["create-release"];
+  assert.deepEqual(create.permissions, { contents: "write", actions: "read" });
+  assert.ok([create.needs].flat().includes("pack-agent"));
+  const downloads = create.steps.filter(step => step.name?.startsWith("Download the locked Windows bundle"));
+  assert.equal(downloads.length, 2);
+  for (const step of downloads) {
+    assert.equal(step.if, "env.WINDOWS_BUNDLE_PUBLICATION == 'enabled' && needs.pack-agent.outputs.bundle-present == 'true'");
+  }
+  const publish = create.steps.find(step => step.name === "Create GitHub Release with agent tarball attached");
+  assert.equal(publish.env.WINDOWS_BUNDLE_PUBLICATION, "${{ env.WINDOWS_BUNDLE_PUBLICATION }}");
+  assert.match(publish.run, /case "\$WINDOWS_BUNDLE_PUBLICATION" in\n\s+withheld\)/);
+  assert.match(publish.run, /bundle_attach=\(\)/);
 });

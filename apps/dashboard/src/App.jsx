@@ -176,6 +176,7 @@ const OnboardingRoutes = lazy(
   () => import('./components/onboarding/OnboardingRoutes.jsx')
 );
 const Audit = lazy(() => import('./pages/Audit'));
+const AutomationTokens = lazy(() => import('./pages/AutomationTokens.jsx'));
 const Workspaces = lazy(() => import('./pages/Workspaces.jsx'));
 const SystemSettings = lazy(() => import('./pages/SystemSettings.jsx'));
 const SsoProviders = lazy(() => import('./pages/SsoProviders.jsx'));
@@ -2741,6 +2742,21 @@ function App() {
                                     handleHelpNavigateToDashboard
                                   }
                                   onNavigateToLanding={handleNavigateToLanding}
+                                />
+                              </RequireManagerRoute>
+                            }
+                          />
+                          <Route
+                            path='/automation-tokens'
+                            element={
+                              <RequireManagerRoute
+                                session={session}
+                                scope='active-workspace'
+                              >
+                                <AutomationTokens
+                                  session={session}
+                                  onLogout={handleLogout}
+                                  onAccountClick={handleHelpAccountClick}
                                 />
                               </RequireManagerRoute>
                             }
