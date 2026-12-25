@@ -222,6 +222,7 @@ describe("CertOps route hardening", () => {
       "GET /api/v1/workspaces/:id/certops/profiles/:profileId",
       "GET /api/v1/workspaces/:id/certops/renewals/upcoming",
       "GET /api/v1/workspaces/:id/certops/tokens",
+      "GET /api/v1/workspaces/:id/certops/revocation-origins",
       "GET /api/v1/workspaces/:id/certops/settings",
       "GET /api/v1/workspaces/:id/certops/sources/:managedCertificateId/reassociate-windows-store/candidates",
       "GET /api/v1/workspaces/:id/certops/targets",

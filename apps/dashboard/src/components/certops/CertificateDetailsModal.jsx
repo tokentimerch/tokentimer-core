@@ -3,6 +3,7 @@ import {
   ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
+import { CertificateRevocationSection } from './RevocationOrigins.jsx';
 import Section from '../DashboardDetailsSection.jsx';
 import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
@@ -346,6 +347,7 @@ export default function CertificateDetailsModal({
   isOpen,
   onClose,
   isViewer,
+  canManageRevocation = !isViewer,
   contactGroups = [],
   workspaceContacts = [],
   onTokenUpdated,
@@ -1058,6 +1060,17 @@ export default function CertificateDetailsModal({
                   </DetailRow>
                 ) : null}
               </Section>
+            ) : null}
+
+            {hasRevocation && !isEditing ? (
+              <CertificateRevocationSection
+                certificate={certificate}
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                canManage={canManageRevocation}
+                enclosed={compactTableSections}
+              />
             ) : null}
 
             {hasCertificateOperations ? (

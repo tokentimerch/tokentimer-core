@@ -18,6 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Workspace owner recovery.** Operators can choose a new owner for a workspace that no longer has an active one, with a command in the API container. It requires a reason, which the audit history records as `WORKSPACE_ADMIN_RECOVERED`. [Recovery command](docs/authentication/administration.md#recover-a-workspace-without-an-owner)
 - **Immediate manual auto-sync.** **Sync now** starts the run at once instead of waiting for the next worker check. The dashboard shows whether the sync is starting, queued behind another run or running, with its Run ID, then the result of that run. Schedules do not change. **Operator action:** Helm installations get one more pod, the `auto-sync-requests` Deployment (128Mi requested, 512Mi limit). To keep the previous behavior, set `worker.autoSyncRequests.enabled: false`. [Run a sync now](docs/AUTO_SYNC.md#run-a-sync-now)
 - **Assistant activity in the audit log.** The **Audit** page shows workspace managers and admins when a remote assistant connects and which tools an assistant used to read data, remotely or through the local adapter. Repeated reads are grouped by hour. Events never contain credentials, prompts, tool arguments or returned data. [Assistant audit events](docs/audit-events.md#operator-interface)
+- **Guided revocation checks.** Certificate details and onboarding list the CRL and OCSP addresses that certificates advertise, show why a check has no result, and prepare the agent setting that approves or removes an address. Agents never contact an address before you approve it locally. **Operator action:** Upgrade the control plane before agents. To start checks, apply the prepared setting on the agent host and restart the agent. [Check revocation](docs/certops/agent/configuration/trust.md#check-revocation)
 
 ### Changed
 
@@ -39,6 +40,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The agent now requests the site by name (SNI) when it checks a deployed certificate file. On a server with several sites, a correct deployment is no longer rolled back because the default site answered. When `verifyHost` is an IP address, the agent requests the job's target name or a name from the certificate. **Operator action:** upgrade the agent. [Deployment check](docs/certops/agent/execution.md#renewal-execution-chain)
 - An automatic ACME renewal that fails before a certificate is issued is retried up to seven times over about four days, instead of waiting for a manual renewal. Only the first failure and the last retry's failure alert. Uncertain, refused and cancelled jobs are never retried. After the update, renewals that had already failed this way restart at the scheduler's next run, so several jobs can start together, up to `CERTOPS_RENEWAL_PER_CA_CAP` (default 5) per workspace and CA. [Recover a failed job](docs/certops/agent/operations.md#recover-a-failed-job)
 - Workers keep running when PostgreSQL restarts or fails over. A closed connection could stop the worker and leave a sync **running** until its protection expired.
+
+### Security
+
+- **Revocation checks refuse more metadata addresses.** An agent no longer contacts an approved CRL or OCSP name that resolves to a known cloud metadata address outside the link-local ranges. Private PKI addresses still work.
 
 ## [0.23.0] - 2026-12-21
 

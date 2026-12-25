@@ -1391,6 +1391,7 @@ function IdentityDetailSession({
       isOpen={isOpen}
       onClose={onClose}
       isViewer={!canManage || !tokenId || !token}
+      canManageRevocation={canManage}
       contactGroups={contactGroups}
       workspaceContacts={workspaceContacts}
       onTokenUpdated={setToken}

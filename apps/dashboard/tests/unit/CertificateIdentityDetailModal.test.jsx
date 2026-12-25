@@ -895,6 +895,8 @@ it('keeps stopped certificate notes and validity as read-only details without a 
   expect(detailsModalMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
       isViewer: true,
+      // Token fields are read-only, but the role still allows revocation setup.
+      canManageRevocation: true,
       token: expect.objectContaining({ notes: 'Retained A notes' }),
       certOps: expect.objectContaining({
         certificate: expect.objectContaining({
