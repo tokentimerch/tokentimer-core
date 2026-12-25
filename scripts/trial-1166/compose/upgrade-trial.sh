@@ -100,7 +100,7 @@ step "2. Admin, workspace and GitLab-type configurations"
 rm -f "$JAR"
 curl -sS -c "$JAR" -b "$JAR" -H "Content-Type: application/json" -H "x-csrf-token: $(csrf)" -X POST \
   --data "$(jq -n --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" '{email:$e,password:$p}')" \
-  -w '\n%{http_code}\n' "$API/api/v1/auth/login" | tail -c 300 | tee "$EV/login-$BASE_TAG.txt"
+  -w '\n%{http_code}\n' "$API/api/auth/login" | tail -c 300 | tee "$EV/login-$BASE_TAG.txt"
 
 WS_RESP="$(post /api/v1/workspaces '{"name":"Trial workspace"}')"
 echo "$WS_RESP" | tee "$EV/workspace-$BASE_TAG.txt"
