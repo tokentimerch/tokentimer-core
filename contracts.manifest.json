@@ -177,7 +177,7 @@
           "kind": "spec",
           "path": "packages/contracts/certops/observed-revocation-reasons.json",
           "status": "existing",
-          "sha256": "26c6011725cafb188b9bf4aa62c6e1e515e2f7e8525480ea0c591631c16ea7eb"
+          "sha256": "51fdd67526bad5003c02c14963c196d911a6ef8e7de6db60bb5ad8a8bdcfb50d"
         },
         {
           "id": "certops-inventory-schema",

@@ -678,8 +678,13 @@ docs/certops/agent/configuration/state.md#agent-state-and-registration
 docs/certops/agent/configuration/state.md#encrypted-registration-recovery
 docs/certops/agent/configuration/state.md#first-run-registration
 docs/certops/agent/configuration/state.md#state-files
+docs/certops/agent/configuration/trust.md#ad-cs-delta-crls-on-iis
 docs/certops/agent/configuration/trust.md#agent-trust-and-revocation-settings
+docs/certops/agent/configuration/trust.md#approve-origins
 docs/certops/agent/configuration/trust.md#check-revocation
+docs/certops/agent/configuration/trust.md#network-and-trust-limits
+docs/certops/agent/configuration/trust.md#remove-an-origin-or-stop-checks
+docs/certops/agent/configuration/trust.md#troubleshoot-a-check
 docs/certops/agent/configuration/trust.md#trust-store-commands
 docs/certops/agent/dns-and-acme.md#acme-gateway-in-front-of-ad-cs
 docs/certops/agent/dns-and-acme.md#check-an-acme-directory
@@ -831,6 +836,7 @@ docs/certops/certificate-details.md#observed-locations
 docs/certops/certificate-details.md#renewal-identities-and-the-linked-token
 docs/certops/certificate-details.md#retained-certificate-details
 docs/certops/certificate-details.md#retiring-a-certificate-from-a-shared-token
+docs/certops/certificate-details.md#revocation-check
 docs/certops/certificate-details.md#what-each-role-sees
 docs/certops/distribution-compatibility.md#distribution-migration-compatibility
 docs/certops/distribution-extensions-qualification.md#distribution-extension-qualification
