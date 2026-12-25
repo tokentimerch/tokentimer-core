@@ -29,7 +29,8 @@ jobs:
           kind create cluster --name tt1166-k8s \
             --config trial/1166-k8s/kind-calico.yaml \
             --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
-          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.30.2/manifests/calico.yaml
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/calico.yaml" https://raw.githubusercontent.com/projectcalico/calico/v3.30.2/manifests/calico.yaml
+          kubectl apply -f "$RUNNER_TEMP/calico.yaml"
           kubectl -n kube-system rollout status ds/calico-node --timeout=300s
           kubectl wait --for=condition=Ready nodes --all --timeout=300s
           kubectl get nodes -o wide
