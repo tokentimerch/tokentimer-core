@@ -79,11 +79,20 @@ jobs:
         continue-on-error: true
         run: |
           cd packages/agent && node --test src/revocation/helper.test.js src/revocation/observation.test.js 2>&1 | tail -80; echo "EXIT=${PIPESTATUS[0]}"
-      - name: Go helper tests (main versions plus PR-added files)
+      - name: Go helper tests, strictly unmodified main files
         continue-on-error: true
         working-directory: packages/agent/reference/observed-revocation
         run: |
           go test ./... 2>&1 | tail -120; echo "EXIT=${PIPESTATUS[0]}"
+      - name: Go helper tests with only the checkCRL call site given the new argument (trial-only edit)
+        continue-on-error: true
+        working-directory: packages/agent/reference/observed-revocation
+        run: |
+          # Only needed when the strict run above fails to build. The added nil argument is the sole change.
+          sed -i 's/now, fetch)$/now, fetch, nil)/' delta_crl_test.go
+          git diff --stat -- delta_crl_test.go
+          go test ./... 2>&1 | tail -120; echo "EXIT=${PIPESTATUS[0]}"
+          git checkout -- delta_crl_test.go
       - name: Dashboard unit tests (main versions)
         continue-on-error: true
         run: |
@@ -91,4 +100,4 @@ jobs:
       - name: API unit tests (main versions)
         continue-on-error: true
         run: |
-          pnpm exec mocha tests/unit/certops-viewer-visibility.test.js tests/unit/certops-routes-hardening.test.js --exit --timeout 60000 2>&1 | tail -80; echo "EXIT=${PIPESTATUS[0]}"
+          node --test tests/unit/certops-viewer-visibility.test.js tests/unit/certops-routes-hardening.test.js 2>&1 | tail -80; echo "EXIT=${PIPESTATUS[0]}"
