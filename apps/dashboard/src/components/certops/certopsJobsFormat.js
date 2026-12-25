@@ -375,3 +375,9 @@ export function formatRelativeDateTime(value) {
   if (diffDays < 7) return `${diffDays}d ago`;
   return formatDateTime(value);
 }
+
+/** How a job was authorized. Without another approver it is not "Approved". */
+export function approvalLabel(approvalAuthority) {
+  if (approvalAuthority === 'workspace_policy') return 'Authorized';
+  return approvalAuthority === 'solo_confirmation' ? 'Confirmed' : 'Approved';
+}

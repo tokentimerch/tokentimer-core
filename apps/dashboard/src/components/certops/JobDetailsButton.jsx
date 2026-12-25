@@ -20,6 +20,7 @@ import { useWorkspace } from '../../utils/WorkspaceContext.jsx';
 import CopyableId from '../CopyableId.jsx';
 import AcmeStoreRecovery from './AcmeStoreRecovery.jsx';
 import {
+  approvalLabel,
   formatDateTime,
   subjectTypeLabel,
   userFacingName,
@@ -45,10 +46,9 @@ function ApprovedByLine({ job }) {
   if (!name) return null;
   return (
     <Text fontSize='xs' color={muted}>
-      {job?.approvalAuthority === 'solo_confirmation'
-        ? 'Confirmed'
-        : 'Approved'}{' '}
-      by {name}
+      {job?.approvalAuthority === 'workspace_policy'
+        ? `Job approval is off. Requested by ${name}`
+        : `${approvalLabel(job?.approvalAuthority)} by ${name}`}
     </Text>
   );
 }
@@ -159,13 +159,7 @@ function JobMetadataDetails({ job, agentsById }) {
         </MetadataField>
       ) : null}
       {job?.approvedAt ? (
-        <MetadataField
-          label={
-            job.approvalAuthority === 'solo_confirmation'
-              ? 'Confirmed'
-              : 'Approved'
-          }
-        >
+        <MetadataField label={approvalLabel(job.approvalAuthority)}>
           <Text fontSize='xs'>{formatDateTime(job.approvedAt)}</Text>
         </MetadataField>
       ) : null}

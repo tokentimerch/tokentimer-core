@@ -27,6 +27,7 @@ import {
   CERTOPS_JOB_CREATED_SINCE,
 } from './certopsJobsApi.js';
 import {
+  approvalLabel,
   formatDateTime,
   formatRelativeDateTime,
   jobListAdvisory,
@@ -406,10 +407,7 @@ export default function ExecutorJobsPanel({
           {jobs.map(job => {
             const isOpen = expandedId === job.id;
             const awaitingApproval = job.status === 'pending_approval';
-            const approvalLabel =
-              job.approvalAuthority === 'solo_confirmation'
-                ? 'Confirmed'
-                : 'Approved';
+            const approvalText = approvalLabel(job.approvalAuthority);
             const canReviewSolo =
               soloConfirmation && job.soloConfirmationEligible === true;
             const stalledByPause =
@@ -495,7 +493,7 @@ export default function ExecutorJobsPanel({
                     ) : null}
                     {job.approvedByUserId ? (
                       <Tooltip
-                        label={`${approvalLabel} by ${userFacingName(
+                        label={`${approvalText} by ${userFacingName(
                           job.approvedByUserId,
                           job.approvedByDisplayName
                         )}${
@@ -505,7 +503,7 @@ export default function ExecutorJobsPanel({
                         }`}
                       >
                         <Text fontSize='xs' color={muted} flexShrink={0}>
-                          {approvalLabel}
+                          {approvalText}
                         </Text>
                       </Tooltip>
                     ) : null}

@@ -4,6 +4,7 @@
 // simply not listed.
 
 import {
+  approvalLabel,
   evidenceTypeLabel,
   eventTypeLabel,
   jobStatusLabel,
@@ -113,10 +114,7 @@ export function buildJobTimeline({
     push({
       id: 'approved',
       at: job.approvedAt,
-      label:
-        job.approvalAuthority === 'solo_confirmation'
-          ? 'Confirmed'
-          : 'Approved',
+      label: approvalLabel(job.approvalAuthority),
       detail: job.approvedByDisplayName
         ? `By ${job.approvedByDisplayName}`
         : '',

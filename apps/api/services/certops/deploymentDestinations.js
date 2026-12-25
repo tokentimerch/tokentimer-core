@@ -22,6 +22,7 @@ const {
   validateDeploymentDestinationObservationReceipt: validObservationReceipt,
 } = require("../../../../packages/contracts/certops/validate-signed-job.cjs");
 const { containsPrivateKeyMaterial, containsGenericSecretMaterial } = require("../../utils/secretMaterial");
+const { hasDestinationExecutionAuthority } = require("./jobApprovalAuthority");
 
 const UNAVAILABLE = "CERTOPS_DESTINATION_VALIDATION_UNAVAILABLE";
 const INVALID_RECEIPT = "CERTOPS_DESTINATION_VALIDATION_RECEIPT_INVALID";
@@ -225,8 +226,7 @@ async function loadOwnershipTransition({ client, agent, scope, validation, domai
 async function authorizeOwnershipTransition({ client, agent, job, policy, domain, observationJobId, phase }) {
   if (![policy?.authorizeOwnershipTransition, policy?.authorizeOwnerRenewal, policy?.authorizeOwnerRecovery]
     .some((hook) => typeof hook === "function")) return null;
-  if (phase === "claim" && (!job.approved_by_user_id || !job.requested_by_user_id ||
-      String(job.approved_by_user_id) === String(job.requested_by_user_id) ||
+  if (phase === "claim" && (!hasDestinationExecutionAuthority(job) ||
       !SHA256_PATTERN.test(job.approved_payload_hash ?? "") || !SHA256_PATTERN.test(job.approved_canonical_intent_hash ?? ""))) return null;
   const scope = job.payload.deploymentDestination;
   const validation = job.payload.deploymentDestinationExecution.receipt.validation;
@@ -240,7 +240,8 @@ async function authorizeOwnershipTransition({ client, agent, job, policy, domain
   const authorize = sameAgent ? sameAgentHook : policy.authorizeOwnershipTransition;
   const context = Object.freeze({ client, phase, evidence, scope: Object.freeze(structuredClone(scope)),
     workspaceId: agent.workspaceId, agentRowId: agent.id, jobId: job.id ?? null,
-    requestedByUserId: job.requested_by_user_id, approvedByUserId: job.approved_by_user_id ?? null });
+    requestedByUserId: job.requested_by_user_id, approvedByUserId: job.approved_by_user_id ?? null,
+    approvalAuthority: job.approval_authority ?? null });
   if (typeof authorize !== "function" || await authorize.call(policy, context) !== true) return null;
   // Replacing the managed certificate itself is never implied by a renewal.
   if (evidence.replacement && (typeof policy.authorizeOwnerReplacement !== "function" ||
@@ -429,6 +430,7 @@ async function requireDestinationPolicy({ client, policy, phase, workspaceId, ag
     jobId: job.id == null ? null : String(job.id),
     requestedByUserId: job.requested_by_user_id ?? null,
     approvedByUserId: job.approved_by_user_id ?? null,
+    approvalAuthority: job.approval_authority ?? null,
     scope: Object.freeze(structuredClone(scope)),
   });
   if (allowed !== true) throw destinationError();

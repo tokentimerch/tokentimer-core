@@ -424,7 +424,8 @@ Workspace admins set **Job approval** under **Certificate Management → Setting
 When on, new certificate jobs, including scheduled renewals, wait for a different
 authorized approver. This takes precedence over the per-job setting. Changing
 the setting requires a fresh decision on unclaimed jobs whose authorization
-is no longer valid.
+is no longer valid. Deployments to network appliances follow this setting too:
+when off, a deployment starts without another approver.
 
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or

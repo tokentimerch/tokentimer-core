@@ -46,6 +46,7 @@ const {
 const { writeAudit } = require("../audit");
 const {
   SOLO_CONFIRMATION,
+  WORKSPACE_POLICY,
   hasActiveJobApprover,
   isLatestSoloRollout,
   isSoloConfirmationEligible,
@@ -445,7 +446,7 @@ async function requestApprovalState(options) {
   const currentPayloadHash = computeJobPayloadApprovalHash(job.payload);
   const currentCanonicalIntentHash = computeCanonicalIntentHash(job);
   const approvalValid =
-    (!job.approvalAuthority || isSoloConfirmationEnabled(options.env)) &&
+    (job.approvalAuthority !== SOLO_CONFIRMATION || isSoloConfirmationEnabled(options.env)) &&
     (job.payload?.target?.type !== "windows-cert-store" || Boolean(job.adcsApprovalBinding && job.approvedCanonicalIntentHash)) &&
     job.approvedPayloadHash !== null &&
     job.approvedPayloadHash === currentPayloadHash &&
@@ -513,7 +514,7 @@ async function requestApprovalReview(options) {
   return { ...result, soloReview: { canConfirm, reviewHash: canConfirm ? computeSoloReviewHash(job, policyRevision) : null } };
 }
 
-async function approveJob(options, { newlyCreatedJob = false } = {}) {
+async function approveJob(options, { newlyCreatedJob = false, workspacePolicy = false } = {}) {
   const workspaceId = normalizeWorkspaceId(options.workspaceId);
   const jobId = normalizeRequiredId(options.jobId);
   const approverUserId = normalizeApproverUserId(options.approverUserId);
@@ -529,6 +530,10 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       !await hasActiveJobApprover(db, workspaceId, approverUserId, { lock: true }))) {
     throw serviceError("Solo confirmation requires an authorized operator and workspace Job approval off", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
+  if (workspacePolicy && (await loadSoloApprovalPolicy(db, workspaceId, { lock: true }) === null ||
+      !await hasActiveJobApprover(db, workspaceId, approverUserId, { lock: true }))) {
+    throw serviceError("This job requires independent approval", CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN);
+  }
   const job = await loadJobForApproval(db, workspaceId, jobId, { lock: true });
   if (job.status !== "pending_approval") {
     throw serviceError(
@@ -536,10 +541,14 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       CERTOPS_APPROVAL_JOB_NOT_PENDING_APPROVAL,
     );
   }
+  if (workspacePolicy && (job.operation !== "execute-deployment-destination" ||
+      String(job.requestedByUserId) !== String(approverUserId))) {
+    throw serviceError("This job requires independent approval", CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN);
+  }
   if (solo && (!isSoloConfirmationEligible(job) || !await isLatestSoloRollout(db, job))) {
     throw serviceError("This job still requires independent approval", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
-  if (!solo) assertNonRequester(job, approverUserId);
+  if (!solo && !workspacePolicy) assertNonRequester(job, approverUserId);
   if (job.operation === "execute-deployment-destination") {
     const { assertDestinationExecutionSource, UNAVAILABLE } = require("./deploymentDestinations");
     if (!job.requestedByUserId || !job.assignedAgentId || job.mode !== "real") {
@@ -576,7 +585,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
 
   const payloadHash = computeJobPayloadApprovalHash(job.payload);
   const canonicalIntentHash = computeCanonicalIntentHash(job);
-  const approvalAuthority = solo ? SOLO_CONFIRMATION : null;
+  const approvalAuthority = workspacePolicy ? WORKSPACE_POLICY : solo ? SOLO_CONFIRMATION : null;
 
   const updated = await db.query(
     `UPDATE certificate_jobs
@@ -641,7 +650,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       payloadHash,
       canonicalIntentHash,
       approvedByUserId: String(approverUserId),
-      ...(solo ? { approvalAuthority } : {}),
+      ...(approvalAuthority ? { approvalAuthority } : {}),
     },
     createdByUserId: approverUserId,
   });
@@ -650,7 +659,8 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
     client: db,
     actorUserId: approverUserId,
     subjectUserId: approverUserId,
-    action: solo ? "CERTOPS_JOB_SOLO_CONFIRMED" : "CERTOPS_JOB_APPROVAL_GRANTED",
+    action: workspacePolicy ? "CERTOPS_JOB_POLICY_AUTHORIZED"
+      : solo ? "CERTOPS_JOB_SOLO_CONFIRMED" : "CERTOPS_JOB_APPROVAL_GRANTED",
     targetType: "certificate_job",
     targetId: jobId,
     workspaceId,
@@ -659,7 +669,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       status: row.status,
       payloadHash: row.approved_payload_hash,
       canonicalIntentHash: row.approved_canonical_intent_hash,
-      ...(solo ? { approvalAuthority } : {}),
+      ...(approvalAuthority ? { approvalAuthority } : {}),
       ...(reason ? { reason } : {}),
     },
   });
@@ -668,7 +678,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
     jobId: String(row.id),
     status: row.status,
     approvedByUserId: row.approved_by_user_id,
-    ...(solo ? { approvalAuthority } : {}),
+    ...(approvalAuthority ? { approvalAuthority } : {}),
     approvedAt: dateToIso(row.approved_at),
     payloadHash: row.approved_payload_hash,
     canonicalIntentHash: row.approved_canonical_intent_hash,
@@ -693,6 +703,22 @@ async function confirmNewJob({ client, job, soloConfirm, actorUserId, env }) {
     client, workspaceId: job.workspaceId, jobId: job.id,
     approverUserId: actorUserId, soloConfirm: true, env,
   }, { newlyCreatedJob: true });
+  return decidedJob(job, decision);
+}
+
+// With workspace Job approval off, an appliance deployment needs no second
+// person. The job keeps its approval binding, and records that the workspace
+// policy authorized it.
+async function authorizeNewDestinationJob({ client, job, requireApprovalAlways, actorUserId }) {
+  if (requireApprovalAlways !== false || job.operation !== "execute-deployment-destination" ||
+      job.status !== "pending_approval" || !actorUserId || String(job.requestedByUserId) !== String(actorUserId) ||
+      !await hasActiveJobApprover(client, job.workspaceId, actorUserId)) return job;
+  return decidedJob(job, await approveJob({
+    client, workspaceId: job.workspaceId, jobId: job.id, approverUserId: actorUserId,
+  }, { workspacePolicy: true }));
+}
+
+function decidedJob(job, decision) {
   return { ...job, status: decision.status, approvedByUserId: decision.approvedByUserId,
     approvedAt: decision.approvedAt, approvedPayloadHash: decision.payloadHash,
     approvedCanonicalIntentHash: decision.canonicalIntentHash, approvalAuthority: decision.approvalAuthority };
@@ -871,6 +897,7 @@ module.exports = {
   buildCanonicalExecutionIntent,
   computeCanonicalIntentHash,
   computeJobPayloadApprovalHash,
+  authorizeNewDestinationJob,
   confirmNewJob,
   loadStoreApprovalBinding,
   invalidateApprovalForClaim,

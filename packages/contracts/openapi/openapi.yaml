@@ -17306,8 +17306,8 @@ components:
           description: Included in Jobs list items. Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
         approvalAuthority:
           type: string
-          enum: [solo_confirmation]
-          description: Present when the requesting operator confirmed the job in solo mode.
+          enum: [solo_confirmation, workspace_policy]
+          description: Present when the requesting operator confirmed the job in solo mode, or when an appliance deployment needed no other approver because workspace Job approval was off.
         id:
           type: string
           format: uuid
@@ -17633,8 +17633,8 @@ components:
           description: SHA256 hex of the canonical job intent bound by this decision. Null on reject.
         approvalAuthority:
           type: string
-          enum: [solo_confirmation]
-          description: Present for audited solo confirmation.
+          enum: [solo_confirmation, workspace_policy]
+          description: Present for audited solo confirmation or workspace policy authorization.
         approval:
           type: object
           additionalProperties: false
@@ -17659,8 +17659,8 @@ components:
               nullable: true
             approvalAuthority:
               type: string
-              enum: [solo_confirmation]
-              description: Present for an audited solo confirmation.
+              enum: [solo_confirmation, workspace_policy]
+              description: Present for an audited solo confirmation or workspace policy authorization.
             payloadHash:
               type: string
               nullable: true
@@ -17815,8 +17815,8 @@ components:
           description: Job origin permits solo confirmation. The deployment mode, current job status and viewer's approval role determine whether a confirmation is available.
         approvalAuthority:
           type: string
-          enum: [solo_confirmation]
-          description: Present when the requesting operator confirmed the job in solo mode.
+          enum: [solo_confirmation, workspace_policy]
+          description: Present when the requesting operator confirmed the job in solo mode, or when an appliance deployment needed no other approver because workspace Job approval was off.
         canCancel:
           type: boolean
           description: The job has an active agent dispatch path eligible for operator cancellation.

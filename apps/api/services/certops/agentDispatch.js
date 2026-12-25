@@ -60,7 +60,7 @@ const {
   loadStoreApprovalBinding,
   invalidateApprovalForClaim,
 } = require("./jobApprovals");
-const { hasActiveJobApprover, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
+const { hasActiveJobApprover, hasDestinationExecutionAuthority, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
 const {
   RENEWAL_ALERTING_OPERATIONS,
   TRANSITION_ORIGINS,
@@ -1445,7 +1445,9 @@ async function claimJobs({
           await invalidateApproval({
             client, workspaceId: row.workspace_id, jobId: row.id,
             staleHash: row.approved_payload_hash, currentHash: computeJobPayloadApprovalHash(row.payload),
-            reason: "Solo confirmation is no longer authorized. Review the job again.",
+            reason: row.approval_authority === "workspace_policy"
+              ? "Job approval is now on, or the requester lost access. Another approver must review this job."
+              : "Solo confirmation is no longer authorized. Review the job again.",
           });
         }
         continue;
@@ -2086,11 +2088,10 @@ async function assertDestinationDispatchAllowed(client, agent, job, policy, phas
     requiredCommandProfile: job.required_command_profile,
     payload: job.payload,
   };
-  if (!job.approved_at || !job.approved_by_user_id || !job.requested_by_user_id ||
-      String(job.approved_by_user_id) === String(job.requested_by_user_id) ||
+  if (!job.approved_at || !hasDestinationExecutionAuthority(job) ||
       job.approved_payload_hash !== computeJobPayloadApprovalHash(job.payload) ||
       job.approved_canonical_intent_hash !== computeCanonicalIntentHash(approval)) {
-    throw Object.assign(new Error("Destination execution requires current independent approval"), { code: DESTINATION_UNAVAILABLE });
+    throw Object.assign(new Error("Destination execution requires a current approval"), { code: DESTINATION_UNAVAILABLE });
   }
   await assertDestinationExecutionSource({
     client, workspaceId: agent.workspaceId, jobId: job.id, assignedAgentId: job.assigned_agent_id,
@@ -2130,7 +2131,7 @@ async function renewJobLease({
     const locked = await client.query(
       `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id,
               claim_id, lease_expires_at, subject_type, mode, approved_at,
-              approved_by_user_id, approved_payload_hash, approved_canonical_intent_hash,
+              approved_by_user_id, approval_authority, approved_payload_hash, approved_canonical_intent_hash,
               requested_by_user_id, requested_by_connection_id, required_target_selector,
               required_dns_provider, required_command_profile, result_metadata,
               (lease_expires_at > clock_timestamp()) AS lease_live
@@ -3004,7 +3005,7 @@ async function ingestResult({
       `SELECT id, status, claimed_by_agent_id, claim_id, operation,
               subject_type, subject_id, error_code, completed_at, mode, result_metadata,
               source, payload, assigned_agent_id, management_period_id, certificate_identity_id,
-              required_target_selector, requested_by_user_id, approved_by_user_id, enrollment_id, attempt_count,
+              required_target_selector, requested_by_user_id, approved_by_user_id, approval_authority, enrollment_id, attempt_count,
               approved_payload_hash, approved_canonical_intent_hash,
               (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs
