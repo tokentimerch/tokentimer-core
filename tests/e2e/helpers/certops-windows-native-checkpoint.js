@@ -23,13 +23,14 @@ const journeySteps = new Set([
   "encoding-service", "encoding-input", "encoding-custody", "encoding-inventory",
   "encoding-backup", "encoding-utf8-bom", "encoding-utf16le-bom", "encoding-utf16be-bom",
   "encoding-restore", "encoding-restart", "encoding-heartbeat", "encoding-proof",
-  "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+  "wrong-key", "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
   "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
   "verified-rollback", "rollback-original", "rollback-original-native", "rollback-original-sni",
   "rollback-original-iis", "rollback-original-binding",
   "rollback-original-shadow", "rollback-original-profile", "rollback-original-agent",
   "rollback-original-port", "rollback-original-sibling", "rollback-sibling", "rollback-shadow",
-  "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
+  "rollback-failure", "rollback-failure-claim", "rollback-failure-dispatch", "rollback-failure-status", "rollback-failure-message",
+  "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
   "installed-handoff", "output-privacy",
 ]);
 const publicErrorClasses = [
@@ -166,10 +167,12 @@ function createNativeCheckpoint(repoRoot) {
       write(index, "passed");
       status = "passed";
     },
-    fail(error) {
+    /** `facts` must already be public: fixed values and numbers only. */
+    fail(error, facts = null) {
       if (status !== "running") return;
       const failure = describeFailure(error);
       if (step !== null) failure.step = step;
+      if (facts !== null) Object.assign(failure, facts);
       write(index, "failed", failure);
       status = "failed";
     },
