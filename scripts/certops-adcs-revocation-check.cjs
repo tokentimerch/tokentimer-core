@@ -77,7 +77,7 @@ const expectations = {
   "reason-5-cessationOfOperation": { verdict: "revoked", reason: null, http: ["crl", "delta_crl"] },
   "reason-6-certificateHold": { verdict: "revoked", reason: null, http: ["crl", "delta_crl"] },
   "ldap-only": { verdict: "unknown", reason: "unsupported_format", http: [] },
-  "wrong-ca": { verdict: "unknown", reason: null, http: ["crl"] },
+  "wrong-ca": { verdict: "unknown", reason: null, http: ["crl"], outcome: "response_invalid" },
 };
 
 function pass1Record() {
@@ -127,7 +127,8 @@ async function pass2Verify() {
       const endpoint = httpEndpoints.find((e) => e.kind === kind);
       assert.ok(endpoint, `${entry.name}: no ${kind} endpoint reported`);
       assert.equal(endpoint.approval, "approved", `${entry.name}: ${kind} not approved after approval`);
-      assert.equal(endpoint.outcome, "answered", `${entry.name}: ${kind} not answered`);
+      // A CRL signed by another CA is fetched (the request is logged) and then rejected as response_invalid.
+      assert.equal(endpoint.outcome, expected.outcome ?? "answered", `${entry.name}: ${kind} outcome`);
       // The approved origin must be exactly the origin the agent reports for this address.
       assert.equal(new URL(endpoint.url).origin, endpoint.origin, `${entry.name}: ${kind} origin differs from its URL origin`);
     }
