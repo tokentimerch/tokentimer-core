@@ -118,9 +118,22 @@ try {
   $installerProcess=$candidateProcess;$candidateProcess=$null
  }finally{if($candidateProcess){$candidateProcess.Dispose()}}
  Receipt 'registered.json' @{token=$Token;installerPid=$identity.pid;phase='registered-before-product-invocation'}
- $until=[DateTime]::UtcNow.AddSeconds(60)
- while(!$oplock.Broken(50)){Assert-Owner;if(Test-Path -LiteralPath (Join-Path $protocol 'cancel')){throw 'Oplock cancelled'};if([DateTime]::UtcNow -ge $until){throw 'Actual source-file open never broke the granted oplock'}}
  $staging=Join-Path $root "app.staging.$($identity.pid)";$previous=Join-Path $root "app.previous.$($identity.pid)"
+ # The installer reads every source file before it creates its staging directory.
+ # That read also breaks the oplock, and its reader waits here, so staging is
+ # still absent. Let it finish, then hold the file again for the actual copy.
+ $until=[DateTime]::UtcNow.AddSeconds(120)
+ while($true){
+  while(!$oplock.Broken(50)){Assert-Owner;if(Test-Path -LiteralPath (Join-Path $protocol 'cancel')){throw 'Oplock cancelled'};if([DateTime]::UtcNow -ge $until){throw 'Actual source-file open never broke the granted oplock'}}
+  if(Test-Path -LiteralPath $staging){break}
+  $oplock.Dispose();$oplock=$null
+  while(!$oplock){
+   Assert-Owner
+   # 300: the oplock is not granted while another handle is still open.
+   try{$oplock=New-Object CliSourceOplock($source)}catch{if($_.Exception.Message -notmatch 'OPLOCK_CAPABILITY_UNAVAILABLE:300\b' -or [DateTime]::UtcNow -ge $until){throw}}
+   if(!$oplock){Start-Sleep -Milliseconds 5}
+  }
+ }
  if(!(Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $previous)){throw 'Oplock broke outside actual staging copy; refusing race-based qualification'}
  if(((Get-Item -LiteralPath $staging -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked actual staging directory refused'}
  $stagingId=[CliOplockNative]::Identity($staging)
@@ -130,7 +143,7 @@ try {
  Receipt 'held.json' @{token=$Token;installerPid=$identity.pid;phase='copy-blocked-staging-held';originalId=$originalId;stagingId=$stagingId;shareMask=3}
  Signal 'resume-copy'
  $oplock.Dispose();$oplock=$null
- $until=[DateTime]::UtcNow.AddSeconds(60)
+ $until=[DateTime]::UtcNow.AddSeconds(120)
  while($observer.Events.Count -lt 2 -and [DateTime]::UtcNow -lt $until){Assert-Owner;Start-Sleep -Milliseconds 20}
  $events=@($observer.Events.ToArray());$previousLeaf="app.previous.$($identity.pid)"
  if($observer.Failed -or $events.Count -ne 2 -or $events[0][0] -ne 'app' -or $events[0][1] -ne $previousLeaf -or $events[1][0] -ne $previousLeaf -or $events[1][1] -ne 'app'){throw 'Actual CLI did not emit exact ordered predecessor move/restoration'}

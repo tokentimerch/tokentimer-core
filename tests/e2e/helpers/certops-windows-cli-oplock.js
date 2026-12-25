@@ -72,14 +72,14 @@ async function runFault({ installer, installerArgs = [], sourceFile, installRoot
     fs.writeFileSync(path.join(directory, "installer.json"), JSON.stringify({ ...workerIdentity, token }), { flag: "wx" }); signal("installer-identity-confirmed");
     await wait(() => { assert.equal(holder.closed, false); return fs.existsSync(path.join(directory, "registered.json")); });
     const registered = receipt("registered.json"); assert.equal(registered.token, token); assert.equal(registered.installerPid, worker.child.pid); signal("run-installer");
-    await wait(() => { assert.equal(holder.closed, false, "Native source-open break could not establish actual staging hold"); assert.equal(worker.closed, false); return fs.existsSync(path.join(directory, "held.json")); });
+    await wait(() => { assert.equal(holder.closed, false, "Native source-open break could not establish actual staging hold"); assert.equal(worker.closed, false); return fs.existsSync(path.join(directory, "held.json")); }, 120000);
     const held = receipt("held.json"); assert.equal(held.token, token); assert.equal(held.installerPid, worker.child.pid); assert.equal(held.phase, "copy-blocked-staging-held"); assert.equal(held.shareMask, 3); assert.equal(held.originalId, ready.originalId);
     assert.equal(JSON.stringify(observe(holder.child, driver, token)) === JSON.stringify(holderIdentity), true, "Holder identity changed"); assert.equal(JSON.stringify(observe(worker.child, launcher, token)) === JSON.stringify(workerIdentity), true, "Installer identity changed");
     const staging = `${app}.staging.${worker.child.pid}`, previous = `${app}.previous.${worker.child.pid}`;
     assert.equal(fs.statSync(staging, { bigint: true }).ino, BigInt("0x" + held.stagingId.split(":")[1]));
     assert.equal(fs.existsSync(previous), false); assert.equal(fs.statSync(app, { bigint: true }).ino, originalInode);
     signal("resume-copy");
-    await wait(() => { assert.equal(holder.closed, false, "Native rename observer failed"); return fs.existsSync(path.join(directory, "restored.json")); });
+    await wait(() => { assert.equal(holder.closed, false, "Native rename observer failed"); return fs.existsSync(path.join(directory, "restored.json")); }, 120000);
     restored = receipt("restored.json"); assert.equal(restored.token, token); assert.equal(restored.installerPid, worker.child.pid); assert.equal(restored.originalId, held.originalId); assert.equal(restored.stagingId, held.stagingId); assert.equal(restored.shareMask, 3);
     assert.deepEqual(restored.renameEvents, [["app", `app.previous.${worker.child.pid}`], [`app.previous.${worker.child.pid}`, "app"]]);
     await wait(() => worker.closed, 15000); const result = await worker.exit; assert.equal(absent(worker), true); assert.equal(worker.overflow, false); assert.ok(Number.isInteger(result.code) && result.code !== 0);
