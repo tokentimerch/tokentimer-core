@@ -1,6 +1,6 @@
 "use strict";
 // Upgrade on one Linux host: 0.23.0 API images and the 0.23.0 agent, then the candidate API, workers and agent,
-// then a rollback to the 0.23.0 API image on the migrated database. One agent with discovery and a live service.
+// then the documented way back: the 0.23.0 API on the backup taken before the upgrade, with the updated agent.
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -186,6 +186,12 @@ async function main() {
   for (const group of OUTAGE_GROUPS) await TestUtils.execQuery("INSERT INTO certops_agent_contact_groups (agent_id, workspace_id, contact_group_id) VALUES ($1,$2,$3)", [agentId, workspaceId, group]);
   note(`while the API was stopped, agent groups were set by direct SQL to [${OUTAGE_GROUPS.join(", ")}]`);
 
+  // Backup before the upgrade, API and workers stopped, as docs/UPGRADE.md asks.
+  const backup = path.join(os.tmpdir(), "pre-upgrade-backup.sql");
+  execFileSync("sh", ["-c", `docker exec trial-postgres pg_dump -U ${env.DB_USER} ${env.DB_NAME} > ${backup}`], { stdio: ["ignore", "pipe", "pipe"] });
+  assert.ok(fs.statSync(backup).size > 100000, "backup is not empty");
+  pass("database backup taken with the 0.23.0 API and workers stopped");
+
   // Upgrade the control plane: same database, candidate migrations, candidate API and workers.
   const apiDir = path.join(repo, "apps/api");
   execFileSync(process.execPath, ["migrations/migrate.js"], { cwd: apiDir, env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -236,19 +242,57 @@ async function main() {
   assert.equal((await TestUtils.execQuery("SELECT count(*)::int AS n FROM certops_agents WHERE workspace_id=$1", [workspaceId])).rows[0].n, 1);
   pass("the updated agent keeps its registration, and a new certificate takes its groups and alerts them");
 
-  // Rollback: the 0.23.0 API image on the migrated database.
+  // Way back, step 1: the 0.23.0 API refuses the migrated database instead of running on it.
   stopCandidateApi();
+  await until("candidate API stopped", async () => !(await healthy()), 60);
+  startOldApi();
+  const refusal = await until("0.23.0 API refuses the migrated database", async () => {
+    assert.equal(await healthy(), false, "the 0.23.0 API must not serve a migrated database");
+    const log = execFileSync("sh", ["-c", "docker logs tt1167-old-api 2>&1"], { encoding: "utf8" });
+    return log.match(/Migration \d+ is not supported by this build/)?.[0];
+  }, 120);
   stopOldApi();
+  pass(`the 0.23.0 API image refuses the database migrated by the candidate: "${refusal}"`);
+
+  // Step 2: restore the backup into an empty database, then start the 0.23.0 API.
+  const psql = (database, args, input) => execFileSync("docker", ["exec", "-i", "trial-postgres", "psql", "-U", env.DB_USER, `--dbname=${database}`, "--set=ON_ERROR_STOP=1", ...args],
+    { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 2 ** 28 });
+  psql("postgres", ["-c", `DROP DATABASE ${env.DB_NAME} WITH (FORCE)`]);
+  psql("postgres", ["-c", `CREATE DATABASE ${env.DB_NAME} OWNER ${env.DB_USER}`]);
+  psql(env.DB_NAME, ["--single-transaction"], fs.readFileSync(backup));
+  const foundAfterBackup = [names.lateSeven, names.lateLong, names.postSeven, names.newAgent];
+  const { rows: restoredRows } = await TestUtils.execQuery("SELECT name FROM tokens WHERE workspace_id=$1", [workspaceId]);
+  assert.equal(restoredRows.length, 2);
+  for (const name of foundAfterBackup) assert.ok(!restoredRows.some((row) => row.name.includes(name)), name);
+  pass("the backup restores into an empty database with the two certificates known before the upgrade");
+  const restoredAt = new Date();
   startOldApi();
   await waitHealthy();
-  pass("the 0.23.0 API image starts on the database migrated by the candidate");
-  assert.deepEqual((await tokenFor(names.lateSeven)).contact_group_ids, expectedGroups);
+  pass("the 0.23.0 API image starts on the restored database");
+
+  // Step 3: the agent that was already updated talks to the restored 0.23.0 API.
+  await until("heartbeat of the updated agent on the restored API", async () => {
+    const [row] = (await TestUtils.execQuery("SELECT last_seen_at FROM certops_agents WHERE id=$1", [agentId])).rows;
+    return row?.last_seen_at && new Date(row.last_seen_at) > restoredAt;
+  }, 180);
+  pass("the updated agent sends heartbeats to the restored 0.23.0 API with its existing registration");
+  const allBack = async () => { for (const name of foundAfterBackup) if (!(await tokenFor(name))) return false; return true; };
+  const withoutRestart = await until("certificates found after the backup", allBack, 120).catch(() => false);
+  if (!withoutRestart) { restartAgent(); await until("certificates found after the backup, agent restarted", allBack, 180); }
+  note(`certificates found after the backup came back ${withoutRestart ? "without restarting the agent" : "after an agent restart"}`);
+  for (const name of foundAfterBackup) assert.deepEqual((await tokenFor(name)).contact_group_ids, []);
+  assert.deepEqual((await tokenFor(names.preDefault)).contact_group_ids, []);
+  assert.deepEqual((await tokenFor(names.preOperator)).contact_group_ids, ["web-team"]);
+  pass("the updated agent reports them again; as in 0.23.0 they use the workspace default, and earlier choices are kept");
   createCertificate(names.rollback, 7);
-  const rollbackToken = await until("rollback certificate", () => tokenFor(names.rollback));
-  note(`after rollback, a new certificate gets groups [${rollbackToken.contact_group_ids.join(", ")}]`);
+  await until("certificate added after the way back", () => tokenFor(names.rollback));
+  const lateBefore = (await mailsAbout(names.lateSeven)).length;
   await runWorkers("old");
-  note(`after rollback, its alert went to [${(await mailRecipients(names.rollback)).join(", ")}]`);
-  pass("rollback: earlier certificates keep their groups and the 0.23.0 API reads them");
+  assert.deepEqual((await tokenFor(names.rollback)).contact_group_ids, []);
+  assert.deepEqual(await mailRecipients(names.rollback), emails(["workspace-default"]));
+  assert.deepEqual(await mailRecipients(names.preDefault), baselineDefault);
+  note(`the restored database does not know the alerts sent after the backup: ${(await mailsAbout(names.lateSeven)).length - lateBefore} new alert for a certificate already alerted by the candidate`);
+  pass("a certificate added after the way back alerts the workspace default; nothing is sent twice for certificates alerted before the backup");
   console.log(results.join("\n"));
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${TRIAL}\n\n${results.map((line) => `- ${line}`).join("\n")}\n`);
 }
