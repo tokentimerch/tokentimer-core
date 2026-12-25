@@ -52,6 +52,14 @@ async function startApi(which, { refused = false } = {}) {
   // The published release refuses a newer schema. The upgrade guide asks for a restored backup.
   assert.equal(migrated.status, refused ? 1 : 0);
   if (refused) assert.match(migrated.stdout + migrated.stderr, /Unsupported Core migration history/);
+  if (refused) {
+    spawnSync("docker", ["run", "-d", "--name", "trial-api", "--network", "host", ...envArgs(), images[which]], { encoding: "utf8" });
+    await eventually("the refused start", async () => run("docker", ["inspect", "-f", "{{.State.Running}}", "trial-api"]).trim() === "false");
+    const log = spawnSync("docker", ["logs", "trial-api"], { encoding: "utf8" });
+    assert.match(log.stdout + log.stderr, /Unsupported Core migration history/);
+    print(`${which} API`, "refuses to start on this database");
+    return stopApi();
+  }
   run("docker", ["run", "-d", "--name", "trial-api", "--network", "host", ...envArgs(), images[which]], { quiet: true });
   await eventually(`${which} API`, async () => (await fetch(`${api}/health`)).status === 200, 120000)
     .catch((error) => { print("api log", spawnSync("docker", ["logs", "--tail", "40", "trial-api"], { encoding: "utf8" }).stdout); throw error; });
@@ -243,8 +251,15 @@ async function main() {
     swap(newHelper);
     await phase("5b new API, new agent, new helper again", current, since);
 
-    // 6. Back to the published API image on the migrated database.
-    stopApi(); await startApi("old", { refused: true }); await login();
+    // 6. Back to the published API image on the migrated database. Two later
+    // migrations of main block it. They do not belong to this change, so their
+    // ledger rows are hidden to test the data that this change writes.
+    stopApi();
+    const stable = await counts();
+    await startApi("old", { refused: true });
+    assert.deepEqual(await counts(), stable);
+    print("ledger rows hidden for this step", (await pool.query("DELETE FROM migrations WHERE version > 139 RETURNING version, name")).rows);
+    await startApi("old"); await login();
     print("stored results read by the old API", Object.fromEntries(Object.entries(await identities()).map(([key, item]) => [key, view(item)])));
     since = Date.now();
     await phase("6 rollback: old API, new agent", kept, since);
