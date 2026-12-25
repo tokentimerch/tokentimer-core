@@ -532,7 +532,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
             'Health check blocked by outbound policy.',
             'Ask your administrator to review the outbound policy.',
             reference && `Request reference ${reference}.`,
-          ].filter(Boolean).join(' ')
+          ]
+            .filter(Boolean)
+            .join(' ')
         );
         return;
       }
