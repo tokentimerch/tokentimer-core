@@ -161,7 +161,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [with-groups, without-groups]
+        include:
+          - { variant: with-groups, agent: 'host-team', outage: 'web-team', dead: 'false' }
+          - { variant: without-groups, agent: '', outage: 'web-team', dead: 'false' }
+          - { variant: dead-group, agent: 'host-team', outage: 'host-team', dead: 'true' }
     env:
       NODE_ENV: test
       DB_HOST: 127.0.0.1
@@ -170,8 +173,9 @@ jobs:
       DB_PASSWORD: qualification-local-only
       DB_NAME: certops_qualification
       TRIAL_NAME: upgrade from 0.23.0, Ubuntu 24.04, ${{ matrix.variant }}
-      AGENT_GROUPS: ${{ matrix.variant == 'with-groups' && 'host-team' || '' }}
-      OUTAGE_GROUPS: web-team
+      AGENT_GROUPS: ${{ matrix.agent }}
+      OUTAGE_GROUPS: ${{ matrix.outage }}
+      DEAD_GROUP: ${{ matrix.dead }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
