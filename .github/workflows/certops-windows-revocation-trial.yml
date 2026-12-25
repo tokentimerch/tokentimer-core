@@ -180,6 +180,15 @@ jobs:
             icacls "$pkg\scripts\install-agent.ps1"
             $env:CERTOPS_FRESH_HELPER_SHA256 = (Get-Content -LiteralPath (Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter 'helper-fresh.sha256').FullName).Split(' ')[0]
             "helper built from these sources: $env:CERTOPS_FRESH_HELPER_SHA256"
+            # The guide asks for Node.js in a folder that only administrators can change. The runner's
+            # own copy is writable by its user, and the installer refuses it.
+            $nodeDir = "$env:ProgramFiles\nodejs-trial"
+            New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
+            Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination $nodeDir
+            icacls $nodeDir /setowner '*S-1-5-32-544' /T /Q | Out-Null
+            icacls "$nodeDir\node.exe"
+            $env:PATH = "$nodeDir;$env:PATH"
+            "node used by the installer: $((Get-Command node.exe).Source) $(node -v)"
             "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
