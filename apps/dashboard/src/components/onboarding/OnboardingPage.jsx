@@ -798,8 +798,15 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
     const linkKey = `${onboarding.workspaceId}/${requestedGoal}`;
     if (handledGoalLink.current === linkKey) return;
     handledGoalLink.current = linkKey;
-    if (chosenGoal !== requestedGoal) setViewStepId('goal');
-  }, [ready, requestedGoal, chosenGoal, onboarding.workspaceId]);
+    // A finished journey for the same goal is not the setup asked for here.
+    if (chosenGoal !== requestedGoal || journeyFinished) setViewStepId('goal');
+  }, [
+    ready,
+    requestedGoal,
+    chosenGoal,
+    journeyFinished,
+    onboarding.workspaceId,
+  ]);
 
   const Current = nav.shownId
     ? STEP_COMPONENTS[nav.shownId] || editionStepComponents()[nav.shownId]

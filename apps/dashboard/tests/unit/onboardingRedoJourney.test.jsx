@@ -165,11 +165,11 @@ const serverPlan = goal =>
     })
   );
 
-function mount() {
+function mount(path = '/onboarding') {
   return render(
     <ChakraProvider>
       <DashboardThemeProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[path]}>
           <OnboardingPage
             session={{ email: 'ana@example.com', name: 'Ana' }}
             onLogout={() => {}}
@@ -301,6 +301,24 @@ describe('a finished journey done again', () => {
     );
     expect(serverPlan('monitor_https').monitor).toBe('current');
   });
+
+  it.each([
+    ['completed', 'What do you want to do first?'],
+    ['in_progress', 'Prepare the agent configuration'],
+  ])(
+    'opens a link to the goal of a journey that is %s',
+    async (status, title) => {
+      server.session = {
+        ...structuredClone(finishedObserve),
+        status,
+        intent: { goal: 'certops_vault' },
+        progress: { certops: { objective: 'vault' } },
+      };
+      server.summary = summary();
+      mount('/onboarding?area=certops&goal=certops_vault');
+      await screen.findByRole('heading', { name: title });
+    }
+  );
 
   it('imports again when the import was the whole journey', () => {
     const progress = {
