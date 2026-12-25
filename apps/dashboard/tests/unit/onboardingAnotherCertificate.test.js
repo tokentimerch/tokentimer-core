@@ -244,13 +244,20 @@ describe('what counts as another certificate', () => {
     ).toBe('');
   });
 
-  it('is not decided while a Windows request is still running', () => {
+  it.each([
+    ['still running', { issueJobId: 'j1' }],
+    ['sent without an answer', { issueJobId: null, issueRequest: { id: 1 } }],
+  ])('is refused while a Windows request is %s', (_, request) => {
     const path = 'Windows with IIS';
-    const before = finished(path);
+    const before = { ...finished(path), ...request };
     const { certops } = reality(path, before, 'running');
-    expect(replacedOrder(before, { names: 'shop.example.com' }, certops)).toBe(
-      ''
-    );
+    expect(() =>
+      confirmConfig(before, { names: 'shop.example.com' }, certops)
+    ).toThrow('still open');
+    // The page itself can be confirmed again, and folders can change.
+    expect(
+      confirmConfig(before, { names: before.names, directories: 'x' }, certops)
+    ).toEqual({ names: before.names, directories: 'x', configReviewed: true });
   });
 
   it('keeps the previous Windows work in the history', () => {

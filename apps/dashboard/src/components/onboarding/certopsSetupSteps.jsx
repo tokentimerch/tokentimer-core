@@ -200,16 +200,16 @@ export function certopsProgress(ctx) {
 /**
  * Saves the change made by `choose(session)`. When it describes `another` setup
  * and the guide was finished, that is a new journey with its own start date, so
- * nothing the first server did counts for it. The goal and the typed values
- * stay. The change is decided before the restart: a refused choice must leave
- * the finished journey as it is.
+ * nothing the first server did counts for it. Only the goal and the typed
+ * values stay. The change is decided before the restart: a refused choice must
+ * leave the finished journey as it is.
  */
 export async function saveSetup(ctx, choose, another) {
   // Decided inside the write, so a retry after a conflict sees the latest copy.
   if (!ctx.journeyFinished || !another) return ctx.controller.update(choose);
   const { intent } = ctx.session;
-  const change = choose(ctx.session);
-  return ctx.controller.restart(() => ({ intent, ...change }));
+  const { certops } = choose(ctx.session).progress;
+  return ctx.controller.restart(() => ({ intent, progress: { certops } }));
 }
 
 export async function saveCertops(

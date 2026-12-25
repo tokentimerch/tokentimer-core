@@ -24,6 +24,7 @@ const REQUEST_KEYS = [
 
 // The goals that request a certificate, with the key of their request.
 const REQUEST_JOB = { automate: 'issueJobId', adcs: 'storeIssueJobId' };
+const UNANSWERED = { automate: 'issueRequest', adcs: 'adcsStoreRequest' };
 
 const asRequested = (key, value) =>
   key === 'names'
@@ -36,18 +37,20 @@ const asRequested = (key, value) =>
 
 /**
  * What the values of the configuration page mean for the certificate this
- * guide already requested: '' when it is the same one, nothing was requested
- * or Windows work is still open (it is reviewed in Jobs first), 'unfinished'
- * when that request did not succeed, and 'finished' when it did or when its
- * state is unknown.
+ * guide already requested: '' when it is the same one or nothing was
+ * requested, 'open' when Windows work must end or be reviewed in Jobs first,
+ * 'unfinished' when that request did not succeed, and 'finished' when it did
+ * or when its state is unknown.
  * @param {object} saved the progress before this page was confirmed
  * @param {object} values the values of the page
  * @param {object|null} certops the certificate part of the summary
  */
 export function replacedOrder(saved, values, certops) {
   const jobId = saved[REQUEST_JOB[saved.objective]];
+  // Sent from Windows, but the answer with its job id was lost.
+  const unanswered = saved[UNANSWERED[saved.objective]];
   const replaced =
-    Boolean(jobId) &&
+    Boolean(jobId || unanswered) &&
     REQUEST_KEYS.some(
       key =>
         key in values &&
@@ -59,7 +62,7 @@ export function replacedOrder(saved, values, certops) {
     saved.infrastructure === 'windows' &&
     !windowsSetupWorkSettled(saved, certops)
   ) {
-    return '';
+    return 'open';
   }
   if (saved.objective === 'adcs') {
     const issue = certops?.adcs?.storeIssuance;
@@ -83,6 +86,12 @@ export function confirmConfig(saved, values, certops) {
   const patch = { ...values, configReviewed: true };
   const replaced = replacedOrder(saved, values, certops);
   if (!replaced) return patch;
+  // It would finish the steps of the new certificate once it succeeds.
+  if (replaced === 'open') {
+    throw new Error(
+      'The request for the previous certificate is still open. Resolve it in Jobs, then change this page.'
+    );
+  }
   patch[REQUEST_JOB[saved.objective]] = null;
   patch.issueReloadService = null;
   patch.issueAttempt = (saved.issueAttempt || 1) + 1;

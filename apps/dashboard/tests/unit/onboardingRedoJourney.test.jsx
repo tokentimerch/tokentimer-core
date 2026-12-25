@@ -516,18 +516,24 @@ describe('another certificate on the same agent', () => {
 describe('another setup after a finished journey', () => {
   const ctxWith = journeyFinished => ({
     journeyFinished,
-    session: { intent: { goal: 'certops_automate' }, progress: { a: 1 } },
+    session: {
+      intent: { goal: 'certops_automate' },
+      progress: { certops: { names: 'a' }, imported: [{ step: 'asset' }] },
+    },
     controller: { update: vi.fn(), restart: vi.fn() },
   });
-  const change = () => ({ progress: { a: 2 }, status: 'in_progress' });
+  const change = ({ progress }) => ({
+    progress: { ...progress, certops: { names: 'b' }, verified: false },
+    status: 'in_progress',
+  });
 
-  it('is a new session that keeps the goal and the saved values', async () => {
+  it('is a new session that keeps only the goal and the certificate values', async () => {
     const ctx = ctxWith(true);
     await saveSetup(ctx, change, true);
     expect(ctx.controller.update).not.toHaveBeenCalled();
     expect(ctx.controller.restart.mock.calls[0][0]()).toEqual({
       intent: { goal: 'certops_automate' },
-      ...change(),
+      progress: { certops: { names: 'b' } },
     });
   });
 

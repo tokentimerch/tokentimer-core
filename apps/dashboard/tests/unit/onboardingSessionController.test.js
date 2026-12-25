@@ -39,6 +39,36 @@ describe('SessionController', () => {
     expect(next.revision).toBe(3);
   });
 
+  it('restarts again when the write after the reset was lost', async () => {
+    const api = {
+      resetSession: vi.fn().mockResolvedValue(true),
+      getSession: vi.fn().mockResolvedValue(base),
+      putSession: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('network'))
+        .mockImplementation(async (_w, _f, body) => ({
+          ...base,
+          revision: 1,
+          intent: body.intent,
+        })),
+    };
+    const onChange = vi.fn();
+    const controller = new SessionController({
+      api,
+      workspaceId: 'w1',
+      flow: 'mega',
+      onChange,
+    });
+    const first = () => ({ intent: { goal: 'a' } });
+    await expect(controller.restart(first)).rejects.toThrow('network');
+    // The page keeps the choice on screen, so the same button works again.
+    expect(onChange).not.toHaveBeenCalled();
+    await expect(controller.restart(first)).resolves.toMatchObject({
+      intent: { goal: 'a' },
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it('replays a change on top of the server copy after a conflict', async () => {
     const serverCopy = {
       ...base,
