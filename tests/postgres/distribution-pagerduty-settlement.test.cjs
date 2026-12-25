@@ -217,6 +217,24 @@ test("initial legacy recovery waits for every named webhook",async()=>{
 });
 
 
+test("legacy recovery uses the default group while email alerts are off",async()=>{
+ for(const requeued of [false,true]){
+  const {f,incident,id,worker,send,allow}=await blocked(),contact=crypto.randomUUID();
+  await pool.query("INSERT INTO workspace_contacts(id,workspace_id,first_name,last_name,details) VALUES($1,$2,'Mail','Only',$3::jsonb)",[contact,f.workspaceId,JSON.stringify({email:"mail-only@example.test"})]);
+  await pool.query("UPDATE workspace_settings SET email_alerts_enabled=FALSE,default_contact_group_id='default',contact_groups=$2::jsonb WHERE workspace_id=$1",[f.workspaceId,
+   JSON.stringify([{id:"original",name:"Original",email_contact_ids:[contact]},{id:"default",name:"Default",webhook_names:["original"]}])]);
+  await pool.query("UPDATE alert_queue SET channels='[\"webhooks\"]'::jsonb WHERE id=$1",[id]);
+  if(requeued)await pool.query(`UPDATE alert_queue SET metadata=metadata||'{"pagerdutyRecoveryRequeued":true}'::jsonb,
+   error_message='No webhook names defined in the selected contact group; MAX_ATTEMPTS',next_attempt_at=clock_timestamp() WHERE id=$1`,[id]);
+  allow();
+  await pool.query("UPDATE certops_distribution_pagerduty SET next_attempt_at=clock_timestamp() WHERE incident_id=$1",[incident.id]);
+  await worker.deliveryWorkerJob({closePool:false,webhookSender:send});
+  const q=(await pool.query("SELECT status,error_message FROM alert_queue WHERE id=$1",[id])).rows[0];
+  assert.equal(q.status,"sent",`requeued=${requeued}: ${q.error_message}`);
+ }
+});
+
+
 test("initial legacy recovery delivers other configured webhooks",async()=>{
  const {f,hook,incident,id,worker,allow}=await blocked(),events=[];
  const generic={name:"generic",kind:"generic",url:"https://example.test/hook"};

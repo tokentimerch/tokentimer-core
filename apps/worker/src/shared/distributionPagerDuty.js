@@ -85,7 +85,7 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
       if (queue.metadata?.pagerdutyRecoveryRequeued === true && String(queue.error_message || "").includes("No webhook names defined in the selected contact group") &&
           (JSON.stringify(ledger) === '["webhooks"]' || (JSON.stringify(ledger?.required) === '["webhooks"]' &&
           ['[]','["webhooks"]'].includes(JSON.stringify(ledger?.retry)) && JSON.stringify(ledger?.outcomes?.webhooks?.endpoints) === '{}'))) {
-        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,policy.policy
+        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,ws.email_alerts_enabled,policy.policy
           FROM certops_distribution_incidents i
           JOIN certops_distribution_policies policy ON policy.workspace_id=i.workspace_id AND policy.group_id=i.group_id
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
@@ -117,7 +117,7 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
         if (ledger.length !== 1 || ledger[0] !== "webhooks" || queue.metadata?.pagerdutyRecoveryRequeued === true) {
           await client.query("COMMIT"); continue;
         }
-        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,policy.policy
+        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,ws.email_alerts_enabled,policy.policy
           FROM certops_distribution_incidents i
           JOIN certops_distribution_policies policy ON policy.workspace_id=i.workspace_id AND policy.group_id=i.group_id
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
