@@ -126,8 +126,8 @@ jobs:
           persist-credentials: false
       - name: Restore the two product files of the feature from main
         run: |
-          git fetch --depth=1 origin 3f03347fd
-          git checkout 3f03347fd -- apps/api/services/certops/inventory.js apps/api/services/certops/agentObservations.js
+          git fetch --depth=1 origin 3f03347fda2aac33f14035ca6e6f643a9c9c0346
+          git checkout 3f03347fda2aac33f14035ca6e6f643a9c9c0346 -- apps/api/services/certops/inventory.js apps/api/services/certops/agentObservations.js
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: '11.28.8'

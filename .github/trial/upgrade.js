@@ -157,7 +157,9 @@ async function main() {
   pass("0.23.0 discovery: certificate gets the workspace default (no group), as before the feature");
   createCertificate(names.preOperator, 60);
   const preOperator = await until("0.23.0 discovery of operator certificate", () => tokenFor(names.preOperator));
-  await as(manager, "put", `/api/tokens/${preOperator.id}`).send({ contact_group_ids: ["web-team"] }).expect(200);
+  const put = await as(manager, "put", `/api/tokens/${preOperator.id}`).send({ contact_group_ids: ["web-team"] });
+  note(`PUT token groups: HTTP ${put.status} ${JSON.stringify(put.body).slice(0, 300)}`);
+  assert.equal(put.status, 200);
   assert.deepEqual((await tokenFor(names.preOperator)).contact_group_ids, ["web-team"]);
   pass("operator sets web-team on a 0.23.0 certificate");
   await runWorkers("old");
@@ -238,7 +240,8 @@ async function main() {
 main().then(() => { stopCandidateApi(); quietly(() => docker(["rm", "-f", "tt1167-old-api"])); process.exit(0); }, (error) => {
   console.error(error);
   stopCandidateApi();
-  quietly(() => docker(["rm", "-f", "tt1167-old-api"]));
   try { console.error(fs.readFileSync(path.join(os.tmpdir(), "candidate-api.log"), "utf8").slice(-3000)); } catch (_) {}
+  try { console.error(execFileSync("sh", ["-c", "docker logs --tail 150 tt1167-old-api 2>&1"], { encoding: "utf8" })); } catch (_) {}
+  quietly(() => docker(["rm", "-f", "tt1167-old-api"]));
   process.exit(1);
 });
