@@ -59,7 +59,12 @@ function Request-Certificate([string]$Name, [string]$Config, [string[]]$Extensio
   Set-Content -LiteralPath $inf -Value $lines -Encoding ascii
   Native certreq @('-new', '-q', $inf, $csr) | Out-Null
   $request = New-Object -ComObject CertificateAuthority.Request
-  $disposition = $request.Submit(0x100, (Get-Content -LiteralPath $csr -Raw), '', $Config)
+  # The service reports "running" before its request interface answers after a restart.
+  $disposition = $null
+  foreach ($attempt in 1..20) {
+    try { $disposition = $request.Submit(0x100, (Get-Content -LiteralPath $csr -Raw), '', $Config); break }
+    catch { if ($attempt -eq 20 -or $_.Exception.Message -notmatch '0x800706ba') { throw }; Start-Sleep -Seconds 3 }
+  }
   $requestId = $request.GetRequestId()
   if ($disposition -ne 5 -or $requestId -le 0) { throw "Expected a pending request for ${Name}: disposition=$disposition request=$requestId" }
   Native certutil @('-config', $Config, '-resubmit', "$requestId") | Out-Null
@@ -278,8 +283,10 @@ if ($Mode -eq 'Provision') {
     Start-Sleep -Seconds 3
     $check = New-Object -ComObject 'CertAdm.OCSPAdmin'
     [void]$check.GetConfiguration($env:COMPUTERNAME, $false)
-    if ($check.OCSPCAConfigurationCollection.Count -ne 1) { continue }
-    $code = [int]$check.OCSPCAConfigurationCollection.Item(0).ErrorCode
+    $entries = @(foreach ($item in $check.OCSPCAConfigurationCollection) { $item })
+    if ($entries.Count -ne 1) { Write-Host "Online Responder configurations: $($entries.Count)"; continue }
+    $code = [int]$entries[0].ErrorCode
+    Write-Host "Online Responder error code: 0x$($code.ToString('X8'))"
     if ($code -eq 0) { break }
   }
   $script:state.ocsp = [ordered]@{ url = "http://${ip}:8085/ocsp"; errorCode = $code; noCheck = [bool]($signerDump -match '1\.3\.6\.1\.5\.5\.7\.48\.1\.5') }
