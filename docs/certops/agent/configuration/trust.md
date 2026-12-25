@@ -47,7 +47,8 @@ certificate, and administrator access to the agent host.
    CRL or OCSP, and whether the agent may contact it.
 3. Select the addresses you recognize.
 4. On the agent host, open `config.json` and set `enabled` and
-   `allowedOrigins` as shown. Keep the other settings.
+   `allowedOrigins` as shown. Keep the other settings, and any approved address
+   that the console counts but cannot list.
 5. Restart the agent. It reads the file only when it starts.
 6. After the next scan, select **Refresh** and check the result.
 
@@ -85,7 +86,7 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
 | **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
-| **Response could not be verified** | The response is malformed or not signed by the issuing CA. | Check which CA the server publishes for. |
+| **Response could not be verified** | The response is malformed, not signed by the issuing CA, or an OCSP response that includes the certificate of the issuing CA. | Check which CA the server publishes for. In the last case, remove that certificate from the OCSP responses or publish a CRL. |
 | **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
 | **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
 | **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
@@ -95,6 +96,8 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
 | **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
 | **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock, update the agent, then wait for the next scan. |
+| **Last check out of date** | The last signed response has expired. | Check that the agent is running and can reach the approved addresses. |
+| **Not checked yet** | No agent has reported a check for this certificate. | Update the agent if it is older, then wait for the next scan. |
 | **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
 
 Results that are unknown, disabled, or out of date never count as a valid

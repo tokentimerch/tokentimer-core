@@ -85,7 +85,7 @@ const show = ui => render(wrap(ui));
 const block = () =>
   JSON.parse(
     within(screen.getByTestId('revocation-change')).getByRole('group', {
-      name: /Setting to apply/,
+      name: /Setting to (apply|complete)/,
     }).textContent
   );
 
@@ -105,6 +105,28 @@ describe('revocation reasons', () => {
     expect(
       new Set(Object.values(REVOCATION_REASONS).map(({ title }) => title)).size
     ).toBe(contract.reasons.length);
+  });
+
+  it('has every message in the operator guide', () => {
+    const guide = readFileSync(
+      resolve(
+        __dirname,
+        '../../../../docs/certops/agent/configuration/trust.md'
+      ),
+      'utf8'
+    );
+    const expired = {
+      verdict: 'good',
+      chainStatus: 'valid',
+      checkedAt: '2026-01-01T00:00:00Z',
+      validUntil: '2026-01-01T01:00:00Z',
+    };
+    for (const { title } of [
+      ...Object.values(REVOCATION_REASONS),
+      explainRevocation(expired),
+      explainRevocation(null),
+    ])
+      expect(guide).toContain(`| **${title}** |`);
   });
 
   it('never shows an unresolved state as healthy', () => {
@@ -214,6 +236,7 @@ describe('RevocationOriginsPanel', () => {
       'sudo systemctl restart tokentimer-agent'
     );
     expect(change.textContent).toContain('trustAnchorFiles');
+    expect(change.textContent).not.toContain('then add the addresses');
   });
 
   it('prepares removal and deactivation, and warns about unlisted origins', async () => {
@@ -232,6 +255,11 @@ describe('RevocationOriginsPanel', () => {
     let change = screen.getByTestId('revocation-change');
     expect(change.textContent).toContain(`Stops approving ${ORIGIN}`);
     expect(change.textContent).toContain('Keep 2 other approved addresses');
+    // The shown list lacks these addresses: it must not read as complete.
+    expect(change.textContent).toContain('then add the addresses you keep');
+    expect(
+      within(change).getByRole('group', { name: /Setting to complete/ })
+    ).toBeTruthy();
     expect(change.textContent).toContain('Restart-Service TokenTimerAgent');
     fireEvent.click(screen.getByRole('checkbox', { name: /Check revocation/ }));
     change = screen.getByTestId('revocation-change');
