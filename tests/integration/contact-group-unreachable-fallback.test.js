@@ -213,6 +213,20 @@ describe("Contact groups that cannot alert anybody", function () {
           AND resolved_at IS NULL ORDER BY dedupe_key`,
       [s.workspaceId],
     );
+  // Everything that a retry loop would change.
+  const activity = async (s) => ({
+    alerts: await rows(
+      `SELECT id, status, attempts, next_attempt_at, updated_at
+         FROM alert_queue WHERE token_id = $1`,
+      [s.tokenId],
+    ),
+    audits: await rows(
+      `SELECT action, COUNT(*)::int AS count FROM audit_events
+        WHERE workspace_id = $1 GROUP BY action ORDER BY action`,
+      [s.workspaceId],
+    ),
+    warnings: await warnings(s),
+  });
   const mailedTo = (s) =>
     messages
       .filter((message) => message.text.includes(`${s.label}-${unique}`))
@@ -316,6 +330,77 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal(["first"]);
   });
 
+  it("serves only the default group when the group is emptied before delivery", async () => {
+    const s = await scenario("emptiedlate", {
+      team: { emails: ["last"] },
+      fallback: { emails: ["standby"] },
+    });
+    await queue();
+    expect(await warnings(s)).to.deep.equal([]);
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await deliver();
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["standby"]);
+    const open = await warnings(s);
+    expect(open.map((warning) => warning.dedupe_key)).to.deep.equal([
+      "contact_group_unreachable:team",
+    ]);
+    expect(open[0].message).to.include("Everyone");
+  });
+
+  it("uses the reminder days of the default group once it takes over", async () => {
+    const s = await scenario("reminderdays", {
+      team: { emails: ["early"] },
+      fallback: { emails: ["late"] },
+    });
+    await setGroup(s, "default", { thresholds: [1] });
+    await queue();
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await deliver();
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal([]);
+    await reachThreshold(s, 1);
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["late"]);
+  });
+
+  it("sends one alert per asset, for its current threshold only", async () => {
+    const s = await scenario("burst", {
+      team: { emails: ["departed"] },
+      fallback: { emails: ["office"] },
+    });
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await reachThreshold(s, 1);
+    await TestUtils.execQuery(
+      `WITH added AS (
+         INSERT INTO tokens (user_id, created_by, workspace_id, name, type, category, expiration)
+         SELECT user_id, created_by, workspace_id, name || '-' || n, type, category, expiration
+           FROM tokens, generate_series(1, 24) n WHERE id = $1
+         RETURNING id, workspace_id
+       )
+       INSERT INTO token_contact_groups (token_id, workspace_id, contact_group_id)
+       SELECT id, workspace_id, 'team' FROM added`,
+      [s.tokenId],
+    );
+    for (let i = 0; i < 2; i += 1) {
+      await queue();
+      await deliver();
+    }
+    expect(mailedTo(s)).to.deep.equal(Array(25).fill("office"));
+    const queued = await rows(
+      `SELECT q.threshold_days, q.status, COUNT(*)::int AS count
+         FROM alert_queue q JOIN tokens t ON t.id = q.token_id
+        WHERE t.workspace_id = $1 GROUP BY 1, 2`,
+      [s.workspaceId],
+    );
+    expect(queued).to.deep.equal([
+      { threshold_days: 1, status: "sent", count: 25 },
+    ]);
+  });
+
   it("uses the default group for WhatsApp contacts while WhatsApp is not configured", async () => {
     const s = await scenario("whatsapp", {
       team: { phones: ["+41790001122"] },
@@ -380,7 +465,10 @@ describe("Contact groups that cannot alert anybody", function () {
         [s.tokenId, metadata],
       );
     expect(await cycle()).to.deep.equal(["blocked"]);
-    expect(await cycle()).to.deep.equal(["blocked"]);
+    const settled = await activity(s);
+    await cycle();
+    await cycle();
+    expect(await activity(s)).to.deep.equal(settled);
     expect(mailedTo(s)).to.deep.equal([]);
 
     // A default group that fails afterwards gets no endless second chances.
@@ -419,6 +507,13 @@ describe("Contact groups that cannot alert anybody", function () {
     open.forEach((warning) =>
       expect(warning.message).to.include("nobody is alerted"),
     );
+    // Later runs change nothing: no retry loop, no new warning.
+    const settled = await activity(s);
+    await queue();
+    await deliver();
+    await queue();
+    await deliver();
+    expect(await activity(s)).to.deep.equal(settled);
     const state = await eligibility(s);
     expect(state.status).to.equal("blocked");
     expect(state.unreachable_contact_group.reason).to.equal("no_recipient");
@@ -555,6 +650,16 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal([]);
     // Switching email alerts off is a choice, not something to repair.
     expect(await warnings(s)).to.deep.equal([]);
+
+    // The digest has its own email setting: no new email to the default group.
+    await setGroup(s, "team", { weekly_digest_email: true });
+    await setGroup(s, "default", { weekly_digest_email: true });
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET weekly_digest_day = $2 WHERE workspace_id = $1",
+      [s.workspaceId, new Date().getUTCDay() || 7],
+    );
+    await run("src/weekly-digest-runner.js");
+    expect(mailedTo(s)).to.not.include("quietdefault");
   });
 
   it("sends endpoint alerts and the weekly digest to the default group too", async () => {
