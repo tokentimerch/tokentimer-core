@@ -35,6 +35,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Failed account deletion.** The API confirms a deletion only after the database saves it. If a step fails, it returns `500 INTERNAL_ERROR` and keeps the account, its workspaces and its sessions. **Account settings** now shows why a deletion failed.
 - The agent now requests the site by name (SNI) when it checks a deployed certificate file. On a server with several sites, a correct deployment is no longer rolled back because the default site answered. When `verifyHost` is an IP address, the agent requests the job's target name or a name from the certificate. **Operator action:** upgrade the agent. [Deployment check](docs/certops/agent/execution.md#renewal-execution-chain)
 - An automatic ACME renewal that fails before a certificate is issued is retried up to seven times over about four days, instead of waiting for a manual renewal. Only the first failure and the last retry's failure alert. Uncertain, refused and cancelled jobs are never retried. After the update, renewals that had already failed this way restart at the scheduler's next run, so several jobs can start together, up to `CERTOPS_RENEWAL_PER_CA_CAP` (default 5) per workspace and CA. [Recover a failed job](docs/certops/agent/operations.md#recover-a-failed-job)
+- **Asset list errors.** When the asset list fails to load, the dashboard keeps the error on screen with its request reference and a **Try again** button, instead of saying that there are no assets yet. If only some categories fail, the loaded assets stay visible.
+- The dashboard no longer goes blank when you change pages while the browser refuses access to its storage.
 
 ## [0.23.0] - 2026-12-21
 
