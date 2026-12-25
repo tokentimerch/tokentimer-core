@@ -553,8 +553,8 @@ export function RecipientsStep({ ctx, reviewing = false }) {
             testId='nothing-found-note'
           >
             {defaultGroup
-              ? `Certificates your agent finds later use the workspace default group "${defaultGroup.name}". Continue now, or wait here: this page checks again by itself.`
-              : 'No default group is set, so certificates found later have no recipient until one is. Set a default group below.'}
+              ? `Certificates your agent finds later use its contact groups, or the workspace default group "${defaultGroup.name}" if it has none. Continue now, or wait here: this page checks again by itself.`
+              : 'No default group is set. Certificates found later have no recipient unless your agent has its own contact groups. Set a default group below.'}
           </StatusPanel>
         ) : null}
         {canTick ? <ItemsCovered items={ticks.items} goal={goal} /> : null}

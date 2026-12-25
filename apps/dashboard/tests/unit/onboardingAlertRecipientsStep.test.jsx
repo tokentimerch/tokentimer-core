@@ -1435,7 +1435,7 @@ describe.each([
     expect(screen.queryByTestId('default-only-note')).toBeNull();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect((await screen.findByTestId('tick-sentence')).textContent).toBe(
-      'No certificates found yet. Certificates your agent finds later use the workspace default group "Ops".'
+      'No certificates found yet. Certificates your agent finds later use its contact groups, or the workspace default group "Ops" if it has none.'
     );
     fireEvent.click(
       await screen.findByRole('button', { name: 'Use these groups' })
