@@ -5,6 +5,14 @@ on:
     branches: [test/024-1137-windows]
 permissions:
   contents: read
+  actions: read
+env:
+  # Empty: each runner signs the fresh package with a certificate that exists on that runner only.
+  # Before publication, give the run on main of "Sign and verify the Windows agent release" and of
+  # "Sign the Windows agent package with bundled Node.js". The same journey then runs on the
+  # publisher's files, and the workflow signs nothing.
+  SIGNED_GENERIC_RUN: ''
+  SIGNED_BUNDLED_RUN: ''
 concurrency:
   group: windows-revocation-trial-${{ github.ref }}
   cancel-in-progress: true
@@ -51,7 +59,7 @@ jobs:
           retention-days: 3
 
   revocation:
-    name: Installed agent journey (${{ matrix.windows_server }}, ${{ matrix.package }})
+    name: Signed installed agent journey (${{ matrix.windows_server }}, ${{ matrix.package }})
     needs: packages
     runs-on: ${{ matrix.windows_server }}
     timeout-minutes: 60
@@ -60,6 +68,10 @@ jobs:
       matrix:
         windows_server: [windows-2022, windows-2025]
         package: [generic, bundled]
+        include:
+          # The arm64 programs, on a native arm64 host.
+          - windows_server: windows-11-arm
+            package: generic
     env:
       NODE_ENV: test
       CERTOPS_ENABLED: 'true'
@@ -100,14 +112,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24'
+          architecture: ${{ matrix.windows_server == 'windows-11-arm' && 'arm64' || 'x64' }}
           cache: pnpm
       - name: Show the runner facts the journey depends on
         run: |
           "PGBIN=$env:PGBIN PGDATA=$env:PGDATA"
           Get-Service -Name 'postgresql*' | Format-Table -AutoSize | Out-String
-          openssl version
-          Get-Command openssl | Format-List Source | Out-String
-          node -v
+          Get-Command openssl -ErrorAction SilentlyContinue | Format-List Source | Out-String
+          "node $(node -v) $(node -p process.arch)"
           Get-ChildItem "$env:ProgramFiles\nodejs\node.exe" -ErrorAction SilentlyContinue | ForEach-Object { "machine-wide node: $($_.FullName)" }
           "whoami: $(whoami)"
       - run: pnpm install --frozen-lockfile
@@ -129,6 +141,51 @@ jobs:
           path: ${{ runner.temp }}/revocation-packages
       - name: Install Chromium for the operator journey
         run: pnpm exec playwright install chromium
+      - name: Check the published 0.23.0 package with the same signature check
+        if: matrix.package == 'generic'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $published = Join-Path $env:RUNNER_TEMP 'published'
+          New-Item -ItemType Directory -Path "$published/files" | Out-Null
+          gh release download v0.23.0 --repo $env:GITHUB_REPOSITORY --pattern 'tokentimer-agent-0.23.0.tgz' --dir $published
+          if ($LASTEXITCODE) { throw 'the published package could not be downloaded' }
+          & "$env:SystemRoot\System32\tar.exe" -xzf "$published/tokentimer-agent-0.23.0.tgz" -C "$published/files" --strip-components=1
+          if ($LASTEXITCODE) { throw 'archive extraction failed' }
+          $env:CERTOPS_WINDOWS_PUBLISHER_ID = [regex]::Match((Get-Content -Raw scripts/verify-agent.ps1), "TokenTimerPublisherId = '([0-9.]+)'").Groups[1].Value
+          node scripts/certops-windows-revocation.js --signatures "$published/files"
+          if ($LASTEXITCODE) { throw 'the signature check refuses the published package' }
+      - name: Get the archive signed by the publisher
+        if: (matrix.package == 'generic' && env.SIGNED_GENERIC_RUN || matrix.package == 'bundled' && env.SIGNED_BUNDLED_RUN) != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RUN: ${{ matrix.package == 'generic' && env.SIGNED_GENERIC_RUN || env.SIGNED_BUNDLED_RUN }}
+          SIGNED_ARTIFACT: ${{ matrix.package == 'generic' && 'agent-signed-release-attempt-*' || 'windows-bundle-signed-attempt-*' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signed = Join-Path $env:RUNNER_TEMP 'publisher-signed'
+          gh run download $env:SIGNED_RUN --repo $env:GITHUB_REPOSITORY --pattern $env:SIGNED_ARTIFACT --dir $signed
+          if ($LASTEXITCODE) { throw 'the signed package could not be downloaded' }
+          $archive = @(Get-ChildItem -Path $signed -Recurse -Filter 'tokentimer-agent-*.tgz')
+          if ($archive.Count -ne 1) { throw "expected one signed archive, found $($archive.Count)" }
+          $publisher = [regex]::Match((Get-Content -Raw scripts/verify-agent.ps1), "TokenTimerPublisherId = '([0-9.]+)'").Groups[1].Value
+          "CERTOPS_WINDOWS_SIGNED_ARCHIVE=$($archive[0].FullName)", "CERTOPS_WINDOWS_PUBLISHER_ID=$publisher" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Sign the fresh archive with a certificate that exists on this runner only
+        if: env.CERTOPS_WINDOWS_SIGNED_ARCHIVE == ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
+            Where-Object { $_.Directory.Name -ceq $env:CERTOPS_WINDOWS_PACKAGE_KIND }
+          if (@($archive).Count -ne 1) { throw "expected one $env:CERTOPS_WINDOWS_PACKAGE_KIND archive" }
+          # The unsigned archive contains the helper built from these sources.
+          $fresh = (Get-Content -LiteralPath (Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter 'helper-fresh.sha256').FullName).Split(' ')[0]
+          $probe = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/unsigned-probe"
+          & "$env:SystemRoot\System32\tar.exe" -xzf $archive.FullName -C $probe.FullName --strip-components=1
+          $packed = (Get-FileHash -LiteralPath "$probe/bin/tokentimer-observed-revocation-windows-amd64.exe").Hash.ToLowerInvariant()
+          if ($packed -cne $fresh) { throw 'the archive does not contain the helper built from these sources' }
+          "unsigned helper built from these sources: $fresh"
+          ./scripts/certops-windows-temporary-signing.ps1 -Action sign -Archive $archive.FullName -Architecture ($env:CERTOPS_WINDOWS_PACKAGE_KIND -ceq 'bundled' ? 'amd64' : 'generic') -Stage "$env:RUNNER_TEMP/temporary-signing"
       # One step owns the API, the dashboard and the journey: processes started by an
       # earlier step are ended when that step finishes on this runner.
       - name: Migrate, start the API and dashboard, then qualify the installed agent
@@ -160,9 +217,7 @@ jobs:
               if (-not $ready) { throw "$($probe.Name) did not answer" }
               "$($probe.Name) answered at $($probe.Url)"
             }
-            $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
-              Where-Object { $_.FullName -match [regex]::Escape($env:CERTOPS_WINDOWS_PACKAGE_KIND) } | Select-Object -First 1
-            if (-not $archive) { throw "no $env:CERTOPS_WINDOWS_PACKAGE_KIND archive was downloaded" }
+            $archive = Get-Item -LiteralPath $env:CERTOPS_WINDOWS_SIGNED_ARCHIVE
             # The installer accepts a package root only when SYSTEM and Administrators own it
             # and it grants nothing else, with inheritance off (install-agent.ps1, Assert-TrustedInstallAccess).
             $pkg = $env:CERTOPS_WINDOWS_PACKAGE_DIR
@@ -171,15 +226,13 @@ jobs:
             icacls $pkg /setowner '*S-1-5-32-544' | Out-Null
             icacls $pkg /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
             if ($LASTEXITCODE) { throw 'protected package root could not be prepared' }
-            tar -xzf $archive.FullName -C $pkg --strip-components=1
+            & "$env:SystemRoot\System32\tar.exe" -xzf $archive.FullName -C $pkg --strip-components=1
             if ($LASTEXITCODE) { throw 'archive extraction failed' }
             # Children inherit the protected root; /T would also write folder-inheritance flags onto files.
             icacls $pkg /setowner '*S-1-5-32-544' /T /Q | Out-Null
             "package root: $pkg"
             icacls $pkg
             icacls "$pkg\scripts\install-agent.ps1"
-            $env:CERTOPS_FRESH_HELPER_SHA256 = (Get-Content -LiteralPath (Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter 'helper-fresh.sha256').FullName).Split(' ')[0]
-            "helper built from these sources: $env:CERTOPS_FRESH_HELPER_SHA256"
             # The guide asks for Node.js in a folder that only administrators can change. The runner's
             # own copy is writable by its user, and the installer refuses it.
             $nodeDir = "$env:ProgramFiles\nodejs-trial"
@@ -189,7 +242,9 @@ jobs:
             icacls "$nodeDir\node.exe"
             $env:PATH = "$nodeDir;$env:PATH"
             "node used by the installer: $((Get-Command node.exe).Source) $(node -v)"
-            "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
+            # The arm64 image has OpenSSL only inside Git. Added last, so that no other program changes.
+            if (-not (Get-Command openssl.exe -ErrorAction SilentlyContinue)) { $env:PATH = "$env:PATH;$env:ProgramFiles\Git\usr\bin" }
+            "signed archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
           } catch {
@@ -201,6 +256,10 @@ jobs:
             Get-Process -Name node, cmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$env:RUNNER_TEMP*" -or $_.Path -like '*\nodejs\*' } | Out-Null
             foreach ($log in 'api.err.log', 'dashboard.err.log') { "--- $log"; Get-Content -LiteralPath "$env:RUNNER_TEMP/$log" -Tail 30 -ErrorAction SilentlyContinue }
           }
+      - name: Remove the temporary certificate from this runner
+        if: always()
+        run: ./scripts/certops-windows-temporary-signing.ps1 -Action cleanup
+      # Only the JSON report leaves the runner, never a file signed here.
       - name: Preserve sanitized qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -11,7 +11,13 @@
  * Environment:
  *   CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST=1   required
  *   CERTOPS_WINDOWS_PACKAGE_KIND=generic|bundled   which extracted archive is installed
- *   CERTOPS_WINDOWS_PACKAGE_DIR=<extracted dir>    contains the installer script
+ *   CERTOPS_WINDOWS_PACKAGE_DIR=<extracted dir>    root of the extracted, signed package
+ *   CERTOPS_WINDOWS_PUBLISHER_ID=<oid>             publisher ID (extended key usage) of the signer
+ *   CERTOPS_WINDOWS_SIGNER_SHA256=<sha256>         exact certificate, for a temporary signature only.
+ *                                                  Without it, every signature needs a time stamp.
+ *
+ * The package can carry a temporary signature or the publisher's: only these two values change.
+ * "--signatures <dir>" checks the signatures of an extracted generic package and does nothing else.
  */
 "use strict";
 const assert = require("node:assert/strict");
@@ -21,7 +27,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
+const { createHash, X509Certificate } = require("node:crypto");
 const { createApiFixture } = require("../tests/e2e/helpers/certops-api-fixture");
+const { OWNED } = require("./windows-signing-targets.cjs");
 
 const root = path.resolve(__dirname, "..");
 const packageKind = process.env.CERTOPS_WINDOWS_PACKAGE_KIND || "generic";
@@ -32,11 +40,14 @@ const installRoot = packageKind === "bundled"
   ? path.join(process.env.ProgramFiles || "C:\\Program Files", "TokenTimerAgent")
   : path.join(process.env.ProgramData || "C:\\ProgramData", "TokenTimerAgent");
 const configPath = path.join(installRoot, "state", "config.json");
-const helperName = "tokentimer-observed-revocation-windows-amd64.exe";
+const architecture = process.arch === "arm64" ? "arm64" : "amd64";
+const helperName = `tokentimer-observed-revocation-windows-${architecture}.exe`;
+const appDir = path.join(installRoot, "app");
+const helperPath = path.join(appDir, "bin", helperName);
 const serviceName = "TokenTimerAgent";
 const pfxPassword = "lab-only-pfx-password";
 const reportPath = path.join(root, `qualification-results/windows-revocation-${packageKind}.json`);
-const report = { suite: "windows-revocation", package: packageKind, os: os.release(), scenarios: [], requests: {} };
+const report = { suite: "windows-revocation", package: packageKind, architecture, os: os.release(), scenarios: [], requests: {} };
 const thumbprints = [];
 
 function run(command, args, options = {}) {
@@ -56,6 +67,71 @@ function psEnv() {
 function ps(command, options = {}) {
   return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], { env: psEnv(), ...options });
 }
+
+const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+function signatures(files) {
+  const list = files.map((file) => `'${file.replaceAll("'", "''")}'`).join(",");
+  return JSON.parse(ps(`$items = foreach ($file in @(${list})) { $s = Get-AuthenticodeSignature -LiteralPath $file; $c = $s.SignerCertificate; [pscustomobject]@{ status = [string]$s.Status; type = [string]$s.SignatureType; certificate = $(if ($c) { [Convert]::ToBase64String($c.RawData) }); stamped = [bool]$s.TimeStamperCertificate } }; ConvertTo-Json -Compress -InputObject @($items)`))
+    .map(({ certificate, ...item }) => ({ ...item, certificate: certificate && new X509Certificate(Buffer.from(certificate, "base64")) }));
+}
+const signerSha256 = ({ certificate }) => certificate.fingerprint256.replaceAll(":", "").toLowerCase();
+
+// Every program and script that the release signs, both architectures included, must carry
+// a valid signature of the expected publisher in this directory.
+function requirePublisher(label, directory) {
+  const publisherId = process.env.CERTOPS_WINDOWS_PUBLISHER_ID, expected = process.env.CERTOPS_WINDOWS_SIGNER_SHA256;
+  assert.match(publisherId || "", /^[0-9]+(\.[0-9]+)+$/, "CERTOPS_WINDOWS_PUBLISHER_ID is required");
+  const found = signatures(OWNED.map((name) => path.join(directory, ...name.split("/"))));
+  assert.equal(found.length, OWNED.length);
+  found.forEach((item, index) => {
+    assert.equal(item.status, "Valid", `${label}: the signature of ${OWNED[index]} is ${item.status}`);
+    assert.equal(item.type, "Authenticode", `${label}: ${OWNED[index]} has no signature of its own`);
+    assert.ok(item.certificate.keyUsage?.includes(publisherId), `${label}: ${OWNED[index]} has another publisher`);
+    if (expected) assert.equal(signerSha256(item), expected, `${label}: ${OWNED[index]} has another signer`);
+    else assert.ok(item.stamped, `${label}: the signature of ${OWNED[index]} has no time stamp`);
+  });
+  const signers = [...new Set(found.map(({ certificate }) => certificate.subject.replaceAll("\n", ", ")))];
+  console.log(`SIGNED ${label}: ${found.length} files Valid, signed by ${signers.join(" and ")}, ${found.filter(({ stamped }) => stamped).length} time stamps`);
+  return found[OWNED.findIndex((name) => name.endsWith(helperName))];
+}
+
+// What the installer put on disk is what the signed package contains, signatures included.
+function requireInstalledPackage(label) {
+  for (const name of OWNED) assert.equal(digest(path.join(appDir, name)), digest(path.join(packageDir, name)), `${label}: ${name} differs from the signed package`);
+  const signer = requirePublisher(label, appDir);
+  console.log(`${label}: installed ${helperName} sha256 ${digest(helperPath)}, service ${serviceStatus()}`);
+  if (packageKind === "bundled") {
+    const runtime = path.join(appDir, "runtime", architecture, "node.exe");
+    const [node] = signatures([runtime]);
+    assert.deepEqual([node.status, digest(runtime)], ["Valid", digest(path.join(packageDir, "runtime", architecture, "node.exe"))]);
+    assert.ok(!node.certificate.keyUsage?.includes(process.env.CERTOPS_WINDOWS_PUBLISHER_ID), "node.exe lost its original signature");
+    console.log(`${label}: node.exe Valid, signed by ${node.certificate.subject.split("\n").filter((line) => /^(CN|O)=/.test(line)).join(", ")}, sha256 ${digest(runtime)}`);
+  }
+  return signer;
+}
+
+// One letter of the "cannot be run in DOS mode" text. Windows never reads it to run the
+// program, so the change breaks the signature only. The file keeps its owner and ACL.
+function flipByte() {
+  const file = fs.openSync(helperPath, "r+");
+  try {
+    const head = Buffer.alloc(1024);
+    fs.readSync(file, head, 0, head.length, 0);
+    const offset = head.indexOf("DOS mode");
+    assert.ok(offset > 64, "The DOS text was not found");
+    fs.writeSync(file, Buffer.from([head[offset] ^ 0x20]), 0, 1, offset);
+  } finally { fs.closeSync(file); }
+}
+
+// null when Windows starts the program, otherwise the reason why it did not.
+function startRefusal(file) {
+  const result = spawnSync(file, ["--version"], { input: "{}", timeout: 30000, windowsHide: true });
+  return result.error ? `${result.error.code} ${ps(`try { & '${file}' --version 2>$null | Out-Null; 'started' } catch { $_.Exception.Message }`).trim()}` : null;
+}
+const appControl = (action, ...args) => console.log(run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "certops-windows-app-control-trial.ps1"),
+  "-Action", action, "-WorkDir", path.join(process.env.RUNNER_TEMP, "tt-app-control"), ...args], { env: psEnv() }).trim());
+const blockedStarts = (since) => JSON.parse(ps(`ConvertTo-Json -Compress -InputObject @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = [datetime]::Parse('${since.toISOString()}') } -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*${helperName}*' } | ForEach-Object { $_.Message })`));
 
 function privateAddress() {
   for (const list of Object.values(os.networkInterfaces()))
@@ -244,11 +320,14 @@ async function main() {
       console.log("requests", JSON.stringify(Object.fromEntries(Object.entries({ published, stale, blocked, redirect, oversized, ocsp }).map(([key, { requests }]) => [key, requests.length]))));
       console.log(`QUAL ${JSON.stringify({ package: packageKind, scenario: name, status: "passed" })}`);
     };
-    const install = async () => {
+    const tryInstall = async () => {
       const token = await fixture.request(`${base}/agent-bootstrap-tokens`, "POST", { name: `revocation-${report.scenarios.length}`, expiresAt: new Date(Date.now() + 600000).toISOString() });
       assert.equal(token.status, 201);
-      const result = runInstaller(["--api-url", apiUrl, "--workspace-id", fixture.workspaceId, "--allow-insecure-local-http", "--no-trust-store"],
+      return runInstaller(["--api-url", apiUrl, "--workspace-id", fixture.workspaceId, "--allow-insecure-local-http", "--no-trust-store"],
         { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: token.body.plaintextToken });
+    };
+    const install = async () => {
+      const result = await tryInstall();
       // Installer output can describe a credential location; keep it out of errors.
       assert.equal(result.status, 0, `installer failed with exit ${result.status}: ${String(result.stderr).slice(-600)} ${String(result.stdout).slice(-600)}`);
     };
@@ -263,15 +342,19 @@ async function main() {
       await startAgent();
       return seen;
     };
+    // Only the helper contacts an address, so two more requests mean two more runs of the helper.
+    const freshChecks = async (label) => {
+      const seen = published.requests.length;
+      await eventually(`${label}: new requests`, async () => published.requests.length >= seen + 2 || published.requests.length - seen);
+      await expectStatuses(label, { valid: "good", revoked: "revoked" });
+    };
     const page = await openBrowser(fixture, (value) => { browser = value; });
 
+    requirePublisher("extracted package", packageDir);
+    let signer;
     await scenario("new-installation-discovers-without-contact", async () => {
       await install();
-      const digest = (file) => require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-      const installed = digest(path.join(installRoot, "app", "bin", helperName));
-      assert.equal(installed, process.env.CERTOPS_FRESH_HELPER_SHA256, "The installed helper is not the one built from these sources");
-      const signature = ps(`(Get-AuthenticodeSignature -LiteralPath '${path.join(installRoot, "app", "bin", helperName)}').Status`).trim();
-      console.log(`installed helper: sha256 ${installed}, Authenticode ${signature}, service ${serviceStatus()}`);
+      signer = requireInstalledPackage("after installation");
       assert.deepEqual(readConfig().observedRevocation, { enabled: true, allowedOrigins: [] });
       // The agent writes its identity into the same file when it registers; edit after that.
       await eventually("Registration", async () => { const { items } = await get("/agents"); return (items.length === 1 && Boolean(items[0].lastSeenAt)) || items.map(({ status, lastSeenAt }) => [status, lastSeenAt]); });
@@ -318,13 +401,14 @@ async function main() {
         assert.equal(removed.status, 0, `uninstall failed: ${String(removed.stdout).slice(-600)}`);
       }
       await install();
+      requireInstalledPackage("after reinstallation");
       assert.equal(fs.readFileSync(configPath, "utf8"), before);
       await eventually("Next scan", async () => { const seen = published.requests.length; await new Promise((resolve) => setTimeout(resolve, 5000)); return published.requests.length > seen; });
       await expectStatuses("Checks after reinstallation", { valid: "good", revoked: "revoked" });
     });
 
     await scenario("missing-helper-is-explained-and-keeps-the-last-result", async () => {
-      const helper = path.join(installRoot, "app", "bin", helperName), aside = `${helper}.aside`;
+      const helper = helperPath, aside = `${helper}.aside`;
       await stopAgent();
       fs.renameSync(helper, aside);
       await startAgent();
@@ -337,6 +421,78 @@ async function main() {
       fs.renameSync(aside, helper);
       await startAgent();
       await expectStatuses("Restored helper", { valid: "good", revoked: "revoked" });
+    });
+
+    // An observation, not a requirement: Windows starts a program with a broken signature unless
+    // a policy forbids it, and the agent leaves that decision to Windows.
+    await scenario("changed-program-loses-its-signature", async () => {
+      await stopAgent();
+      const original = digest(helperPath);
+      flipByte();
+      const [changed] = signatures([helperPath]);
+      assert.equal(changed.status, "HashMismatch");
+      assert.throws(() => requirePublisher("changed program", appDir), /is HashMismatch/);
+      await startAgent();
+      await freshChecks("Checks with the changed program");
+      console.log("OBSERVED changed program: signature HashMismatch, the agent still runs it and reports its results");
+      await stopAgent();
+      // The bundled package refuses every installation while the application folder exists.
+      if (packageKind === "generic") {
+        const refused = await tryInstall();
+        assert.notEqual(refused.status, 0, "The installer accepted a changed application");
+        assert.match(`${refused.stdout}${refused.stderr}`, /protected installation fingerprint/);
+        console.log("OBSERVED changed program: the installer refuses to upgrade this application");
+      }
+      flipByte();
+      assert.equal(digest(helperPath), original);
+      requireInstalledPackage("after the original program is back");
+      await startAgent();
+      await freshChecks("Checks with the original program");
+    });
+
+    await scenario("app-control-runs-only-the-signed-program", async () => {
+      await stopAgent();
+      // Valid signature, other publisher.
+      const stranger = path.join(appDir, "bin", "tt-other-publisher.exe");
+      fs.copyFileSync(process.execPath, stranger);
+      assert.equal(signatures([stranger])[0].status, "Valid");
+      assert.equal(startRefusal(stranger), null);
+      const certificateFile = path.join(lab, "signer.cer");
+      fs.writeFileSync(certificateFile, signer.certificate.raw);
+      const since = new Date();
+      appControl("enable", "-RestrictedFolder", path.join(appDir, "bin"), "-SignerCertificate", certificateFile);
+      try {
+        assert.equal(startRefusal(process.execPath), null, "The policy blocks programs outside the agent folder");
+        const otherPublisher = startRefusal(stranger);
+        assert.ok(otherPublisher, "The policy is not enforced: another publisher can start in the agent folder");
+        console.log(`APP CONTROL other publisher: ${otherPublisher}`);
+        assert.equal(startRefusal(helperPath), null, "The policy blocks the signed program");
+        await startAgent();
+        await freshChecks("Checks under App Control");
+        assert.deepEqual(blockedStarts(since), []);
+        await stopAgent();
+        flipByte();
+        const changed = startRefusal(helperPath);
+        assert.ok(changed, "The policy lets the changed program start");
+        console.log(`APP CONTROL changed program: ${changed}`);
+        await startAgent();
+        await expectStatuses("Blocked program", { valid: "verification_failed", revoked: "verification_failed" });
+        assert.equal((await statuses()).revoked.lastVerified.verdict, "revoked");
+        if (page) await page.shows("revoked.lab.test", "Last known revoked", "Check could not run");
+        const events = blockedStarts(since);
+        assert.ok(events.length > 0, "Windows recorded no blocked program");
+        console.log(`APP CONTROL Windows event 3077, ${events.length} times: ${events[0].replace(/\s+/g, " ").slice(0, 400)}`);
+        await stopAgent();
+        flipByte();
+        assert.equal(startRefusal(helperPath), null);
+        await startAgent();
+        await freshChecks("Checks with the signed program back under App Control");
+      } finally {
+        appControl("disable");
+      }
+      assert.equal(startRefusal(stranger), null, "Something else than the policy blocked the program");
+      fs.rmSync(stranger);
+      requireInstalledPackage("after App Control");
     });
 
     await scenario("removal-stops-contact-and-keeps-the-revocation", async () => {
@@ -375,6 +531,7 @@ async function main() {
         return (agent.monitoring === "disabled" && agent.approvedOriginCount === 0 && agent.origins.length === 7 && Date.parse(agent.reportedAt) > since) || agent;
       });
       assert.equal(contacts(), seen);
+      requireInstalledPackage("after the last installation");
     });
     report.browser = Boolean(page);
     report.status = "passed";
@@ -456,7 +613,8 @@ async function openBrowser(fixture, register) {
 }
 
 module.exports = { main };
-if (require.main === module) main().catch((error) => {
+if (require.main === module && process.argv[2] === "--signatures") requirePublisher("package", path.resolve(process.argv[3]));
+else if (require.main === module) main().catch((error) => {
   // Undici reports network failures only through their cause.
   console.error(error.message, error.cause ? `cause: ${error.cause.code || ""} ${error.cause.message || error.cause}` : "");
   const place = String(error.stack || "").split("\n").filter((line) => line.includes("certops-windows-revocation")).slice(0, 2).map((line) => line.trim()).join(" ");
