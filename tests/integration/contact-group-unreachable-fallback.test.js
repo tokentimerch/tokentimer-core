@@ -163,14 +163,23 @@ describe("Contact groups that cannot alert anybody", function () {
         delivery_window_start: "00:00",
         delivery_window_end: "23:59",
         delivery_window_tz: "UTC",
-        webhook_urls: webhooks.map((name) => ({
-          name,
-          kind: "generic",
-          url: `http://127.0.0.1:${hookServer.address().port}/${label}/${name}`,
-        })),
         ...(emailOff ? { email_alerts_enabled: false } : {}),
       })
       .expect(200);
+    // The API refuses private addresses: point the webhooks at the local receiver.
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET webhook_urls = $2::jsonb WHERE workspace_id = $1",
+      [
+        workspaceId,
+        JSON.stringify(
+          webhooks.map((name) => ({
+            name,
+            kind: "generic",
+            url: `http://127.0.0.1:${hookServer.address().port}/${label}/${name}`,
+          })),
+        ),
+      ],
+    );
     const token = await as("post", "/api/tokens")
       .send({
         name: `${label}-${unique}`,
