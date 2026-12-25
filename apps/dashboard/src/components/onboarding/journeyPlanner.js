@@ -283,6 +283,7 @@ function certopsDone(stepId, { reality, progress, objective }) {
           const job = certops?.issueJob;
           return (
             ordered &&
+            job.existedBeforeSession !== true &&
             saved.issueJobId === job.id &&
             job.targetType === 'windows-iis' &&
             (!saved.chosenAgentId || saved.chosenAgentId === job.agentId)

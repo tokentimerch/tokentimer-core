@@ -217,10 +217,11 @@ async function loadOutboxBacklog(pool, workspaceId, { now = Date.now() } = {}) {
  * from the database means a dry run only counts when it really ended as
  * dry_run_complete.
  */
-async function loadJobStatus(pool, workspaceId, jobId) {
+async function loadJobStatus(pool, workspaceId, jobId, { since = null } = {}) {
   if (typeof jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(jobId)) return null;
   const { rows } = await pool.query(
     `SELECT j.id, j.operation, j.status, j.mode, j.error_code, j.error_message,
+            j.created_at,
             j.assigned_agent_id, j.payload->'target'->>'type' AS target_type,
             mc.status AS certificate_status, mc.id AS certificate_id,
             mc.token_id AS certificate_token_id
@@ -239,6 +240,10 @@ async function loadJobStatus(pool, workspaceId, jobId) {
     targetType: row.target_type || null,
     status: row.status,
     mode: row.mode,
+    // An identical request returns the job it created the first time. True when
+    // that was before the session began, so the guide does not count it.
+    existedBeforeSession: Boolean(since && row.created_at) &&
+      new Date(row.created_at).getTime() < new Date(since).getTime(),
     errorCode: row.error_code || null,
     // Shown in the wizard, so bounded; the full text stays in the job log.
     errorMessage: row.error_message ? String(row.error_message).slice(0, 300) : null,
@@ -456,7 +461,9 @@ function preflightFacts(row) {
 /**
  * AD CS issuers and profiles, by name and state only. An issuer counts as
  * confirmed once its current version has a pinned CA certificate, and as safe
- * once the last check found both the template and the CA safe.
+ * once the last check found both the template and the CA safe. The check after
+ * pinning counts only from an agent the guide may use: the chosen one, else one
+ * enrolled since the session began. Another server's check proves nothing here.
  */
 async function loadAdcsReality(
   pool,
@@ -490,13 +497,16 @@ async function loadAdcsReality(
            FROM certificate_jobs candidate
           WHERE candidate.workspace_id=i.workspace_id AND candidate.operation='adcs-preflight'
             AND candidate.subject_id=i.id::text
-            AND ($2::uuid IS NULL OR candidate.assigned_agent_id=$2::uuid)
+            AND CASE WHEN $2::uuid IS NOT NULL THEN candidate.assigned_agent_id=$2::uuid
+              ELSE $3::timestamptz IS NULL OR EXISTS (SELECT 1 FROM certops_agents checker
+                WHERE checker.workspace_id=candidate.workspace_id AND checker.id=candidate.assigned_agent_id
+                  AND checker.created_at >= $3::timestamptz) END
           ORDER BY candidate.preflight_seq DESC NULLS LAST,candidate.created_at DESC,candidate.id DESC LIMIT 1
        ) j ON TRUE
       WHERE i.workspace_id = $1 AND i.kind = 'adcs'
       ORDER BY i.created_at DESC
       LIMIT 20`,
-    [workspaceId, typeof agentId === "string" && UUID_PATTERN.test(agentId) ? agentId : null],
+    [workspaceId, typeof agentId === "string" && UUID_PATTERN.test(agentId) ? agentId : null, since],
   );
   const profiles = await pool.query(
     `SELECT COUNT(*)::int AS n
@@ -702,7 +712,7 @@ async function loadCertopsReality(
     groupId: distributionGroupId,
   });
   const dryRun = await loadJobStatus(pool, workspaceId, dryRunJobId);
-  const issueJob = await loadJobStatus(pool, workspaceId, issueJobId);
+  const issueJob = await loadJobStatus(pool, workspaceId, issueJobId, { since });
   const acmeStoreIssuance = windowsDestination === "store"
     ? await loadAcmeStoreIssuance(pool, workspaceId, { job: issueJob, agentId: chosenAgentId, since })
     : null;

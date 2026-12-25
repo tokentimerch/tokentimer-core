@@ -571,6 +571,36 @@ test("replaying a committed AD CS store issue returns one job and enrollment", a
   assert.deepEqual(certificates.rows, [{ id: original.job.subjectId }]);
 });
 
+test("the setup guide counts a CA check only from an agent it may use", async () => {
+  const f = await fixture();
+  const { loadAdcsReality } = require("../../apps/api/services/onboarding/certopsReality");
+  const checked = async (options) =>
+    (await loadAdcsReality(pool, f.workspaceId, options)).issuers.find(i => i.id === f.issuerId).checkedAfterPin;
+  const databaseNow = async () => (await pool.query("SELECT clock_timestamp() AS now")).rows[0].now;
+  const beforeAgent = new Date((await databaseNow()).getTime() - 3600000);
+  assert.equal(await checked({ since: beforeAgent }), true, "agent enrolled during the session");
+  assert.equal(await checked(), true, "session without a start date");
+
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const since = await databaseNow();
+  assert.equal(await checked({ since }), false, "agent that was already there and was not chosen");
+  assert.equal(await checked({ since, agentId: f.agentId }), true, "the same agent, chosen");
+
+  const added = (await pool.query(`INSERT INTO certops_agents(workspace_id,agent_id,name,agent_version,protocol_version,
+      credential_prefix,credential_hash,status) SELECT workspace_id,$2,'Second server',agent_version,protocol_version,$3,$4,status
+      FROM certops_agents WHERE id=$1 RETURNING id`,
+    [f.agentId, "agent-" + randomUUID(), "ttagent_" + randomBytes(8).toString("hex"), randomBytes(32).toString("hex")])).rows[0].id;
+  assert.equal(await checked({ since }), false, "new agent that has not checked the CA");
+  const check = agentId => pool.query(`INSERT INTO certificate_jobs(workspace_id,subject_type,subject_id,operation,status,assigned_agent_id,result_metadata)
+    SELECT workspace_id,subject_type,subject_id,operation,status,$2::uuid,result_metadata FROM certificate_jobs
+     WHERE workspace_id=$1 AND operation='adcs-preflight' ORDER BY created_at LIMIT 1`, [f.workspaceId, agentId]);
+  await check(added);
+  assert.equal(await checked({ since }), true, "new agent that checked the CA");
+  // A later check on the first server must not hide the one of the new server.
+  await check(f.agentId);
+  assert.equal(await checked({ since }), true);
+});
+
 test("first store issuance remains tracking-only on proof replay until explicit renewal consent", async () => {
   const f = await fixture();
   // The common fixture has an unrelated due automatic certificate.

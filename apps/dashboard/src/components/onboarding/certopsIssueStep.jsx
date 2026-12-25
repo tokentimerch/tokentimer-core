@@ -212,7 +212,14 @@ export default function IssueStep({ ctx }) {
   ).kind;
   const [priorJobId, setPriorJobId] = useState(null);
   const priorStoreJob = storeOrder && !enrollment && priorJobId === job?.id;
-  const view = priorStoreJob
+  // The same request returned an order placed before this guide session.
+  const priorIisJob =
+    windows &&
+    !storeOnly &&
+    job?.existedBeforeSession === true &&
+    issueView(job).done === true;
+  const priorJob = priorStoreJob || priorIisJob;
+  const view = priorJob
     ? { tone: 'orange', label: 'Review existing job', active: false }
     : storeOrder
       ? acmeStoreOrderView(storeKind)
@@ -473,6 +480,10 @@ export default function IssueStep({ ctx }) {
               I reviewed the job log, request again
             </DashboardActionButton>
           </>
+        ) : priorIisJob ? (
+          <DashboardActionButton variant='outline' onClick={askAgain}>
+            I reviewed the job, request again
+          </DashboardActionButton>
         ) : (
           <DashboardActionButton
             leftIcon={<FiRefreshCw />}
@@ -610,7 +621,7 @@ export default function IssueStep({ ctx }) {
             same folder (go back to the configuration step), then request again.
           </StatusPanel>
         ) : null}
-        {priorStoreJob ? (
+        {priorJob ? (
           <StatusPanel status='warning' title='Review the existing request'>
             This request returned a job created before this guide session.
             Review the job and its installation evidence before continuing.{' '}

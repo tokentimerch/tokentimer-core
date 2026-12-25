@@ -253,8 +253,12 @@ export function ObjectiveStep({ ctx }) {
   const [agentId, setAgentId] = useState(saved.chosenAgentId || '');
   const [ticked, setTicked] = useState(Boolean(saved.chosenAgentId));
   const [error, setError] = useState('');
+  // The platform can come from another goal; the destination cannot, so it is
+  // asked until this goal has been saved once.
   const [destination, setDestination] = useState(
-    saved.infrastructure === 'windows' ? windowsDestinationFor(saved) : ''
+    saved.objective && saved.infrastructure === 'windows'
+      ? windowsDestinationFor(saved)
+      : ''
   );
   const [reviewed, setReviewed] = useState(false);
   const [checking, setChecking] = useState(false);
