@@ -903,6 +903,62 @@ describe("registerIfNeeded", () => {
     assert.equal(clearCalls[0].configDir, dir);
   });
 
+  function seedRegisteredAgent() {
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ serverUrl: "https://cp.example.com", agentId: "agent-existing" }), "utf8");
+    writeCredential(dir, "ttagent_agent-existing_0123456789abcdef");
+  }
+
+  // Run the real registry cleanup against a fake PowerShell reply.
+  async function restartRegisteredWindowsService(reply, env = {}) {
+    const { clearWindowsServiceBootstrapToken } = require("./platform");
+    const logs = [];
+    const agentId = await registerIfNeeded({
+      client: createRecordingClient(),
+      config: loadConfigFrom(dir),
+      configDir: dir,
+      env,
+      log: (line) => logs.push(line),
+      platformModule: {
+        isWindows: () => true,
+        clearWindowsServiceBootstrapToken: ({ serviceName }) => clearWindowsServiceBootstrapToken({
+          configDir: "C:\\state", serviceName, platform: "win32", spawn: () => reply,
+        }),
+      },
+    });
+    assert.equal(agentId, "agent-existing");
+    return logs;
+  }
+  const registryReply = (state) => ({ status: 0, stdout: JSON.stringify(state) });
+
+  it("does not warn at restart when the service registry value is confirmed to hold no token", async () => {
+    seedRegisteredAgent();
+    const ownerCodeUnits = Array.from("C:\\state", (char) => char.charCodeAt(0));
+    for (const state of [
+      { state: "ready", owner: "C:\\state", digest: null },
+      { state: "ready", ownerCodeUnits, hasToken: false },
+    ]) {
+      assert.deepEqual(await restartRegisteredWindowsService(registryReply(state)), []);
+    }
+  });
+
+  it("still warns at restart when the absence of the token is not confirmed", async () => {
+    seedRegisteredAgent();
+    const cases = [
+      [registryReply({ state: "ready", owner: "C:\\foreign", digest: null }), "service config directory does not match this agent"],
+      [registryReply({ state: "owner-mismatch" }), "service config directory does not match this agent"],
+      [registryReply({ state: "missing" }), "no service Environment registry value is present"],
+      [registryReply({ state: "invalid" }), "service Environment is not an unambiguous REG_MULTI_SZ"],
+      [registryReply({ state: "unavailable" }), "could not read the Windows service Environment"],
+      [{ error: Object.assign(new Error("missing"), { code: "ENOENT" }) }, "PowerShell is not available on this host"],
+      [registryReply({}), "invalid Windows service name", { TOKENTIMER_AGENT_SERVICE_NAME: "invalid" }],
+    ];
+    for (const [reply, reason, env] of cases) {
+      const logs = await restartRegisteredWindowsService(reply, env);
+      assert.equal(logs.length, 1, reason);
+      assert.ok(logs[0].includes(`no longer holds the bootstrap token (${reason})`), logs[0]);
+    }
+  });
+
   it("reports an invalid service name when registry cleanup is refused", async () => {
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ serverUrl: "https://cp.example.com", agentId: "agent-existing" }), "utf8");
     writeCredential(dir, "ttagent_agent-existing_0123456789abcdef");

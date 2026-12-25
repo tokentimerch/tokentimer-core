@@ -757,11 +757,10 @@ describe("platform: clearWindowsServiceBootstrapToken", () => {
     }
   });
 
-  it("avoids writes for an absent key or value, an ambiguous REG_MULTI_SZ, or a value already scrubbed", () => {
+  it("avoids writes for an absent key or value, or an ambiguous REG_MULTI_SZ", () => {
     const cases = [
       [{ state: "missing" }, "no service Environment registry value is present"],
       [{ state: "invalid" }, "service Environment is not an unambiguous REG_MULTI_SZ"],
-      [ready("C:\\state", null), "registry value already has no token"],
     ];
     for (const [state, reason] of cases) {
       const spawn = registrySpawn(state);
@@ -770,6 +769,24 @@ describe("platform: clearWindowsServiceBootstrapToken", () => {
       });
       assert.deepEqual(spawn.calls.map(call => call.snapshot), [""]);
     }
+  });
+
+  it("confirms the token absent, without a write, only for the owning service", () => {
+    const owned = registrySpawn(ready("C:\\state", null));
+    assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ ...options, spawn: owned }), {
+      attempted: true, cleared: false, tokenAbsent: true, reason: "registry value already has no token",
+    });
+    assert.deepEqual(owned.calls.map(call => call.snapshot), [""]);
+
+    const foreign = registrySpawn(ready("C:\\foreign\\state", null));
+    assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ ...options, spawn: foreign }), {
+      attempted: true, cleared: false, reason: "service config directory does not match this agent",
+    });
+
+    const incomplete = registrySpawn({ state: "ready", owner: "C:\\state" });
+    assert.deepEqual(platform.clearWindowsServiceBootstrapToken({ ...options, spawn: incomplete }), {
+      attempted: true, cleared: false, reason: "could not read the Windows service Environment",
+    });
   });
 
   it("does not confirm a clear after the typed environment changes before the write", () => {
@@ -799,10 +816,13 @@ describe("platform: clearWindowsServiceBootstrapToken", () => {
     assert.deepEqual(run(restricted("C:\\foreign\\state")), {
       result: { attempted: true, cleared: false, reason: "service config directory does not match this agent" }, snapshots: [""],
     });
-    for (const hasToken of [false, null, "true"]) {
-      const { result, snapshots } = run(restricted(configDir, hasToken));
-      assert.equal(result.cleared, false);
-      assert.deepEqual(snapshots, [""]);
+    assert.deepEqual(run(restricted(configDir, false)), {
+      result: { attempted: true, cleared: false, tokenAbsent: true, reason: "registry value already has no token" }, snapshots: [""],
+    });
+    for (const hasToken of [null, "true", "false"]) {
+      assert.deepEqual(run(restricted(configDir, hasToken)), {
+        result: { attempted: true, cleared: false, reason: "could not read the Windows service Environment" }, snapshots: [""],
+      });
     }
     assert.equal(run(restricted(configDir), { state: "changed" }).result.cleared, false);
   });
