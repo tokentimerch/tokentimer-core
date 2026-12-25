@@ -71,14 +71,15 @@ function makeCert(name) {
 
 // Same metadata shape the installed agent sends (copied from the integration test).
 let revision = 0;
-function report(state, { reason, origins = 0, addresses = [], total = addresses.length } = {}) {
+// One agent scan carries one revision; several certificates of the same scan share it.
+function report(state, { reason, origins = 0, addresses = [], total = addresses.length, rev } = {}) {
   return [
     ...(["disabled", "not_configured"].includes(state)
       ? [["observedRevocationState", state]]
       : [["observedRevocationVerdict", state], ["observedChainStatus", "valid"],
         ["observedRevocationCheckedAt", new Date(Date.now() - 1000).toISOString()],
         ...(state === "unknown" ? [] : [["observedRevocationValidUntil", new Date(Date.now() + 3600000).toISOString()]])]),
-    ["observedRevocationRevision", String(++revision)],
+    ["observedRevocationRevision", String(rev ?? ++revision)],
     ...(reason ? [["observedRevocationReason", reason]] : []),
     ["observedRevocationPolicy", JSON.stringify({ v: 1, origins, ...(total === null ? {} : { endpoints: total }) })],
     ...addresses.map((value, index) => [`observedRevocationEndpoint${index + 1}`, value]),
@@ -171,6 +172,7 @@ async function openFromDashboard(page, ws, cn) {
   const hit = page.getByText(cn, { exact: true }).first();
   await hit.waitFor({ timeout: 20000 }).catch(() => {});
   if (!(await hit.count())) throw new Error(`${cn} is not listed on the token dashboard: ${await pageText(page)}`);
+  if (!(await hit.isVisible())) { await shot(page, "dashboard-hidden"); throw new Error(`${cn} not visible on the token dashboard; page: ${await pageText(page)}`); }
   await hit.click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
@@ -265,12 +267,13 @@ async function main() {
     await observe(w2.fx, a9, many, report("not_configured", { addresses: Array.from({ length: 8 }, (_, i) => endpoint({ host: `pki-many${i}-${tag()}.example` })), total: 40 }));
 
     const wideAgent = await makeAgent(w2.fx, { name: "Lab wide" });
+    const wideRev = ++revision;
     const wideCerts = [];
     for (let c = 0; c < 17; c += 1) {
       const cert = makeCert(`wide${c}-${tag()}`);
       wideCerts.push(cert);
       const addresses = Array.from({ length: 8 }, (_, i) => endpoint({ host: `pki-w${c}-${i}-${tag()}.example` }));
-      await observe(w2.fx, wideAgent, cert, report("not_configured", { addresses }));
+      await observe(w2.fx, wideAgent, cert, report("not_configured", { addresses, rev: wideRev }));
     }
 
     const hostileAgent = await makeAgent(w2.fx, { name: "Lab hostile" });
@@ -429,11 +432,12 @@ async function main() {
       await dialog.getByText("Failed to list revocation origins", { exact: true }).waitFor();
       assert.ok(!(await dialog.innerText()).includes("No agent has reported"), "500 shown as no agent");
       await shot(page, "error-500");
-      await dialog.getByRole("button", { name: "Refresh" }).click();
+      const refresh = () => dialog.getByTestId("revocation-origins").getByRole("button", { name: "Refresh", exact: true });
+      await refresh().click();
       await dialog.getByText("Could not load the revocation addresses.", { exact: true }).waitFor();
       assert.ok(!(await dialog.innerText()).includes("No agent has reported"), "network failure shown as no agent");
       await shot(page, "error-network");
-      await dialog.getByRole("button", { name: "Refresh" }).click();
+      await refresh().click();
       await dialog.getByTestId("revocation-origins").getByText("Addresses the agent may contact", { exact: false }).first().waitFor();
       await page.unroute("**/certops/revocation-origins*");
       return { calls, error500: "Failed to list revocation origins", errorNetwork: "Could not load the revocation addresses.", recovered: true };
@@ -476,6 +480,7 @@ async function main() {
       const page = w2Manager.page;
       const dialog = await openCertificate(page, w2Ws, hostile.cn);
       const panel = await panelFor(dialog);
+      if (!(await panel.locator("label.chakra-checkbox", { hasText: longHost }).count())) throw new Error(`long-path origin not listed; panel: ${(await panel.innerText()).slice(0, 900)}`);
       await panel.locator("label.chakra-checkbox", { hasText: longHost }).click();
       assert.equal(await page.evaluate(() => window.__xss ?? null), null, "Injected script executed");
       assert.equal(await dialog.locator("img").count(), 0, "An image element was rendered from an address");
@@ -499,6 +504,7 @@ async function main() {
       const page = w2Manager.page;
       const dialog = await openCertificate(page, w2Ws, hostile.cn);
       await dialog.getByRole("button", { name: "Review addresses" }).focus();
+      await page.keyboard.press("Enter");
       await dialog.getByTestId("revocation-origins").waitFor();
       let reachedCopy = false, leftDialog = false, steps = 0;
       for (let i = 0; i < 80 && !reachedCopy; i += 1) {
@@ -516,6 +522,7 @@ async function main() {
       const dialog = await openCertificate(w1Manager.page, w1Ws, shared.cn);
       const panel = await panelFor(dialog);
       const select = panel.getByLabel("Agent");
+      if (!(await select.count())) throw new Error(`no agent selector; panel: ${(await panel.innerText()).slice(0, 900)}`);
       await select.waitFor();
       await select.selectOption({ label: "Lab shared older" });
       await dialog.getByTestId("revocation-agent-older").getByText("This agent does not report addresses", { exact: true }).waitFor();
@@ -551,7 +558,8 @@ async function main() {
         tag: el.tagName, type: el.getAttribute("type"),
         name: el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].innerText.trim() : "") || el.innerText.trim() || el.getAttribute("title") || "",
       })));
-      assert.deepEqual(names.filter((n) => !n.name), [], "Controls without an accessible name");
+      const bad = await panel.evaluate((root) => [...root.querySelectorAll("input, button, [role=switch], [role=checkbox]")].filter((el) => !(el.getAttribute("aria-label") || (el.labels && el.labels[0] && el.labels[0].innerText.trim()) || el.innerText.trim() || el.getAttribute("title"))).map((el) => el.outerHTML.slice(0, 300)));
+      assert.deepEqual(bad, [], "Controls without an accessible name");
       return { controls: names.length, unnamed: 0 };
     });
 
