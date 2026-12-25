@@ -36,6 +36,7 @@ import { sanitizeWhatsAppTemplateVars } from "./shared/whatsappTemplateVars.js";
 import {
   resolveContactGroupsForAsset,
   canonicalLegacyContactGroupId,
+  defaultGroupTookOver,
   getWebhookNames,
   unionGroupsForThresholdWindow,
   unionContactIds,
@@ -116,12 +117,13 @@ function unionWebhookNames(groups) {
 
 function contactGroupAuditFields(assignedIds, resolvedGroups, contactGroups) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
-  const assignedId = canonicalLegacyContactGroupId(assignedIds);
-  const hasId = (group) => String(group?.id) === assignedId;
-  // The default group took over from a group that cannot alert anybody.
-  const replaced = groups.some(hasId) && !resolvedGroups.some(hasId);
+  const replaced = defaultGroupTookOver({
+    contactGroups,
+    assignedIds,
+    resolvedGroups,
+  });
   const contactGroupId =
-    (!replaced && assignedId) ||
+    (!replaced && canonicalLegacyContactGroupId(assignedIds)) ||
     (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const contactGroupName = contactGroupId
     ? groups.find((g) => String(g.id) === String(contactGroupId))?.name || null

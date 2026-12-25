@@ -313,22 +313,23 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(open[0].message).to.include("WhatsApp is not configured");
   });
 
+  const enforce = { RECIPIENT_VERIFICATION_MODE: "enforce" };
+  const confirm = (contactId) =>
+    TestUtils.execQuery(
+      `INSERT INTO contact_channel_verifications
+         (workspace_id, contact_id, channel, destination_normalized,
+          destination_fingerprint, status, verified_at, consent_at)
+       SELECT workspace_id, id, 'email', lower(details->>'email'), 'test',
+              'verified', NOW(), NOW()
+         FROM workspace_contacts WHERE id = $1`,
+      [contactId],
+    );
+
   it("sends nothing to a contact who has not confirmed", async () => {
     const s = await scenario("unconfirmed", {
       team: { emails: ["pending"] },
       fallback: { emails: ["confirmed", "stranger"] },
     });
-    const enforce = { RECIPIENT_VERIFICATION_MODE: "enforce" };
-    const confirm = (contactId) =>
-      TestUtils.execQuery(
-        `INSERT INTO contact_channel_verifications
-           (workspace_id, contact_id, channel, destination_normalized,
-            destination_fingerprint, status, verified_at, consent_at)
-         SELECT workspace_id, id, 'email', lower(details->>'email'), 'test',
-                'verified', NOW(), NOW()
-           FROM workspace_contacts WHERE id = $1`,
-        [contactId],
-      );
     await confirm(s.groups[1].email_contact_ids[0]);
     await queue(enforce);
     await deliver(enforce);
@@ -344,6 +345,44 @@ describe("Contact groups that cannot alert anybody", function () {
     await queue(enforce);
     await deliver(enforce);
     expect(mailedTo(s)).to.deep.equal(["confirmed", "pending"]);
+  });
+
+  it("sends an alert that nobody received once the default group can receive it", async () => {
+    const s = await scenario("released", {
+      team: { emails: ["waiting"] },
+      fallback: { emails: ["later"] },
+    });
+    const cycle = async () => {
+      await queue(enforce);
+      await deliver(enforce);
+      return (await alerts(s)).map((alert) => alert.status);
+    };
+    const block = (metadata) =>
+      TestUtils.execQuery(
+        `UPDATE alert_queue SET status = 'blocked', error_message = 'SMTP 550',
+                channels = '["email"]', metadata = $2 WHERE token_id = $1`,
+        [s.tokenId, metadata],
+      );
+    expect(await cycle()).to.deep.equal(["blocked"]);
+    expect(await cycle()).to.deep.equal(["blocked"]);
+    expect(mailedTo(s)).to.deep.equal([]);
+
+    // A default group that fails afterwards gets no endless second chances.
+    await confirm(s.groups[1].email_contact_ids[0]);
+    const [{ metadata }] = await rows(
+      "SELECT metadata FROM alert_queue WHERE token_id = $1",
+      [s.tokenId],
+    );
+    await block({ ...metadata, default_group_retry: true });
+    expect(await cycle()).to.deep.equal(["blocked"]);
+    await block({ ...metadata });
+    expect(await cycle()).to.deep.equal(["sent"]);
+    expect(mailedTo(s)).to.deep.equal(["later"]);
+
+    // Somebody has received it: not again, whatever its state says.
+    await block({ ...metadata });
+    expect(await cycle()).to.deep.equal(["blocked"]);
+    expect(mailedTo(s)).to.deep.equal(["later"]);
   });
 
   it("shows the asset as blocked when the default group cannot alert either", async () => {

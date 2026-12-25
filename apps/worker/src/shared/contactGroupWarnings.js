@@ -72,7 +72,13 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
       if (reason === "email_disabled") continue;
       const dedupeKey = `${CONTACT_GROUP_WARNING_TYPE}:${groupId}`;
       open.push(`${workspaceId} ${dedupeKey}`);
-      const routed = defaultId && !groups.has(defaultId);
+      let effect = "nobody is alerted.";
+      if (defaultId && !groups.has(defaultId)) {
+        effect = `its alerts go to the default contact group, ${nameOf(defaultId)}.`;
+      } else if (groupId !== defaultId) {
+        effect =
+          "nobody is alerted: the default contact group cannot receive alerts either.";
+      }
       await raiseOperationalNotification(client, {
         workspaceId,
         category: "delivery",
@@ -80,11 +86,7 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         severity: "warning",
         dedupeKey,
         title: `Contact group cannot receive alerts: ${nameOf(groupId)}`,
-        message: `${REASON_TEXT[reason]} ${
-          routed
-            ? `Its alerts go to the default contact group, ${nameOf(defaultId)}.`
-            : "The default contact group cannot receive them, so nobody is alerted."
-        }`,
+        message: `${REASON_TEXT[reason]} If an asset has no other working group, ${effect}`,
         metadata: { contact_group_id: groupId, reason },
       });
     }
@@ -96,4 +98,35 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         AND NOT (workspace_id::text || ' ' || dedupe_key = ANY($2::text[]))`,
     [CONTACT_GROUP_WARNING_TYPE, open],
   );
+}
+
+/**
+ * Sends a blocked alert to the default group, once, when nobody received it.
+ * The mark in the metadata keeps a delivery problem of the default group on the
+ * normal retries: without it, every discovery run would start them again.
+ */
+export async function retryBlockedAlertWithDefaultGroup(
+  client,
+  alertId,
+  channels,
+) {
+  const { rowCount } = await client.query(
+    `UPDATE alert_queue aq
+        SET status = 'pending', channels = $2, error_message = NULL,
+            attempts = 0, attempts_email = 0, attempts_webhooks = 0,
+            attempts_whatsapp = 0, next_attempt_at = NOW(), updated_at = NOW(),
+            metadata = COALESCE(aq.metadata, '{}'::jsonb)
+                       || '{"default_group_retry": true}'::jsonb
+      WHERE aq.id = $1 AND aq.status = 'blocked'
+        AND aq.delivery_claim_id IS NULL
+        AND NOT COALESCE(aq.metadata, '{}'::jsonb) ? 'default_group_retry'
+        AND COALESCE(aq.error_message, '') NOT ILIKE '%PLAN_LIMIT%'
+        AND NOT jsonb_path_exists(aq.channels, '$.** ? (@ == "sent")')
+        AND NOT EXISTS (
+          SELECT 1 FROM alert_delivery_log d
+           WHERE d.alert_queue_id = aq.id AND d.status = 'success'
+        )`,
+    [alertId, JSON.stringify(channels)],
+  );
+  return rowCount > 0;
 }

@@ -105,6 +105,18 @@ function resolveContactGroupsForAsset({
   return resolved;
 }
 
+/** Whether the workspace default stands in for groups that cannot alert anybody. */
+function defaultGroupTookOver({ contactGroups, assignedIds, resolvedGroups }) {
+  const groups = Array.isArray(contactGroups) ? contactGroups : [];
+  const own = normalizeAssignedGroupIds(assignedIds).filter((id) =>
+    groups.some((group) => String(group?.id) === id),
+  );
+  return (
+    own.length > 0 &&
+    !resolvedGroups.some((group) => own.includes(String(group.id)))
+  );
+}
+
 function validGroupThresholds(values) {
   if (!Array.isArray(values)) return [];
   const out = [];
@@ -247,6 +259,7 @@ export {
   canonicalLegacyContactGroupId,
   normalizeAssignedGroupIds,
   resolveContactGroupsForAsset,
+  defaultGroupTookOver,
   effectiveThresholds,
   groupFiresForWindow,
   unionGroupsForThresholdWindow,

@@ -16,6 +16,7 @@ import {
 import {
   resolveContactGroupsForAsset,
   canonicalLegacyContactGroupId,
+  defaultGroupTookOver,
   hasEmailContacts,
   hasWhatsAppContacts,
   hasWebhookNames,
@@ -28,6 +29,7 @@ import alertEligibility from "@tokentimer/alert-eligibility";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
 import {
   loadUnreachableGroups,
+  retryBlockedAlertWithDefaultGroup,
   syncContactGroupWarnings,
 } from "./shared/contactGroupWarnings.js";
 
@@ -83,12 +85,13 @@ function channelsFromGroups(groups, { emailEnabled, webhookUrls }) {
 
 function contactGroupAuditFields(assignedIds, resolvedGroups, contactGroups) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
-  const assignedId = canonicalLegacyContactGroupId(assignedIds);
-  const hasId = (group) => String(group?.id) === assignedId;
-  // The default group took over from a group that cannot alert anybody.
-  const replaced = groups.some(hasId) && !resolvedGroups.some(hasId);
+  const replaced = defaultGroupTookOver({
+    contactGroups,
+    assignedIds,
+    resolvedGroups,
+  });
   const contactGroupId =
-    (!replaced && assignedId) ||
+    (!replaced && canonicalLegacyContactGroupId(assignedIds)) ||
     (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const contactGroupName = contactGroupId
     ? groups.find((g) => String(g.id) === String(contactGroupId))?.name || null
@@ -424,6 +427,38 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
               updated++;
             }
           }
+        } else if (
+          existing.status === "blocked" &&
+          channels.length > 0 &&
+          defaultGroupTookOver({
+            contactGroups: t.contact_groups,
+            assignedIds,
+            resolvedGroups,
+          }) &&
+          (await retryBlockedAlertWithDefaultGroup(
+            client,
+            existing.id,
+            channels,
+          ))
+        ) {
+          updated++;
+          await writeAudit(client, {
+            subjectUserId: t.user_id,
+            action: "ALERT_CHANNELS_UPDATED",
+            targetId: t.token_id,
+            workspaceId: t.workspace_id,
+            metadata: {
+              alert_id: existing.id,
+              alert_key: alertKey,
+              alertKey,
+              from: existing.channels,
+              to: channels,
+              workspace_name: t.workspace_name,
+              token_name: t.token_name,
+              contact_group_id: contactGroupId,
+              contact_group_name: contactGroupName,
+            },
+          });
         } else if (existing.status === "sent") {
           // Alert was already sent successfully - skip to prevent duplicates
           skipped++;
