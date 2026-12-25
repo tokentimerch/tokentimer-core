@@ -11767,8 +11767,10 @@ paths:
         `contactGroupIds` wins over `contactGroupId` when both are sent.
         Send `contactGroupIds: []` or `contactGroupId: null` to clear
         back to the workspace default. At least one field is required.
-        New certificates the agent discovers start with its contact groups;
-        changing them does not reassign certificates already in the inventory.
+        New certificates the agent discovers start with its contact groups
+        that still have a recipient, or with the workspace default when there
+        is none. Changing the groups does not reassign certificates already in
+        the inventory.
         Recorded as a CERTOPS_AGENT_ALERT_SETTINGS_UPDATED audit event.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"

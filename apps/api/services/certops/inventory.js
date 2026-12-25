@@ -23,6 +23,10 @@ const {
   loadAssignedGroupIds,
   replaceAssetContactGroups,
 } = require("../../src/shared/replaceAssetContactGroups");
+const {
+  getWebhookNames,
+  unionContactIds,
+} = require("../../src/shared/contactGroups");
 
 const CERTOPS_CERTIFICATE_NOT_FOUND = "CERTOPS_CERTIFICATE_NOT_FOUND";
 const CERTOPS_CERTIFICATE_RETIRE_REASON_INVALID =
@@ -788,10 +792,51 @@ async function existingCertOpsToken(client, certificate, options, domains) {
 }
 
 /**
+ * Groups that still have somebody to alert: a contact of the workspace with an
+ * address for its channel, or a webhook of the workspace. Alerting switches such
+ * as email_alerts_enabled are the operator's choice, so they play no part here.
+ */
+async function groupsWithRecipient(client, { workspaceId, groups, webhooks }) {
+  const contactIds = [
+    ...unionContactIds(groups, "email_contact_ids"),
+    ...unionContactIds(groups, "whatsapp_contact_ids"),
+  ].map((id) => String(id).toLowerCase());
+  const contacts =
+    contactIds.length > 0
+      ? await client.query(
+          `SELECT id::text AS id,
+                  COALESCE(BTRIM(details->>'email'), '') <> '' AS email,
+                  COALESCE(BTRIM(phone_e164), '') <> '' AS whatsapp
+             FROM workspace_contacts
+            WHERE workspace_id = $1 AND id::text = ANY($2::text[])`,
+          [workspaceId, contactIds],
+        )
+      : { rows: [] };
+  const idsWith = (channel) =>
+    new Set(contacts.rows.filter((row) => row[channel]).map((row) => row.id));
+  const emailIds = idsWith("email");
+  const whatsappIds = idsWith("whatsapp");
+  const webhookNames = new Set(
+    (Array.isArray(webhooks) ? webhooks : [])
+      .map((webhook) => String(webhook?.name || "").trim())
+      .filter(Boolean),
+  );
+  const listed = (ids, known) =>
+    Array.isArray(ids) && ids.some((id) => known.has(String(id).toLowerCase()));
+  return groups.filter(
+    (group) =>
+      listed(group.email_contact_ids, emailIds) ||
+      listed(group.whatsapp_contact_ids, whatsappIds) ||
+      getWebhookNames(group).some((name) => webhookNames.has(name)),
+  );
+}
+
+/**
  * Contact groups a token takes from the agent that first reported its
  * certificate. Membership is read from the database for the authenticated agent
- * row, never from the observation. Groups deleted from the workspace are left
- * out; an empty result means the workspace default.
+ * row, never from the observation. Groups that were deleted from the workspace,
+ * or that have no recipient left, are left out: with one of them the certificate
+ * would alert nobody. An empty result means the workspace default.
  *
  * Contact groups are JSONB entries without a foreign key. The share lock makes a
  * concurrent settings change wait for this transaction, so its cleanup of
@@ -807,16 +852,19 @@ async function contactGroupIdsFromAgent(client, { workspaceId, agentRowId }) {
   if (assignedIds.length === 0) return [];
 
   const settings = await client.query(
-    "SELECT contact_groups FROM workspace_settings WHERE workspace_id = $1 FOR SHARE",
+    "SELECT contact_groups, webhook_urls FROM workspace_settings WHERE workspace_id = $1 FOR SHARE",
     [workspaceId],
   );
   const groups = settings.rows[0]?.contact_groups;
-  const currentIds = new Set(
-    (Array.isArray(groups) ? groups : [])
-      .filter((group) => group?.id != null)
-      .map((group) => String(group.id)),
-  );
-  return assignedIds.filter((id) => currentIds.has(id));
+  const usable = await groupsWithRecipient(client, {
+    workspaceId,
+    groups: (Array.isArray(groups) ? groups : []).filter(
+      (group) => group?.id != null && assignedIds.includes(String(group.id)),
+    ),
+    webhooks: settings.rows[0]?.webhook_urls,
+  });
+  const usableIds = new Set(usable.map((group) => String(group.id)));
+  return assignedIds.filter((id) => usableIds.has(id));
 }
 
 async function ensureManagedCertificateToken(
