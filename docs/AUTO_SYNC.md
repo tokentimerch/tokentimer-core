@@ -50,6 +50,8 @@ Use **Manage auto-sync** to review or edit a saved connection. Disabled configur
 - **Sync queued**: a run is already active. All requests made meanwhile share one run, which starts when it ends.
 - **Sync running**: the worker has started the run. Its **Run ID** also appears in **Recent runs**, followed by the result.
 
+You can close the window. When you open it again, it shows the progress of your request.
+
 After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check. Check the worker for your installation:
 
 - **Compose**: `worker-auto-sync` must be running.
