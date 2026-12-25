@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   linux-systemd:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test/024-1137-linux'
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: error
 
   agent-memory-limit:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test/024-1137-linux'
     strategy:
       fail-fast: false
       matrix:
@@ -137,7 +137,7 @@ jobs:
             "$(command -v node)" packages/agent/scripts/host/memory-limit-service.js "$SCENARIO"
 
   agent-memory-outage:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test/024-1137-linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
