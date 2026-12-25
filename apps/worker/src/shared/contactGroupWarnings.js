@@ -5,7 +5,7 @@ import { normalizeAssignedGroupIds } from "./contactGroups.js";
 export const CONTACT_GROUP_WARNING_TYPE = "contact_group_unreachable";
 
 const REASON_TEXT = {
-  no_recipient: "It has no contact and no webhook left.",
+  no_recipient: "It has no contact or webhook that can receive alerts.",
   whatsapp_unavailable:
     "It has only WhatsApp contacts, and WhatsApp is not configured.",
   recipients_not_confirmed:

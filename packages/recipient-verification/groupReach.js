@@ -14,6 +14,12 @@ async function whatsAppConfigured(client, env = process.env) {
   if (env.NODE_ENV === "test" || env.WHATSAPP_DRY_RUN === "true") return true;
   const envAuth = Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN);
   if (envAuth && env.TWILIO_WHATSAPP_FROM) return true;
+  // A deployment without System Settings only uses the environment. Checked
+  // first, because a failed query would abort the caller's transaction.
+  const table = await client.query(
+    "SELECT to_regclass('system_settings') IS NOT NULL AS present",
+  );
+  if (table.rows[0]?.present !== true) return false;
   const { rows } = await client.query(
     `SELECT COALESCE(twilio_account_sid, '') <> ''
               AND COALESCE(twilio_auth_token_encrypted, '') <> '' AS auth,

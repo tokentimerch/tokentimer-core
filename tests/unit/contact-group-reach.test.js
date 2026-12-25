@@ -30,13 +30,22 @@ const ENV_KEYS = [
   "SESSION_SECRET",
 ];
 
-function clientWith({ confirmed = [], twilio = null, verification = null } = {}) {
+function clientWith({
+  confirmed = [],
+  twilio = null,
+  verification = null,
+  systemSettings = true,
+} = {}) {
   const queries = [];
   return {
     queries,
     query: async (sql, params) => {
       queries.push(sql);
+      if (sql.includes("to_regclass('system_settings')")) {
+        return { rows: [{ present: systemSettings }] };
+      }
       if (sql.includes("FROM system_settings")) {
+        assert.ok(systemSettings, "reads a table that does not exist");
         return { rows: [{ auth: Boolean(twilio), sender: Boolean(twilio) }] };
       }
       if (sql.includes("phone_e164 AS whatsapp")) {
@@ -106,6 +115,10 @@ describe("contact groups that cannot alert anybody", () => {
     assert.equal(
       await reach(clientWith({ twilio: true }), group, { whatsapp: false }),
       "whatsapp_unavailable",
+    );
+    assert.equal(
+      await whatsAppConfigured(clientWith({ systemSettings: false })),
+      false,
     );
     process.env.TWILIO_ACCOUNT_SID = "AC-test";
     process.env.TWILIO_AUTH_TOKEN = "test-value";
