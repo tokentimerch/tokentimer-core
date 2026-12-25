@@ -120,7 +120,7 @@ cfg daily good-token '{}' false | tee "$EV/config-daily-$BASE_TAG.txt"
 CFG_DAILY="$(sed '$d' "$EV/config-daily-$BASE_TAG.txt" | jq -r '.id // .config.id')"
 cfg disabled good-token '{}' false | tee "$EV/config-disabled-$BASE_TAG.txt"
 CFG_DISABLED="$(sed '$d' "$EV/config-disabled-$BASE_TAG.txt" | jq -r '.id // .config.id')"
-cfg filtered good-token '{"filterRules":[{"field":"name","action":"exclude","match":"exact","value":"skip-me"}]}' true | tee "$EV/config-filtered-$BASE_TAG.txt"
+cfg filtered good-token '{"filterRules":[{"field":"name","action":"exclude","matchType":"exact","value":"skip-me"}]}' true | tee "$EV/config-filtered-$BASE_TAG.txt"
 cfg failing bad-token '{}' false | tee "$EV/config-failing-$BASE_TAG.txt"
 CFG_FAILING="$(sed '$d' "$EV/config-failing-$BASE_TAG.txt" | jq -r '.id // .config.id')"
 
@@ -134,13 +134,15 @@ for _ in $(seq 1 60); do
   sleep 10
 done
 log "first run status: ${STATUS:-none}"
+psql_q "SELECT to_jsonb(r)::text FROM auto_sync_runs r" > "$EV/first-runs-'$BASE_TAG'.txt" || true
+psql_q "SELECT connection_key, last_sync_error FROM auto_sync_configs" | tee "$EV/config-errors-$BASE_TAG.txt" || true
 
 # ---------------------------------------------------------- pending request
 step "4. Pending request on $BASE_TAG, then upgrade"
 dc stop worker-auto-sync
 post "/api/v1/workspaces/$WS/auto-sync/$CFG_DAILY/run" '{}' | tee "$EV/run-pending-$BASE_TAG.txt"
 psql_q "SELECT (to_jsonb(c) - 'credentials_encrypted')::text FROM auto_sync_configs c ORDER BY id" > "$EV/pre-configs.txt"
-psql_q "SELECT id, config_id_snapshot, generation, status FROM auto_sync_runs ORDER BY config_id_snapshot, generation" > "$EV/pre-runs.txt"
+psql_q "SELECT to_jsonb(r)::text FROM auto_sync_runs r ORDER BY config_id_snapshot, generation" > "$EV/pre-runs.txt"
 psql_q "SELECT count(*) FROM assets" > "$EV/pre-assets-count.txt" || true
 PENDING_T0="$(date +%s)"
 
@@ -175,7 +177,7 @@ done
 echo "pending request finished after $(( $(date +%s) - PENDING_T0 )) s, latest status ${STATUS:-none}" | tee "$EV/pending-after-upgrade.txt"
 
 psql_q "SELECT (to_jsonb(c) - 'credentials_encrypted')::text FROM auto_sync_configs c ORDER BY id" > "$EV/post-configs.txt"
-psql_q "SELECT id, config_id_snapshot, generation, status FROM auto_sync_runs ORDER BY config_id_snapshot, generation" > "$EV/post-runs.txt"
+psql_q "SELECT to_jsonb(r)::text FROM auto_sync_runs r ORDER BY config_id_snapshot, generation" > "$EV/post-runs.txt"
 step "5. Comparison of the auto-sync tables before and after"
 echo "--- configurations: diff pre vs post (expected: only pending/run fields)"
 diff "$EV/pre-configs.txt" "$EV/post-configs.txt" | tee "$EV/diff-configs.txt" || true
