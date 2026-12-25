@@ -19,7 +19,7 @@ Removing system admin access also removes the workspace access it added. People 
 | Action | Viewer | Manager | Owner |
 |--|--|--|--|
 | Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
-| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details | Yes | Yes |
+| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details or assistant connections and reads | Yes | Yes |
 | Open the **Audit** page and export audit events | No | Yes | Yes |
 | See deployment paths and agent log text | No | Yes | Yes |
 | Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |

@@ -705,6 +705,31 @@ describe('Dashboard page smoke tests', () => {
     expectTextPresent(/Active: ttsk_new/);
   });
 
+  it('shows which tool an assistant used and how it connected', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    const event = (id, action, metadata) => ({
+      id,
+      action,
+      occurred_at: '2026-01-01T00:00:00.000Z',
+      actor_display_name: 'Test User',
+      metadata: { connection_id: 'conn-1', transport: 'oauth', ...metadata },
+    });
+    alertGetAuditEventsMock.mockResolvedValue([
+      event(1, 'OPERATOR_CONNECTION_INITIALIZED', { handshake: 'initialize' }),
+      event(2, 'OPERATOR_READ_ACTIVITY', { tool: 'tt_list_tokens' }),
+      event(3, 'UNRELATED_ACTION', { transport: 'dcom' }),
+    ]);
+
+    renderWithProviders(<Audit {...baseProps} />);
+
+    await waitFor(() => expectTextPresent(/Tool: tt_list_tokens/));
+    expectTextPresent(/Handshake: initialize/);
+    expectTextPresent(/Transport: oauth/);
+    expect(screen.queryByText(/dcom/)).not.toBeInTheDocument();
+  });
+
   it('shows organization scope for system admins on Audit route', async () => {
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'viewer' }],
