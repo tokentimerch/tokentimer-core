@@ -462,7 +462,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
       "member",
     ]);
 
-    const claim = queryLog.find(({ text }) => text.includes("WITH claimed AS"));
+    const claim = queryLog.find(({ text }) => text.includes("claimed AS ("));
     assert.deepStrictEqual(claim.params, ["user-alias", inviteId, "member+tag@example.com"]);
     assert.match(claim.text, /DELETE FROM workspace_invitations\s+WHERE id = \$2 AND email = \$3 AND accepted_at IS NULL/);
     assert.match(claim.text, /INSERT INTO workspace_memberships[\s\S]*claimed\.role/);
@@ -521,7 +521,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
     assert.equal(audits.length, 1);
     assert.equal(audits[0].workspaceId, "invited-workspace");
     assert.equal(queryLog.length, 2);
-    assert.ok(queryLog[1].text.includes("WITH claimed AS"));
+    assert.ok(queryLog[1].text.includes("claimed AS ("));
   });
 
   it("audits a granted invitation before a later claim fails", async () => {
@@ -529,7 +529,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
     const events = [];
     const pool = {
       async query(sql, params) {
-        if (sql.includes("WITH claimed AS")) {
+        if (sql.includes("claimed AS (")) {
           const inviteId = params[1];
           events.push("claim:" + inviteId);
           if (inviteId === "second") throw new Error("database unavailable");
