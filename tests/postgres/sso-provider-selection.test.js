@@ -516,6 +516,13 @@ it("keeps full access when the system admin role is given during sign-in", () =>
     assert.deepEqual(await access(), mappedOnly);
   }));
 
+it("gives only mapped access when nothing grants the system admin role any more", () =>
+  withSystemAdminProvider(36, ["team"], async ({ resolve, apply, access }) => {
+    await pool.query("UPDATE users SET is_admin = TRUE, is_admin_manual = FALSE WHERE id = 36");
+    await apply(await resolve());
+    assert.deepEqual(await access(), mappedOnly);
+  }));
+
 function adminProviderRoutes(t, query = pool.query.bind(pool)) {
   const express = require("node:module").createRequire(require.resolve("../../apps/api/package.json"))("express");
   const apiPool = require("../../apps/api/db/database").pool;

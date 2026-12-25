@@ -230,12 +230,10 @@ async function applyResolution({
     adminRevokeSkippedLastAdmin = adminSync.skippedLastAdmin;
     promotedSystemAdmin = adminSync.isAdmin === true;
     if (resolution.effectiveSystemAdmin !== true) {
-      // The role may have been given since the mappings were read.
-      const { rows } = await client.query(
-        "SELECT is_admin FROM users WHERE id = $1 FOR SHARE",
-        [userId],
-      );
-      promotedSystemAdmin = rows?.[0]?.is_admin === true;
+      // The role may have been given since the mappings were read. Lock first,
+      // so that a change committed meanwhile is visible.
+      await client.query("SELECT is_admin FROM users WHERE id = $1 FOR SHARE", [userId]);
+      promotedSystemAdmin = await hasPersistentSystemAdminAccess(client, userId);
     }
 
     // The role may have been removed since the mappings were read.
