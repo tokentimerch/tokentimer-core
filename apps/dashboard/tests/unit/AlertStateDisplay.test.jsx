@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import AlertStateDisplay, {
   AlertEligibilityOverview,
   AlertUpcomingSection,
+  contactGroupWarning,
   getUpcomingThresholds,
   sortEligibilityRecords,
 } from '../../src/components/AlertStateDisplay.jsx';
@@ -24,6 +25,57 @@ function renderDisplay(alertState, props = {}) {
 }
 
 describe('AlertStateDisplay', () => {
+  it('says why nobody is alerted instead of calling the asset quiet', () => {
+    const eligibility = {
+      status: 'blocked',
+      reason: 'no_eligible_channels',
+      effective_threshold: 7,
+      days_until_expiry: 5,
+      contact_group_id: 'web',
+      contact_group_name: 'Web team',
+      unreachable_contact_group: {
+        id: 'web',
+        name: 'Web team',
+        reason: 'no_recipient',
+      },
+    };
+    renderDisplay({ eligibility });
+    const panel = within(screen.getByTestId('alert-eligibility'));
+    expect(panel.getByText('Blocked')).toBeInTheDocument();
+    expect(
+      panel.getByText(
+        'Contact group Web team has no contact or webhook left. Nobody can be alerted.'
+      )
+    ).toBeInTheDocument();
+    expect(contactGroupWarning({ status: 'blocked' })).toBe(
+      'No contact group is set.'
+    );
+    expect(contactGroupWarning({ status: 'due' })).toBeNull();
+  });
+
+  it('keeps the warning visible while the default group takes over', () => {
+    renderDisplay({
+      eligibility: {
+        status: 'due',
+        reason: 'threshold_reached',
+        effective_threshold: 7,
+        days_until_expiry: 5,
+        contact_group_id: 'ops',
+        contact_group_name: 'Operations',
+        unreachable_contact_group: {
+          id: 'web',
+          name: 'Web team',
+          reason: 'recipients_not_confirmed',
+        },
+      },
+    });
+    expect(
+      screen.getByText(
+        'Contact group Web team has no contact who confirmed their address. Alerts go to the default group, Operations.'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('labels a blocked WhatsApp attempt accurately after email delivered', () => {
     renderDisplay({ eligibility: { status: 'due', effective_threshold: 1, days_until_expiry: 1 },
       delivery: { status: 'partial', latest_attempt: { id: 103, channel: 'whatsapp', status: 'failed',
