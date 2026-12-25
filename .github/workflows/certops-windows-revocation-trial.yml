@@ -174,6 +174,9 @@ jobs:
             "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
+          } catch {
+            "::error::$($_.Exception.Message -replace '\r?\n', '%0A') at line $($_.InvocationInfo.ScriptLineNumber)"
+            throw
           } finally {
             foreach ($process in $started) { if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }
             Get-Process -Name node, cmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$env:RUNNER_TEMP*" -or $_.Path -like '*\nodejs\*' } | Out-Null

@@ -460,5 +460,7 @@ module.exports = { main };
 if (require.main === module) main().catch((error) => {
   // Undici reports network failures only through their cause.
   console.error(error.message, error.cause ? `cause: ${error.cause.code || ""} ${error.cause.message || error.cause}` : "");
+  const place = String(error.stack || "").split("\n").filter((line) => line.includes("certops-windows-revocation")).slice(0, 2).map((line) => line.trim()).join(" ");
+  console.log(`::error::${`${error.message} ${place}`.slice(0, 1800).replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A")}`);
   process.exitCode = 1;
 });
