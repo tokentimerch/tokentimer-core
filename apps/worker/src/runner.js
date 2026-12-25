@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
-import { databaseFailureMetadata, pool } from "./db.js";
+import { pool } from "./db.js";
+import { databaseFailureMetadata } from "./db-failure.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";

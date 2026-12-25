@@ -1,6 +1,7 @@
 import pg from "pg";
 import fs from "fs";
 import { createRequire } from "module";
+import { recordConnectionFailure } from "./db-failure.js";
 
 const require = createRequire(import.meta.url);
 try {
@@ -48,17 +49,9 @@ export const pool = new Pool({
   connectionTimeoutMillis: 10000,
 });
 
-const refusedConnections = new WeakSet();
-
-export function databaseFailureMetadata(error) {
-  return refusedConnections.has(error)
-    ? { failureCode: "DB_CONNECTION_REFUSED" }
-    : {};
-}
-
 export async function withClient(fn) {
   const client = await pool.connect().catch((error) => {
-    if (error?.code === "ECONNREFUSED") refusedConnections.add(error);
+    recordConnectionFailure(error);
     throw error;
   });
   try {

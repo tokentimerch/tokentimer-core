@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import winston from "winston";
 import logScrubber from "@tokentimer/log-scrub";
-import { databaseFailureMetadata } from "./db.js";
+import { databaseFailureMetadata } from "./db-failure.js";
 import { cLogError } from "./metrics.js";
 
 const { sanitizeLogRecord } = logScrubber;
