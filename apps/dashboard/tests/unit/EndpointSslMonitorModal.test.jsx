@@ -1,16 +1,17 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import EndpointSslMonitorModal from '../../src/components/EndpointSslMonitorModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
-const { listMonitors, postRequest, showSuccessMessage, breakpoint } =
+const { listMonitors, postRequest, showSuccessMessage, breakpoint, toastError } =
   vi.hoisted(() => ({
     listMonitors: vi.fn(),
     postRequest: vi.fn(),
     showSuccessMessage: vi.fn(),
     breakpoint: vi.fn(),
+    toastError: vi.fn(),
   }));
 
 vi.mock('@chakra-ui/react', async importOriginal => ({
@@ -22,16 +23,22 @@ vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => ({ workspaceId: 'ws-1' }),
 }));
 
-vi.mock('../../src/utils/apiClient', () => ({
+vi.mock('../../src/utils/apiClient', async importOriginal => ({
+  getRequestReference: (await importOriginal()).getRequestReference,
   default: { get: listMonitors, post: postRequest },
   showSuccessMessage,
 }));
 
+vi.mock('react-hot-toast', () => ({ default: { error: toastError } }));
+
 beforeEach(() => {
+  toastError.mockClear();
   postRequest.mockReset();
   listMonitors.mockReset();
   showSuccessMessage.mockClear();
 });
+
+const requestReference = '0b9a286d-fae1-4871-9aff-e57f3d09f1a4';
 
 const monitor = {
   id: 'monitor-1',
@@ -118,7 +125,11 @@ describe.each([
     async (_monitoring, healthEnabled, description) => {
       renderMonitor({ health_check_enabled: healthEnabled });
       postRequest.mockRejectedValueOnce({
-        response: { status: 403, data: { code: 'OUTBOUND_POLICY_DENIED' } },
+        response: {
+          status: 403,
+          data: { code: 'OUTBOUND_POLICY_DENIED' },
+          headers: { 'x-request-id': requestReference },
+        },
       });
 
       expect(await screen.findByText('healthy')).toBeVisible();
@@ -133,7 +144,22 @@ describe.each([
       expect(blockedCheck).toHaveAccessibleDescription(description);
       expect(blockedCheck).toBeDisabled();
       expectHealthVisible(!healthEnabled);
+      expect(toastError).toHaveBeenCalledWith(
+        expect.stringContaining(`Request reference ${requestReference}.`)
+      );
     }
+  );
+});
+
+it('gives a recovery step when the endpoint check has no HTTP response', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  postRequest.mockRejectedValueOnce(new Error('Network error'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      'Health check failed. Check your connection to TokenTimer, then try again.'
+    )
   );
 });
 

@@ -54,6 +54,22 @@ If the message is missing, use the first matching row.
 
 If the queue stops moving, check the discovery and delivery workers. In Compose, run `docker compose logs --tail 100 worker-discovery worker-delivery` in the Compose directory. In Kubernetes, check the latest Jobs for both CronJobs. Remove sensitive data before sharing logs. [More delivery checks](https://tokentimer.ch/docs/self-hosted/alerts/delivery#control-center)
 
+### Find the logs for a reference
+
+Copy the **Alert reference** from the failed entry in the asset's **Alerting and alert history**. If an API operation fails, copy its request reference. Include the workspace and time when you ask your administrator to investigate.
+
+From the directory and Compose project used for installation, load the API and worker logs for the last hour. Adjust the time range to include the event.
+
+```sh
+docker compose logs --since 1h api worker-discovery worker-delivery worker-endpoint-check worker-weekly-digest
+```
+
+- For a request reference, search the API logs for the exact `correlationId`. If you requeued delivery, use the matching `alertId` or `alertIds` to find the subsequent worker entries.
+- For an alert reference, match the exact `alertId` in discovery and delivery logs. Use the `runId` on each matching line to find the rest of that run. Compare the statuses and times to distinguish the failed attempt from a later retry.
+- For a monitor reference, match `monitorId` and the check time. If the check queued a notification, follow its `alertId` in delivery logs. For a weekly digest, use the workspace ID, week start date, and channel to locate its `runId`. Match `digestRecipientId` to follow the same digest delivery across runs.
+
+On Kubernetes, use the API pod logs and the retained worker Job logs for the same time range. Share the references and relevant redacted lines with the administrator.
+
 ## Continue
 
 Delete the sample first. Then remove only the temporary group and contact you created, if nothing else uses them. Keep the default group.

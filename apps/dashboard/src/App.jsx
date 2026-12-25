@@ -6071,6 +6071,7 @@ function DashboardView({
       </DashboardShell>
 
       <EndpointSslMonitorModal
+        showDiagnostics={!isViewer}
         isOpen={isDomainModalOpen}
         onClose={onDomainModalClose}
         contactGroups={contactGroups}

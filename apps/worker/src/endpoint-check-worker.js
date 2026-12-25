@@ -11,7 +11,7 @@ import { isAllowedOutboundUrl, OUTBOUND_POLICY_DENIED } from "@tokentimer/config
 import { pool, withClient } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
-import { logger } from "./logger.js";
+import { logger, runWorkerJob } from "./logger.js";
 import tls from "tls";
 import https from "https";
 import http from "http";
@@ -152,15 +152,16 @@ async function queueEndpointAlert(
   health,
   transitionType,
 ) {
-  const { id, url, token_id, workspace_id } = domain;
+  const { id, token_id, workspace_id } = domain;
+  const monitorRef = { monitorId: id, workspaceId: workspace_id };
   if (!token_id) {
-    logger.warn(`Skipping endpoint alert for ${url}: no linked token`);
+    logger.warn("Skipping endpoint alert without a linked asset", monitorRef);
     return;
   }
 
   try {
-    const parsedUrl = new URL(url);
-    const hostname = parsedUrl.hostname;
+    // Keep malformed legacy monitor URLs from creating an alert.
+    new URL(domain.url);
 
     const downKey = `endpoint_health:${id}:down`;
     const recoveredKey = `endpoint_health:${id}:recovered`;
@@ -180,9 +181,7 @@ async function queueEndpointAlert(
       if (sentDown.rows.length === 0) {
         // "down" was never delivered (recovered before threshold or still pending)
         // No point telling the user it recovered if they were never told it was down
-        logger.info(
-          `Skipping recovery alert for ${hostname}: down alert was never delivered`,
-        );
+        logger.info("Skipping recovery alert because the down alert was never delivered", monitorRef);
         return;
       }
       // Also clean up any previous "recovered" row so we can insert a fresh one
@@ -273,9 +272,9 @@ async function queueEndpointAlert(
 
     if (channels.length === 0) return;
 
-    await client.query(
+    const inserted = await client.query(
       `INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, channels, status)
-       VALUES ($1, $2, $3, $4, CURRENT_DATE, $5::jsonb, 'pending')`,
+       VALUES ($1, $2, $3, $4, CURRENT_DATE, $5::jsonb, 'pending') RETURNING id`,
       [
         userId,
         token_id,
@@ -285,18 +284,17 @@ async function queueEndpointAlert(
       ],
     );
 
-    logger.info(`Queued endpoint ${transitionType} alert for ${hostname}`, {
-      alertKey,
-      channels,
-    });
-  } catch (alertErr) {
-    logger.error(`Failed to queue endpoint alert for ${url}`, {
-      error: alertErr.message,
-    });
+    return inserted.rows[0].id;
+  } catch {
+    logger.error("Failed to queue endpoint alert", monitorRef);
   }
 }
 
-async function runEndpointChecks() {
+function runEndpointChecks() {
+  return runWorkerJob("endpoint-check", checkDueEndpoints);
+}
+
+async function checkDueEndpoints() {
   logger.info("Endpoint check worker started");
 
   // Owner identity for this run's claims. Lease renewals and releases are
@@ -382,6 +380,7 @@ async function runEndpointChecks() {
     // transaction, so a later domain cannot roll back an earlier result.
     for (const domain of claimedMonitors) {
       const { id, url, health_check_enabled } = domain;
+      const monitorRef = { monitorId: id, workspaceId: domain.workspace_id };
 
       // Owner-scoped per-row lease renewal: the batch-wide lease taken at
       // claim time can expire before later rows are reached (each row's
@@ -400,28 +399,26 @@ async function runEndpointChecks() {
           RETURNING id`,
           [id, claimId, CHECK_CLAIM_LEASE_MS],
         );
-      } catch (renewErr) {
-        logger.warn(`Failed to renew check claim for ${url}, skipping`, {
-          error: renewErr.message,
-        });
+      } catch {
+        logger.warn("Failed to renew endpoint check claim", monitorRef);
         continue;
       }
       if (renewed.rows.length === 0) {
         logger.warn(
-          `Skipping monitor ${url}: another worker took over the expired claim`,
-          { monitorId: id },
+          "Skipping monitor because another worker took over the expired claim",
+          monitorRef,
         );
         continue;
       }
 
-      logger.info(`Checking endpoint: ${url}`);
+      logger.info("Checking endpoint", monitorRef);
 
       let deferredByPolicy = false;
       try {
         const parsedUrl = new URL(url);
         if (!isAllowedOutboundUrl(parsedUrl, { proxyMode: health_check_enabled ? "node" : "direct" })) {
           deferredByPolicy = true;
-          logger.warn("Endpoint check skipped by outbound policy", { monitorId: id, code: OUTBOUND_POLICY_DENIED });
+          logger.warn("Endpoint check skipped by outbound policy", { ...monitorRef, code: OUTBOUND_POLICY_DENIED });
           continue;
         }
 
@@ -457,17 +454,15 @@ async function runEndpointChecks() {
               if (!persisted) continue;
               domain.token_id = persisted.tokenId;
             }
-          } catch (sslErr) {
-            logger.warn(`SSL check failed for ${url}`, {
-              error: sslErr.message,
-            });
+          } catch {
+            logger.warn("Endpoint TLS check failed", monitorRef);
           }
         }
 
         // 2. Health check
         if (health_check_enabled) {
           const health = await checkHealth(url);
-          await withOwnedEndpointResult(
+          const result = await withOwnedEndpointResult(
             client,
             domain,
             claimId,
@@ -508,49 +503,28 @@ async function runEndpointChecks() {
               const transitionedUp =
                 prevStatus && prevStatus !== "healthy" && isHealthy;
 
-              if (transitionedDown) {
-                logger.warn(
-                  `Endpoint TRANSITION healthy -> ${health.status}: ${url}`,
-                  {
-                    statusCode: health.statusCode,
-                    error: health.error,
-                  },
-                );
-                await queueEndpointAlert(
-                  client,
-                  liveDomain,
-                  health.status,
-                  health,
-                  "down",
-                );
-              } else if (transitionedUp) {
-                logger.info(`Endpoint RECOVERED: ${url}`);
-                await queueEndpointAlert(
-                  client,
-                  liveDomain,
-                  "healthy",
-                  health,
-                  "recovered",
-                );
-              } else if (!isHealthy) {
-                logger.debug(
-                  `Endpoint still unhealthy: ${url} (failure ${newFailures})`,
-                  {
-                    status: health.status,
-                    statusCode: health.statusCode,
-                  },
-                );
-              }
-              return true;
+              const transition = transitionedDown ? "down" : transitionedUp ? "recovered" : null;
+              const alertId = transition
+                ? await queueEndpointAlert(client, liveDomain, health.status, health, transition)
+                : null;
+              return { alertId, transition };
             },
           );
+          if (result) {
+            logger.log(health.status === "healthy" ? "info" : "warn", "Endpoint health status saved", {
+              ...monitorRef,
+              status: health.status,
+              statusCode: health.statusCode,
+            });
+            if (result.alertId) {
+              logger.info("Endpoint alert queued", { ...monitorRef, ...result });
+            }
+          }
         }
       } catch (domainErr) {
-        logger.error(`Endpoint check failed for ${url}`, {
-          error: domainErr.message,
-        });
+        logger.error("Endpoint check failed", monitorRef);
 
-        await withOwnedEndpointResult(
+        const alertId = await withOwnedEndpointResult(
           client,
           domain,
           claimId,
@@ -580,7 +554,7 @@ async function runEndpointChecks() {
               prevStatus &&
               prevStatus === "healthy"
             ) {
-              await queueEndpointAlert(
+              return queueEndpointAlert(
                 client,
                 liveDomain,
                 "error",
@@ -592,9 +566,12 @@ async function runEndpointChecks() {
                 "down",
               );
             }
-            return true;
+            return null;
           },
         );
+        if (alertId) {
+          logger.info("Endpoint alert queued", { ...monitorRef, alertId, transition: "down" });
+        }
       } finally {
         // A policy skip preserves the last actual check and defers the next
         // claim by the monitor's interval. Every release is owner-scoped so
@@ -616,10 +593,8 @@ async function runEndpointChecks() {
                 AND check_claim_id = $2`,
             [id, claimId, deferredByPolicy],
           );
-        } catch (releaseErr) {
-          logger.warn(`Failed to release check claim for ${url}`, {
-            error: releaseErr.message,
-          });
+        } catch {
+          logger.warn("Failed to release endpoint check claim", monitorRef);
         }
       }
     }
@@ -851,11 +826,7 @@ if (isNodeEntrypoint(import.meta.url)) {
       await runEndpointChecks();
       await pool.end();
       process.exit(0);
-    } catch (error) {
-      logger.error("Endpoint check worker fatal error", {
-        error: error.message,
-        stack: error.stack,
-      });
+    } catch {
       try {
         await pool.end();
       } catch (_err) {

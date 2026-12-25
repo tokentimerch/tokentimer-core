@@ -222,10 +222,24 @@ function eventSpecificBadges(event) {
   return [REASON_LABELS[event.reason]].filter(Boolean);
 }
 
-function eventExpansionDetails(event) {
+function eventExpansionDetails(event, showDiagnostics) {
   const details = [];
   if (event.error_message) {
     details.push({ label: 'Detail', value: event.error_message });
+  }
+  if (
+    showDiagnostics &&
+    event.alert_id != null &&
+    ['delivery_failed', 'delivery_partial', 'delivery_blocked'].includes(
+      event.type
+    )
+  ) {
+    details.push({ label: 'Alert reference', value: event.alert_id });
+    details.push({
+      label: 'Next step',
+      value:
+        'Share this reference with your administrator to check the affected channel before retrying.',
+    });
   }
   return details;
 }
@@ -342,6 +356,7 @@ function AlertLifecycleExpandableRow({
   event,
   focused = false,
   defaultExpanded = false,
+  showDiagnostics,
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded || focused);
   const muted = useColorModeValue('gray.600', 'dashboard.modal.muted');
@@ -352,7 +367,7 @@ function AlertLifecycleExpandableRow({
   const rowRef = useRef(null);
   const channel = formatChannel(event.channel);
   const timeLabel = formatAlertLifecycleEventTime(event);
-  const expansion = eventExpansionDetails(event);
+  const expansion = eventExpansionDetails(event, showDiagnostics);
   const badges = eventSpecificBadges(event);
   const hasDetails = expansion.length > 0 || badges.length > 0;
 
@@ -457,7 +472,7 @@ function AlertLifecycleExpandableRow({
   );
 }
 
-function ThresholdHistoryGroup({ group, focusedId }) {
+function ThresholdHistoryGroup({ group, focusedId, showDiagnostics }) {
   const muted = useColorModeValue('gray.600', 'dashboard.modal.muted');
   const text = useColorModeValue('gray.800', 'dashboard.modal.text');
   const border = useColorModeValue('gray.200', 'dashboard.modal.border');
@@ -489,6 +504,7 @@ function ThresholdHistoryGroup({ group, focusedId }) {
       <VStack align='stretch' spacing={0}>
         {group.events.map(event => (
           <AlertLifecycleExpandableRow
+            showDiagnostics={showDiagnostics}
             key={event.id}
             event={event}
             focused={focusedId === String(event.id)}
@@ -513,6 +529,7 @@ export default function AlertLifecycleTimeline({
   compact = false,
   showHeading = true,
   showUpcoming = false,
+  showDiagnostics = false,
   focusEventId = null,
   ...boxProps
 }) {
@@ -577,12 +594,12 @@ export default function AlertLifecycleTimeline({
   const focusedId = focusEventId ? String(focusEventId) : null;
 
   useEffect(() => {
-    if (!focusedId || loading || loadingMore || !hasMore) return;
+    if (!focusedId || loading || loadingMore || !hasMore || error) return;
     const hasFocusTarget = events.some(event => String(event.id) === focusedId);
     if (!hasFocusTarget) {
       loadPage(events.length);
     }
-  }, [events, focusedId, hasMore, loadPage, loading, loadingMore]);
+  }, [error, events, focusedId, hasMore, loadPage, loading, loadingMore]);
 
   return (
     <Box role='region' aria-label='Alert history' minW={0} {...boxProps}>
@@ -599,9 +616,14 @@ export default function AlertLifecycleTimeline({
           </Text>
         </HStack>
       ) : error ? (
-        <Text fontSize='sm' color='red.400' wordBreak='break-word'>
-          {error}
-        </Text>
+        <VStack align='start' spacing={2} role='alert'>
+          <Text fontSize='sm' color='red.400' wordBreak='break-word'>
+            {error}
+          </Text>
+          <Button size='xs' variant='outline' onClick={() => loadPage(0)}>
+            Reload history
+          </Button>
+        </VStack>
       ) : chronologicalEvents.length === 0 ? (
         <Text fontSize='sm' color={muted}>
           No alert history recorded yet.
@@ -617,6 +639,7 @@ export default function AlertLifecycleTimeline({
               }
               group={group}
               focusedId={focusedId}
+              showDiagnostics={showDiagnostics}
             />
           ))}
         </VStack>

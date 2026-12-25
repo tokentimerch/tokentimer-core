@@ -1,5 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import winston from "winston";
 import logScrubber from "@tokentimer/log-scrub";
+import { databaseFailureMetadata } from "./db-failure.js";
 import { cLogError } from "./metrics.js";
 
 const { sanitizeLogRecord } = logScrubber;
@@ -27,6 +30,35 @@ const logger = winston.createLogger({
   defaultMeta: { service: "tokentimer-worker" },
   transports: [],
 });
+
+const workerRun = new AsyncLocalStorage();
+const write = logger.write;
+logger.write = function (record, ...args) {
+  const run = workerRun.getStore();
+  if (run?.active) {
+    // Stamp the record before Winston can buffer it.
+    record.runId = run.id;
+    record.worker = run.worker;
+  }
+  return write.call(this, record, ...args);
+};
+
+function runWorkerJob(worker, work) {
+  const run = { id: randomUUID(), worker, active: true };
+  return workerRun.run(run, async () => {
+    logger.info("Worker run started");
+    try {
+      const result = await work();
+      logger.info("Worker run finished");
+      return result;
+    } catch (error) {
+      logger.error("Worker run failed", databaseFailureMetadata(error));
+      throw error;
+    } finally {
+      run.active = false;
+    }
+  });
+}
 
 // Add transports based on environment
 if (isDev) {
@@ -72,4 +104,4 @@ logger.error = (...args) => {
   return origError(...args);
 };
 
-export { logger };
+export { logger, runWorkerJob };

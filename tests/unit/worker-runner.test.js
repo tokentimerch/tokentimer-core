@@ -505,6 +505,25 @@ describe("worker runner helpers", () => {
     assert.strictEqual(state.running, false);
   });
 
+  it("keeps raw job errors out of runner logs", async () => {
+    const runner = await import(runnerUrl);
+    const error = new Error("Untrusted provider response");
+    const worker = {
+      name: "test-worker",
+      run: () => Promise.reject(error),
+    };
+    const entries = [];
+    const result = await runner.runWorkerOnce({ running: false }, worker, {
+      log: { ...silentLogger, error: (...args) => entries.push(args) },
+      now: () => 1000,
+    });
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, error);
+    assert.deepEqual(entries, [
+      ["worker-runner-job-failure", { worker: "test-worker", trigger: "manual", durationMs: 0 }],
+    ]);
+  });
+
   it("lazy-loads worker modules only when the worker runs", async () => {
     const runner = await import(runnerUrl);
     let importCount = 0;

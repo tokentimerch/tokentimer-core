@@ -7,7 +7,7 @@ import {
   gRunnerUp,
   pushMetrics,
 } from "./metrics.js";
-import { logger } from "./logger.js";
+import { logger, runWorkerJob } from "./logger.js";
 import {
   computeDaysLeft,
   findThresholdWindow,
@@ -170,7 +170,11 @@ const shutdown = async (signal) => {
   process.exit(0);
 };
 
-export async function queueDiscoveryJob({ closePool = true } = {}) {
+export function queueDiscoveryJob(options) {
+  return runWorkerJob("alert-discovery", () => discoverAlerts(options));
+}
+
+async function discoverAlerts({ closePool = true } = {}) {
   const startedAt = Date.now();
   let scanned = 0,
     queued = 0,
@@ -498,6 +502,10 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
       }
 
       queued++;
+      logger.info("Alert queued", {
+        alertId: queuedAlert.rows[0].id,
+        workspaceId: t.workspace_id,
+      });
       await writeAudit(client, {
         subjectUserId: ownerUserId,
         action: "ALERT_QUEUED",
@@ -585,15 +593,7 @@ if (isNodeEntrypoint(import.meta.url)) {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  queueDiscoveryJob().catch(async (e) => {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "queue-discovery-error",
-        error: e.message,
-        stack: e.stack,
-      }),
-    );
+  queueDiscoveryJob().catch(async () => {
     try {
       if (!isShuttingDown) {
         await pool.end();

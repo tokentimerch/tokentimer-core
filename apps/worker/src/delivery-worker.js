@@ -27,7 +27,7 @@ import alertEligibility from "@tokentimer/alert-eligibility";
 import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deliveryWindow.js";
 import crypto from "node:crypto";
-import { logger } from "./logger.js";
+import { logger, runWorkerJob } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
 import { rotationDeadlineLabel } from "./shared/rotationDeadlineLabel.js";
@@ -1596,7 +1596,11 @@ export const _test = {
   webhookEndpointTerminal,
 };
 
-export async function deliveryWorkerJob({
+export function deliveryWorkerJob(options) {
+  return runWorkerJob("alert-delivery", () => deliverAlerts(options));
+}
+
+async function deliverAlerts({
   closePool = true,
   incidentEmailSender = sendEmailNotification,
   webhookSender = postJson,
@@ -1788,6 +1792,10 @@ export async function deliveryWorkerJob({
     // explicitly and overwrite the claim marker) persists immediately, so a
     // crash on alert N cannot roll back results for alerts 1..N-1.
     for (const alert of claimedAlerts) {
+      logger.info("Alert claimed for delivery", {
+        alertId: alert.id,
+        workspaceId: alert.workspace_id,
+      });
       processed++;
 
       // Owner-scoped lease heartbeats: renew at row start AND before every
@@ -3193,10 +3201,8 @@ export async function deliveryWorkerJob({
                       });
                       try {
                         endTimerWA();
-                      } catch (_err) {
-                        logger.warn("WhatsApp operation failed", {
-                          error: _err.message,
-                        });
+                      } catch {
+                        logger.warn("WhatsApp operation failed");
                       }
                       try {
                         cDelivery
@@ -3281,10 +3287,8 @@ export async function deliveryWorkerJob({
                       JSON.stringify({ group_id: groupIdUsed }),
                     ],
                   );
-                } catch (_err) {
-                  logger.warn("WhatsApp operation failed", {
-                    error: _err.message,
-                  });
+                } catch {
+                  logger.warn("WhatsApp operation failed");
                 }
                 try {
                   cDelivery
@@ -3324,10 +3328,8 @@ export async function deliveryWorkerJob({
                     e.message,
                   ],
                 );
-              } catch (_err) {
-                logger.warn("WhatsApp operation failed", {
-                  error: _err.message,
-                });
+              } catch {
+                logger.warn("WhatsApp operation failed");
               }
               try {
                 cDelivery.labels("whatsapp", "whatsapp", "failed").inc();
@@ -3568,8 +3570,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch {
+              logger.warn("WhatsApp operation failed");
             }
           }
           const failedChannels = deliveryOutcome.channels;
@@ -3612,8 +3614,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch {
+              logger.warn("WhatsApp operation failed");
             }
           }
           const terminalRes = await client.query(
@@ -3984,15 +3986,7 @@ if (isNodeEntrypoint(import.meta.url)) {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  deliveryWorkerJob().catch(async (e) => {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "delivery-worker-error",
-        error: e.message,
-        stack: e.stack,
-      }),
-    );
+  deliveryWorkerJob().catch(async () => {
     try {
       if (!isShuttingDown) {
         await pool.end();

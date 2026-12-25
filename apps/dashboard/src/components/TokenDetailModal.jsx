@@ -867,6 +867,7 @@ function TokenDetailModal({
               </DashboardModalDataSection>
             )}
             <AlertingDetails
+              showDiagnostics={isViewer === false}
               token={token}
               enabled={isOpen}
               gridColumn='1 / -1'
