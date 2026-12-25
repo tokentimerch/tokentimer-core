@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "94d3eccbaa6768ebea6f17179603109b2db8cfdcaedbb815d625748830986d55"
+          "sha256": "f0bcdbbc36eb6e318a591985f303f663a294ef31d6c3895187b9cd57b7f621a7"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "94d3eccbaa6768ebea6f17179603109b2db8cfdcaedbb815d625748830986d55"
+          "sha256": "f0bcdbbc36eb6e318a591985f303f663a294ef31d6c3895187b9cd57b7f621a7"
         },
         {
           "id": "auth-route-compat-contract",
@@ -427,7 +427,7 @@
           "kind": "module",
           "path": "apps/api/routes/mcpRemote.js",
           "status": "existing",
-          "sha256": "73c7a692881431aebe4e9990ec94edb3d02ee97a13ec0ca3101a0108e00ed503"
+          "sha256": "8d5cbff32c7b0a4fe6240164f9fc13c0e0aef2d4c4cf54d2f1b1b3d02a80126e"
         },
         {
           "id": "mcp-remote-authority",
@@ -469,7 +469,7 @@
           "kind": "module",
           "path": "packages/mcp/src/http.js",
           "status": "existing",
-          "sha256": "19d7240b13011066c21972383e3f8e4d1dd6c1c370577ef7a6c1078f9b73769a"
+          "sha256": "9fcda2bd175c5327f4ff209cb1c0991e4cd0e8fac1392dbf8f1620001df50fbb"
         },
         {
           "id": "mcp-remote-consent-page",

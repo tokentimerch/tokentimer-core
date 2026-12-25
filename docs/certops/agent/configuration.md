@@ -111,6 +111,7 @@ The groups are copied once, when the certificate is added:
 - Changing the groups of an agent affects only certificates it adds later.
 - Certificates already in the inventory keep their groups when an agent finds them again, renews them or replaces the file.
 - When several agents find the same certificate, the groups of the first one stay.
+- If these groups later lose their last contact and webhook, the certificate alerts nobody. The workspace default does not take over. Before you remove the last contact of a group, add another one or give its certificates another group.
 
 To change a certificate already in the inventory, open it and edit its **Contact groups**.
 
