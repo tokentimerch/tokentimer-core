@@ -29,7 +29,7 @@ import { GOALS } from './modules.js';
 import { ADCS_DRY_RUN_NOTE, buildAdcsConfig } from './adcsModel.js';
 import {
   changesWindowsSetup,
-  chooseInfrastructure,
+  chooseSetup,
   windowsJobRefs,
   windowsSetupWorkSettled,
   mergeCertops,
@@ -319,24 +319,16 @@ export function ObjectiveStep({ ctx }) {
       }
       // Decided inside the write so a retry after a conflict sees the latest
       // platform, and the previous platform's step marks do not carry over.
-      await ctx.controller.update(session => ({
-        progress: {
-          ...session.progress,
-          certops: {
-            ...chooseInfrastructure(
-              session.progress?.certops,
-              objective,
-              infra,
-              nextAgentId,
-              {
-                destination: hasDestination ? destination : undefined,
-                reviewedJobIds: reviewed ? jobRefs : [],
-              }
-            ),
-            ...(sharing ? { materialDestination: sharedDestination } : {}),
-          },
-        },
-      }));
+      await ctx.controller.update(session => {
+        const change = chooseSetup(session, objective, infra, nextAgentId, {
+          destination: hasDestination ? destination : undefined,
+          reviewedJobIds: reviewed ? jobRefs : [],
+        });
+        if (sharing) {
+          change.progress.certops.materialDestination = sharedDestination;
+        }
+        return change;
+      });
       await ctx.refresh();
       // Reviewing this step from the list: go back to the live step, which
       // the new platform may have moved.

@@ -503,6 +503,18 @@ export function planJourney({
       if (s.status === 'current') s.status = 'upcoming';
     }
   }
+  // What the server already knows can satisfy a step the person has not
+  // reached (an agent that reports certificates, an earlier confirmation). It
+  // waits its turn: nothing beyond the current step shows as done.
+  const at = held || steps.find(s => s.status === 'current');
+  if (at) {
+    for (const s of steps.slice(steps.indexOf(at) + 1)) {
+      if (s.status === 'done') {
+        s.status = 'upcoming';
+        s.satisfied = true;
+      }
+    }
+  }
 
   const verifyStep = steps.find(s => s.id === 'verify');
   const verified =

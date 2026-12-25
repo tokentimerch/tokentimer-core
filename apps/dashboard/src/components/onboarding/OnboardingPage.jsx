@@ -51,7 +51,11 @@ import {
   editionNextSteps,
   editionStepComponents,
 } from './editionModules.js';
-import { clearGoal, skipStep } from './sessionTransitions.js';
+import {
+  clearGoal,
+  isJourneyFinished,
+  skipStep,
+} from './sessionTransitions.js';
 import { scopeCertops } from './certopsScope.js';
 import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
 import {
@@ -531,11 +535,7 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
     !vaultFilesInstalled &&
     !storeInstalled;
   const restart = async () => {
-    await ctx.controller.update(session => ({
-      intent: { ...session.intent, goal: '' },
-      progress: { skipped: [], verified: false },
-      status: 'in_progress',
-    }));
+    await ctx.controller.restart();
     await ctx.refresh();
   };
   return (
@@ -694,10 +694,12 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
     }
   }, [heldStepId, plan]);
 
+  const journeyFinished = isJourneyFinished(onboarding.session, plan);
   const changeGoal = useCallback(async () => {
-    await onboarding.controller.update(clearGoal);
+    if (journeyFinished) await onboarding.controller.restart();
+    else await onboarding.controller.update(clearGoal);
     await onboarding.refresh();
-  }, [onboarding]);
+  }, [onboarding, journeyFinished]);
 
   const skip = useCallback(
     async stepId => {
@@ -723,6 +725,7 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
             summary: onboarding.summary,
             capabilities: onboarding.capabilities,
             plannerVersion: PLANNER_VERSION,
+            journeyFinished,
             docs,
             refresh: onboarding.refresh,
             fetchSummary: onboarding.refresh,
@@ -742,7 +745,16 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
             userName: session?.name || session?.displayName || '',
           }
         : null,
-    [onboarding, docs, session, skip, navigate, releaseStep, goToStep]
+    [
+      onboarding,
+      journeyFinished,
+      docs,
+      session,
+      skip,
+      navigate,
+      releaseStep,
+      goToStep,
+    ]
   );
 
   const stepViewportRef = useRef(null);

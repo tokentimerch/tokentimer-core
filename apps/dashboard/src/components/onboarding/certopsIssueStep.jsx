@@ -323,7 +323,7 @@ export default function IssueStep({ ctx }) {
             caEndpoint,
             reloadService: saved.reloadService || '',
             attempt,
-            ...(windows ? { agentId: agent.id } : {}),
+            agentId: agent.id,
           }),
         });
       const key = requestBody.idempotencyKey;

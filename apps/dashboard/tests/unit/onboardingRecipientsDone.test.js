@@ -565,12 +565,19 @@ describe('recipients step in the planned journey', () => {
       capabilities,
       reality: reality(),
     };
-    expect(statusOf(planJourney(input), 'recipients')).not.toBe('done');
-    const confirmed = planJourney({
-      ...input,
-      progress: { recipientsConfirmedFor: 'certops_observe' },
-    });
-    expect(statusOf(confirmed, 'recipients')).toBe('done');
+    const recipients = progress =>
+      isStepSatisfied('recipients', {
+        ...input,
+        goal: 'certops_observe',
+        progress,
+      });
+    expect(recipients()).toBe(false);
+    const progress = { recipientsConfirmedFor: 'certops_observe' };
+    expect(recipients(progress)).toBe(true);
+    // Confirmed, but the steps before it are still to do: it waits its turn.
+    expect(statusOf(planJourney({ ...input, progress }), 'recipients')).toBe(
+      'upcoming'
+    );
   });
 
   it('passes the goal through isStepSatisfied', () => {

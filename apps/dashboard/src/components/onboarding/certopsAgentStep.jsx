@@ -49,7 +49,7 @@ import {
   certopsProgress,
   saveCertops,
 } from './certopsSetupSteps.jsx';
-import { chooseInfrastructure } from './certopsScope.js';
+import { chooseSetup } from './certopsScope.js';
 import { createBootstrapToken } from '../certops/certopsAgentsApi.js';
 import { createApiToken } from '../certops/certopsTokensApi.js';
 import { isValidControllerClusterId } from '../certops/certopsTokenScopeMeta.js';
@@ -606,17 +606,14 @@ export function AgentStep({ ctx }) {
   const installNewInstead = async () => {
     setError('');
     try {
-      await ctx.controller.update(session => ({
-        progress: {
-          ...session.progress,
-          certops: chooseInfrastructure(
-            session.progress?.certops,
-            saved.objective,
-            saved.infrastructure || infra,
-            null
-          ),
-        },
-      }));
+      await ctx.controller.update(session =>
+        chooseSetup(
+          session,
+          saved.objective,
+          saved.infrastructure || infra,
+          null
+        )
+      );
       await ctx.refresh();
     } catch (e) {
       setError(e.message || 'Could not save your progress.');

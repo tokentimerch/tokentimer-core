@@ -101,6 +101,28 @@ const VARIANT_KEYS = [
 
 const WINDOWS_JOB_KEYS = ['dryRunJobId', 'issueJobId', 'storeIssueJobId'];
 
+// Marks and requests that belong to one agent of the same platform. Another
+// agent has not done any of it, whatever the platform.
+const AGENT_KEYS = [
+  'agentLaterAt',
+  'chosenAgentConfirmed',
+  'chosenIssuerConfirmed',
+  'configReviewed',
+  'executionAcknowledged',
+  'dryRunJobId',
+  'dryRunRequestKey',
+  'dryRunRequestAgentId',
+  'issueJobId',
+  'storeIssueJobId',
+  'issueReloadService',
+  'issueRequest',
+  'adcsStoreRequest',
+  'acmeStoreInstalledJobId',
+];
+
+const changesAgent = (before, agentId) =>
+  agentId !== undefined && (agentId || undefined) !== before.chosenAgentId;
+
 export function windowsJobRefs(saved) {
   return Object.fromEntries(
     WINDOWS_JOB_KEYS.filter(key => saved[key]).map(key => [key, saved[key]])
@@ -117,8 +139,20 @@ export function changesWindowsSetup(
     before.infrastructure === 'windows' &&
     (infrastructure !== before.infrastructure ||
       (destination && destination !== windowsDestinationFor(before)) ||
-      (agentId !== undefined &&
-        (agentId || undefined) !== before.chosenAgentId))
+      changesAgent(before, agentId))
+  );
+}
+
+/**
+ * Whether the pick describes another setup than the saved one: another
+ * platform, Windows destination or agent. Everything confirmed for the
+ * previous setup then has to be confirmed again.
+ */
+export function changesSetup(before, infrastructure, agentId, destination) {
+  return (
+    before.infrastructure !== infrastructure ||
+    changesWindowsSetup(before, infrastructure, agentId, destination) ||
+    changesAgent(before, agentId)
   );
 }
 
@@ -266,41 +300,55 @@ export function chooseInfrastructure(
         },
       ];
     }
-    for (const key of [
-      'chosenAgentConfirmed',
-      'chosenIssuerConfirmed',
-      'configReviewed',
-      'executionAcknowledged',
-      'dryRunJobId',
-      'dryRunRequestKey',
-      'dryRunRequestAgentId',
-      'issueJobId',
-      'storeIssueJobId',
-      'issueReloadService',
-      'issueRequest',
-      'adcsStoreRequest',
-      'acmeStoreInstalledJobId',
-    ]) {
-      delete next[key];
-    }
+  }
+  const agentChanged = changesAgent(before, agentId);
+  if (windowsChanged || agentChanged) {
+    for (const key of AGENT_KEYS) delete next[key];
     // A new pick must get its own idempotency key, including when switching back.
     if (before.issueJobId) next.issueAttempt = (before.issueAttempt || 1) + 1;
   }
   if (infrastructure === 'windows' && destination) {
     next.windowsDestination = destination;
   }
-  if (
-    agentId !== undefined &&
-    (agentId || undefined) !== before.chosenAgentId
-  ) {
-    // The installer confirmation was about the previous agent.
-    delete next.installerKey;
-    delete next.chosenAgentConfirmed;
-    delete next.storeIssueJobId;
-  }
+  // The installer confirmation was about the previous agent.
+  if (agentChanged) delete next.installerKey;
   if (agentId) next.chosenAgentId = agentId;
   else if (agentId === null) delete next.chosenAgentId;
   return next;
+}
+
+/**
+ * The session change to store for a pick. Another setup also reopens what sits
+ * outside `certops`: who gets alerted and the final check were confirmed for
+ * the previous one, and a finished guide is under way again.
+ */
+export function chooseSetup(
+  session,
+  objective,
+  infrastructure,
+  agentId,
+  options = {}
+) {
+  const { progress } = session;
+  const before = scopeCertops(progress?.certops, objective);
+  const next = {
+    ...progress,
+    certops: chooseInfrastructure(
+      progress?.certops,
+      objective,
+      infrastructure,
+      agentId,
+      options
+    ),
+  };
+  if (!changesSetup(before, infrastructure, agentId, options.destination)) {
+    return { progress: next };
+  }
+  delete next.recipientsConfirmedFor;
+  return {
+    progress: { ...next, skipped: [], verified: false },
+    status: 'in_progress',
+  };
 }
 
 /**

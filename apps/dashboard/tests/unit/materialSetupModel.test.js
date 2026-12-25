@@ -44,9 +44,11 @@ describe('material onboarding evidence and planner', () => {
       progress: ctx.session.progress,
       reality: ctx.summary,
     });
-    expect(plan.steps.find(s => s.id === 'certops_material_store').status).toBe(
-      'done'
-    );
+    // Published, but the configuration is still to review: it waits its turn.
+    expect(
+      plan.steps.find(s => s.id === 'certops_material_store')
+    ).toMatchObject({ status: 'upcoming', satisfied: true });
+    // Someone who was watching it still sees the result.
     expect(
       observedDoneStep(
         { id: 'certops_material_store', key: 'vault' },
