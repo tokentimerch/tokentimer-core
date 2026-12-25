@@ -224,9 +224,10 @@ if ($Mode -eq 'Provision') {
   if (-not $ocspRole.Success -or $ocspRole.RestartNeeded -ne 'No') { throw 'Online Responder installation requires a reboot or failed' }
   Install-AdcsOnlineResponder -Force | Out-Null
   # The responder web proxy lives in the default site. A separate port keeps its requests countable.
-  New-WebBinding -Name 'Default Web Site' -Protocol http -IPAddress $ip -Port 8085
-  Get-WebBinding -Name 'Default Web Site' -Port 80 | Remove-WebBinding
-  Start-Website -Name 'Default Web Site'
+  $appcmd = Join-Path $env:windir 'System32\inetsrv\appcmd.exe'
+  Native $appcmd @('set', 'site', 'Default Web Site', "/bindings:http/${ip}:8085:") | Out-Null
+  Native $appcmd @('start', 'site', 'Default Web Site') | Out-Null
+  Native $appcmd @('list', 'app') | Write-Host
   $script:state.ocspLogDir = Join-Path ([Environment]::ExpandEnvironmentVariables('%SystemDrive%')) "inetpub\logs\LogFiles\W3SVC$((Get-Website -Name 'Default Web Site').Id)"
   Native certutil @('-setreg', 'policy\EditFlags', '+EDITF_ENABLEOCSPREVNOCHECK') | Out-Null
   $ocspAia = $aia + "32:http://${ip}:8085/ocsp"
