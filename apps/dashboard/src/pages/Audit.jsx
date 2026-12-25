@@ -2194,10 +2194,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       ['Cleanup ID', md.cleanupId],
       ['Connection ID', md.connection_id],
       ['Tool', md.tool],
-      [
-        'Transport',
-        action?.startsWith('OPERATOR_') ? md.transport : undefined,
-      ],
+      ['Transport', action?.startsWith('OPERATOR_') ? md.transport : undefined],
       ['Handshake', md.handshake],
       ['Enrollment ID', md.enrollmentId ?? md.enrollment_id],
       ['Contact ID', md.contact_id],
