@@ -4,6 +4,7 @@
  * Processes scheduled integration scans from auto_sync_configs.
  * Picks up configs where next_sync_at <= NOW() and enabled = TRUE,
  * runs the corresponding scan, imports results, and updates status.
+ * auto-sync-requests.js runs user-requested syncs through the same executor.
  *
  * Core supports github and gitlab only. Downstream compositions may replace
  * this worker to schedule additional supported integration providers.
@@ -217,7 +218,17 @@ async function runAutoSync() {
     return;
   }
   logger.info(`Processing ${configs.length} auto-sync configs`);
-  await Promise.allSettled(configs.map(async (config) => {
+  await executeAutoSyncRuns(configs);
+
+  logger.info("Auto-sync worker finished");
+  await pushMetrics("auto-sync").catch((e) =>
+    logger.warn("Failed to push metrics", { error: e.message }),
+  );
+}
+
+// Executes configurations that are already claimed, whatever triggered them.
+function executeAutoSyncRuns(configs) {
+  return Promise.allSettled(configs.map(async (config) => {
     const pendingIncidentEmails = [];
     const deferIncidentEmail = (incident) =>
       pendingIncidentEmails.push(incident);
@@ -574,11 +585,6 @@ async function runAutoSync() {
       await withClient((client) => sendOperationalIncidentEmail(client, incident));
     }
   }));
-
-  logger.info("Auto-sync worker finished");
-  await pushMetrics("auto-sync").catch((e) =>
-    logger.warn("Failed to push metrics", { error: e.message }),
-  );
 }
 
 // Entry point
@@ -604,4 +610,4 @@ if (isNodeEntrypoint(import.meta.url)) {
   })();
 }
 
-export { runAutoSync, buildAutoSyncImportBody };
+export { runAutoSync, executeAutoSyncRuns, buildAutoSyncImportBody };

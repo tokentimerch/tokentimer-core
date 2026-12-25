@@ -151,10 +151,12 @@ restore completes.
 
 **Existing Kubernetes deployment.** Enter maintenance before the import.
 
-1. Record the API replica count and each worker CronJob's current suspend state.
+1. Record the replica counts of the API and `auto-sync-requests` Deployments and
+   each worker CronJob's current suspend state. Versions before 0.24.0 do not
+   have the `auto-sync-requests` Deployment.
    Pause reconcilers/autoscalers that could restart application writers.
-2. Suspend the release's worker CronJobs, scale its API Deployment to zero, and
-   wait for API pods and already-running worker/migration Jobs to stop. Suspending
+2. Suspend the release's worker CronJobs, scale both Deployments to zero, and
+   wait for their pods and already-running worker/migration Jobs to stop. Suspending
    a CronJob prevents future runs; it does not stop an existing Job. Also stop
    external clients that write directly to the database. Leave PostgreSQL and
    the CloudNativePG operator running.
@@ -177,8 +179,8 @@ kubectl exec -i -n "$CNPG_NAMESPACE" "$PRIMARY_POD" -c postgres -- \
 ```
 
 Confirm the command succeeded and check restored records and ownership. Restore
-the matching encryption keys, then return API replicas and worker schedules to
-their recorded states. Verify sign-in, settings decryption and a test alert
+the matching encryption keys, then return Deployment replicas and worker schedules
+to their recorded states. Verify sign-in, settings decryption and a test alert
 before reopening access. Keep failed imports isolated and investigate the error
 before starting application writers.
 

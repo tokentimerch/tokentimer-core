@@ -49,6 +49,22 @@ export const pool = new Pool({
   connectionTimeoutMillis: 10000,
 });
 
+async function reportLostConnection(error) {
+  // Loaded here because the logger reads settings that loadRootEnv() sets.
+  const { logger } = await import("./logger.js");
+  logger.warn("PostgreSQL connection lost", {
+    error: error.message,
+    code: error.code,
+  });
+}
+
+// PostgreSQL closes every connection when it restarts or fails over. An "error"
+// event without a handler would stop the process and all its active runs.
+// A query on a lost connection still fails; the pool then opens a new one.
+pool.on("connect", (client) => client.on("error", reportLostConnection));
+// The pool repeats the event for idle connections, already reported above.
+pool.on("error", () => {});
+
 export async function withClient(fn) {
   const client = await pool.connect().catch((error) => {
     recordConnectionFailure(error);

@@ -18,6 +18,7 @@ import apiClient, {
   azureADAPI,
 } from '../../src/utils/apiClient';
 import { IMPORT_DOCS } from '../../src/utils/docsUrls.js';
+import { showWarning } from '../../src/utils/toast.js';
 
 const { apiGetMock, apiDeleteMock, gitlabFormProps, githubFormProps, wsCtx } =
   vi.hoisted(() => ({
@@ -335,6 +336,72 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
     },
     15000
   );
+
+  it('follows the requested run from start to failure with its Run ID', async () => {
+    let runs = [];
+    let config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: true,
+      scan_params: {},
+      last_sync_status: 'success',
+      last_sync_at: '2026-12-24T08:00:00.000Z',
+    };
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: {
+          items: String(url).includes('/runs')
+            ? runs
+            : String(url).endsWith('/auto-sync')
+              ? [config]
+              : [],
+        },
+      })
+    );
+    apiClient.post.mockResolvedValueOnce({
+      data: { state: 'starting', run_generation: '4', active_run: null },
+    });
+    render(
+      renderModal({
+        provider: 'gitlab',
+        integrationSubTab: 'manage',
+        autoSyncConfigId: config.id,
+      })
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByText('Starting sync…')).toBeVisible();
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/api/v1/workspaces/ws-1/auto-sync/as-gitlab-1/run'
+    );
+
+    const run = {
+      run_id: 'run-4',
+      generation: '4',
+      trigger: 'manual',
+      status: 'running',
+      started_at: '2026-12-24T09:00:00.000Z',
+    };
+    runs = [run];
+    expect(
+      await screen.findByText('Sync running', {}, { timeout: 5000 })
+    ).toBeVisible();
+    expect(screen.getByText('Run ID: run-4')).toBeVisible();
+
+    config = {
+      ...config,
+      last_sync_status: 'failed',
+      last_sync_error: 'Provider denied access',
+      last_sync_at: '2026-12-24T09:00:01.000Z',
+    };
+    runs = [{ ...run, status: 'failed', error: 'Provider denied access' }];
+    expect(
+      await screen.findByText('Last auto-sync failed', {}, { timeout: 5000 })
+    ).toBeVisible();
+    expect(showWarning).toHaveBeenCalledWith('Provider denied access');
+    expect(screen.queryByText('Sync running')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+  }, 15000);
 
   it('clears a previous provider error when switching integrations', async () => {
     render(renderModal({ provider: 'gitlab' }));

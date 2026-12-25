@@ -44,7 +44,7 @@ kubectl rollout status deployment/tokentimer-dashboard -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 
-Check that the API, dashboard, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
+Check that the API, dashboard, `auto-sync-requests` Deployment, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
 
 ## Verify the result
 

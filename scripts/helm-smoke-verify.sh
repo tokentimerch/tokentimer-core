@@ -4,8 +4,8 @@ set -euo pipefail
 context="${1:?pass the disposable Kind context}"
 kubectl=(kubectl --context "$context" --namespace tokentimer)
 
-# This fixture enables all three Deployments and six worker CronJobs.
-for deployment in api dashboard certops-controller; do
+# This fixture enables all four Deployments and six worker CronJobs.
+for deployment in api dashboard certops-controller auto-sync-requests; do
   "${kubectl[@]}" rollout status "deployment/tokentimer-$deployment" --timeout=240s
 done
 

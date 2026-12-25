@@ -65,6 +65,9 @@ Worker CronJobs:
 {{- end }}
 {{- if .Values.worker.cronjobs.autoSync.enabled }}
   Auto Sync:        {{ .Values.worker.cronjobs.autoSync.schedule }}
+{{- if .Values.worker.autoSyncRequests.enabled }}
+  Sync now:         on request ({{ $fullname }}-auto-sync-requests)
+{{- end }}
 {{- end }}
 {{- if .Values.worker.cronjobs.certops.enabled }}
   CertOps:          {{ .Values.worker.cronjobs.certops.schedule }}

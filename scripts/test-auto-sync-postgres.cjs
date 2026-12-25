@@ -24,7 +24,8 @@ function main() {
     if (result.status !== 0) process.exit(result.status || 1);
   };
   run(["--test", "--test-concurrency=1", "--test-force-exit",
-    "tests/postgres/auto-sync-fencing.test.js", "tests/postgres/auto-sync-run-metrics.test.js"], fencing);
+    "tests/postgres/auto-sync-fencing.test.js", "tests/postgres/auto-sync-run-metrics.test.js",
+    "tests/postgres/auto-sync-requests.test.js"], fencing);
   run(["apps/api/migrations/migrate.js"], labels);
   run(["--test", "--test-concurrency=1", "--test-force-exit",
     "tests/postgres/auto-sync-metric-labels.test.js"], labels);

@@ -422,6 +422,47 @@ describe("worker runner helpers", () => {
     assert.strictEqual(controller.activeRuns.size, 0);
   });
 
+  it("starts a worker's listener beside its schedule and stops it before the pool closes", async () => {
+    const runner = await import(runnerUrl);
+    const events = [];
+    const worker = {
+      name: "test",
+      cronEnv: "TEST_CRON",
+      defaultCron: "*/5 * * * *",
+      runOnStartEnv: "TEST_RUN_ON_START",
+      run: async () => events.push("run"),
+      startListener: async () => {
+        events.push("listen");
+        return { stop: async () => events.push("stop") };
+      },
+    };
+    const start = (startListener) =>
+      runner.startRunner(["test"], {
+        definitions: { test: { ...worker, startListener } },
+        env: {},
+        log: silentLogger,
+        setTimeoutFn: () => ({}),
+        clearTimeoutFn: () => {},
+        closePool: async () => events.push("close"),
+        exitProcess: (exitCode) => events.push(exitCode),
+      });
+
+    await start(worker.startListener).stop(0, "test");
+    assert.deepStrictEqual(events, ["listen", "stop", "close", 0]);
+
+    // A listener that cannot start must not take the schedule down with it.
+    events.length = 0;
+    await start(async () => {
+      throw new Error("no listener");
+    }).stop(0, "test");
+    assert.deepStrictEqual(events, ["close", 0]);
+
+    const listening = Object.values(runner.workerDefinitions).filter(
+      (definition) => definition.startListener,
+    );
+    assert.deepStrictEqual(listening.map(({ name }) => name), ["auto-sync"]);
+  });
+
   it("schedules cron workers with timeouts and without startup runs by default", async () => {
     const runner = await import(runnerUrl);
     let runCount = 0;
