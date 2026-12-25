@@ -285,34 +285,62 @@ function readEntryDirNames(dir) {
 }
 
 /**
- * Reads and validates every entry file directly inside `dir` (non-
- * recursive), skipping symlinks, oversized/undersized files, and
- * corrupt JSON. Shared by listOutboxEntries and listDeadLetterEntries.
+ * Reads and validates one entry file. Returns null for a missing file, a
+ * symlink, a size outside the accepted range, or corrupt JSON; corrupt files
+ * stay in place for operators.
  * @param {string} dir
- * @returns {Array<object>} unsorted, validated entries
+ * @param {string} name
+ * @returns {object|null}
  */
-function readEntriesFromDir(dir) {
-  const names = readEntryDirNames(dir);
-  const entries = [];
-  for (const name of names) {
-    if (!name.endsWith(ENTRY_FILE_SUFFIX) || name.endsWith(".tmp")) continue;
-    const filePath = path.join(dir, name);
-    let raw;
-    try {
-      const stats = fs.lstatSync(filePath);
-      if (stats.isSymbolicLink() || !stats.isFile()) continue;
-      if (stats.size < 1 || stats.size > MAX_ENTRY_BYTES) continue;
-      raw = fs.readFileSync(filePath, "utf8");
-    } catch (_err) {
-      continue;
-    }
-    try {
-      entries.push(validateEntry(JSON.parse(raw)));
-    } catch (_err) {
-      // Leave corrupt files for operators; skip them during drain.
-    }
+function readEntryFile(dir, name) {
+  const filePath = path.join(dir, name);
+  try {
+    const stats = fs.lstatSync(filePath);
+    if (stats.isSymbolicLink() || !stats.isFile()) return null;
+    if (stats.size < 1 || stats.size > MAX_ENTRY_BYTES) return null;
+    return validateEntry(JSON.parse(fs.readFileSync(filePath, "utf8")));
+  } catch (_err) {
+    return null;
   }
-  return entries;
+}
+
+/**
+ * Reads every entry file directly inside `dir` (non-recursive), one at a
+ * time, and keeps only what `select` returns for it.
+ * @param {string} dir
+ * @param {(entry: object, name: string) => object} select
+ * @returns {Array<object>} unsorted selections of the validated entries
+ */
+function readEntriesFromDir(dir, select) {
+  const selected = [];
+  for (const name of readEntryDirNames(dir)) {
+    if (!name.endsWith(ENTRY_FILE_SUFFIX) || name.endsWith(".tmp")) continue;
+    const entry = readEntryFile(dir, name);
+    if (entry !== null) selected.push(select(entry, name));
+  }
+  return selected;
+}
+
+/**
+ * Everything the drain and retention passes need to order, defer and expire
+ * an entry, without its result or evidence. Both directories may hold
+ * thousands of entries of up to MAX_ENTRY_BYTES, so a pass that kept whole
+ * entries would exhaust the heap exactly when a long outage ends.
+ * @param {object} entry
+ * @param {string} name
+ * @returns {object}
+ */
+function selectSchedule(entry, name) {
+  const { id, createdAt, nextRetryAt, lastAttemptAt, quarantinedAt } = entry;
+  return { name, id, createdAt, nextRetryAt, lastAttemptAt, quarantinedAt };
+}
+
+/**
+ * @param {string} dir
+ * @returns {Array<object>} entry schedules, oldest createdAt first
+ */
+function listEntrySchedules(dir) {
+  return sortEntriesByCreatedAtThenId(readEntriesFromDir(dir, selectSchedule));
 }
 
 function sortEntriesByCreatedAtThenId(entries) {
@@ -326,24 +354,26 @@ function sortEntriesByCreatedAtThenId(entries) {
 
 /**
  * Lists every pending entry in the main outbox directory (NOT
- * dead-letter). One readEntryDirNames call per invocation; drainOutbox
- * calls this exactly once per drain pass rather than once at the start
- * and again at the end (see its doc comment).
+ * dead-letter), payloads included. For inspection only: the agent's own
+ * passes use listEntrySchedules, which does not hold payloads in memory.
  * @param {string} outboxDir
  * @returns {Array<{ id: string, createdAt: string, result: object, evidence: object[] }>}
  */
 function listOutboxEntries(outboxDir) {
-  return sortEntriesByCreatedAtThenId(readEntriesFromDir(outboxDir));
+  return sortEntriesByCreatedAtThenId(readEntriesFromDir(outboxDir, (entry) => entry));
 }
 
 /**
  * Lists every quarantined (permanently-failed or attempt-exhausted)
  * entry, so operators/tests can inspect what drainOutbox gave up on.
+ * Payloads included, like listOutboxEntries.
  * @param {string} outboxDir
  * @returns {Array<object>}
  */
 function listDeadLetterEntries(outboxDir) {
-  return sortEntriesByCreatedAtThenId(readEntriesFromDir(resolveDeadLetterDir(outboxDir)));
+  return sortEntriesByCreatedAtThenId(
+    readEntriesFromDir(resolveDeadLetterDir(outboxDir), (entry) => entry),
+  );
 }
 
 /**
@@ -582,9 +612,10 @@ function defaultIsPermanentFailure(err) {
 
 /**
  * Attempts to deliver every pending outbox entry that is currently due
- * for retry, in a single pass over one listOutboxEntries call (never a
+ * for retry, in a single pass over one listEntrySchedules call (never a
  * second full-directory scan, including for `remaining`; see the
- * in-memory bookkeeping below).
+ * in-memory bookkeeping below). Each payload is read again just before it
+ * is sent, so at most one is in memory however long the backlog is.
  *
  * On transmission failure the entry is left on disk with its backoff
  * bumped (never silently discarded) UNLESS the failure is classified
@@ -612,7 +643,7 @@ async function drainOutbox(
   client,
   { onError, onTransmissionStart, now = () => Date.now(), isPermanent = defaultIsPermanentFailure } = {},
 ) {
-  const pending = listOutboxEntries(outboxDir);
+  const pending = listEntrySchedules(outboxDir);
   const nowMs = now();
   let transmitted = 0;
   let deferred = 0;
@@ -623,9 +654,16 @@ async function drainOutbox(
   // re-listing the directory to find out what is left.
   let remaining = pending.length;
 
-  for (const entry of pending) {
-    if (!isDueForRetry(entry, nowMs)) {
+  for (const schedule of pending) {
+    if (!isDueForRetry(schedule, nowMs)) {
       deferred += 1;
+      continue;
+    }
+    const entry = readEntryFile(outboxDir, schedule.name);
+    if (entry === null) {
+      // Removed or damaged since the listing. A damaged file stays on disk
+      // for the retention pass, like any other unreadable entry.
+      remaining -= 1;
       continue;
     }
     try {
@@ -733,7 +771,7 @@ function pruneDeadLetterEntries(
   { maxEntries = MAX_DEAD_LETTER_ENTRIES, maxAgeMs = MAX_DEAD_LETTER_AGE_MS } = {},
 ) {
   const deadLetterDir = resolveDeadLetterDir(outboxDir);
-  const entries = listDeadLetterEntries(outboxDir); // oldest first, by createdAt
+  const entries = listEntrySchedules(deadLetterDir); // oldest first, by createdAt
   const withAgeBasis = entries.map((entry) => ({
     entry,
     ageBasisMs: resolveDeadLetterAgeBasisMs(entryPath(deadLetterDir, entry.id), entry),
@@ -785,7 +823,7 @@ function pruneDeadLetterEntries(
  * Every entry still in the main outbox directory has, by definition,
  * never successfully transmitted (a successful transmission removes the
  * file via acknowledgeOutboxEntry), so no extra "never transmitted"
- * check is needed beyond "still present in listOutboxEntries".
+ * check is needed beyond "still present in the listing".
  *
  * NOT called from drainOutbox directly (which would reintroduce an
  * extra full-directory scan on every drain tick). Instead, the runtime
@@ -798,7 +836,7 @@ function pruneDeadLetterEntries(
  * @returns {{ quarantined: number }}
  */
 function pruneStaleOutboxEntries(outboxDir, nowMs) {
-  const entries = listOutboxEntries(outboxDir); // ascending by createdAt, oldest first
+  const entries = listEntrySchedules(outboxDir); // ascending by createdAt, oldest first
   const overflowCount = Math.max(0, entries.length - MAX_OUTBOX_ENTRIES);
   const idsToQuarantine = new Set();
   entries.forEach((entry, index) => {
@@ -814,11 +852,12 @@ function pruneStaleOutboxEntries(outboxDir, nowMs) {
   for (const id of idsToQuarantine) {
     if (quarantineOutboxEntry(outboxDir, id, nowMs)) quarantined += 1;
   }
-  // Entries too corrupt to parse are invisible to listOutboxEntries, so
+  // Entries too corrupt to parse are invisible to the listing above, so
   // the count/age policy above can never reach them; they would sit in
   // the directory being re-read on every drain forever. Age them off
   // their own mtime instead, which is the only signal such a file has.
-  quarantined += quarantineUnreadableEntries(outboxDir, nowMs);
+  const readableIds = new Set(entries.map((entry) => entry.id));
+  quarantined += quarantineUnreadableEntries(outboxDir, readableIds, nowMs);
   return { quarantined };
 }
 
@@ -831,11 +870,11 @@ function pruneStaleOutboxEntries(outboxDir, nowMs) {
  * poisoned: the attempt-count and createdAt ceilings both require a
  * readable entry object to evaluate.
  * @param {string} outboxDir
+ * @param {Set<string>} readableIds ids the current pass could read
  * @param {number} nowMs
  * @returns {number} count quarantined
  */
-function quarantineUnreadableEntries(outboxDir, nowMs) {
-  const readableIds = new Set(listOutboxEntries(outboxDir).map((entry) => entry.id));
+function quarantineUnreadableEntries(outboxDir, readableIds, nowMs) {
   let quarantined = 0;
   for (const name of readEntryDirNames(outboxDir)) {
     if (!name.endsWith(ENTRY_FILE_SUFFIX) || name.endsWith(".tmp")) continue;

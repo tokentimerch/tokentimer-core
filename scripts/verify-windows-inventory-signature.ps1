@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Verifies the publisher signature of a Windows agent package inventory. It must use
-# the certificate of the packaged files and the publisher ID printed in the guide.
+# the certificate of the packaged files and the publisher ID that verify-agent.ps1 expects.
 # Returns the SHA-256 of that certificate.
 [CmdletBinding()]
 param(
@@ -39,9 +39,9 @@ foreach ($signer in @(
 }
 $null = Confirm-WindowsInventoryCms -InventoryPath $Inventory -SignaturePath $Signature -ExpectedInventorySha256 $inventoryDigest `
     -PublisherProfileEku $PublisherProfileEku -PublisherIssuerSha256 $PublisherIssuerSha256
-# Administrators compare the signatures with the publisher ID printed in the guide.
-$guide = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/certops/agent/windows/verify-archive.md') -Raw
-if (!$guide.Contains("'$PublisherProfileEku'")) { throw 'The verification guide shows another publisher ID' }
+# Administrators check the package with this script, which knows the publisher ID.
+$verifyScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-agent.ps1') -Raw
+if (!$verifyScript.Contains("'$PublisherProfileEku'")) { throw 'verify-agent.ps1 expects another publisher ID' }
 $inventoryPublisher = $proof.Publisher.GetCertHashString('SHA256').ToLowerInvariant()
 if (@($FilePublisherSha256 + $inventoryPublisher | Select-Object -Unique).Count -ne 1) {
     throw 'The files and the inventory must share one publisher certificate'
