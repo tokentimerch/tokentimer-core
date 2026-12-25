@@ -874,6 +874,11 @@ for disabled in worker.autoSyncRequests.enabled worker.cronjobs.autoSync.enabled
     fail "listener rendered with ${disabled}=false"
   fi
 done
+# "helm upgrade --reuse-values" keeps the values of an older chart, which lack this setting.
+requests_reused="$(helm template "${RELEASE_NAME}" "${CHART}" \
+  --set config.adminEmail=ci@example.com --set worker.autoSyncRequests=null)" \
+  || fail "chart does not render with the values of an older version"
+assert_not_contains "${requests_reused}" 'auto-sync-requests.js' "older values do not enable the listener"
 requests_policy="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com \
   --set networkPolicy.enabled=true --show-only templates/networkpolicy.yaml)"
 [[ "$(grep -c 'auto-sync-requests' <<< "${requests_policy}")" -eq 2 ]] || fail "listener needs worker egress and API ingress rules"

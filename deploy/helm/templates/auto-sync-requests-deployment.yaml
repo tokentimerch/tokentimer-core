@@ -1,4 +1,8 @@
-{{- if and .Values.worker.cronjobs.autoSync.enabled .Values.worker.autoSyncRequests.enabled }}
+{{- /*
+"helm upgrade --reuse-values" keeps the values and images of the installed version.
+Before 0.24.0 they have neither this setting nor the listener, so a missing setting means disabled.
+*/ -}}
+{{- if and .Values.worker.cronjobs.autoSync.enabled (dig "autoSyncRequests" "enabled" false .Values.worker) }}
 # Starts syncs requested from the dashboard. CronJobs cannot react to a request
 # before their next run, so this listener stays connected to PostgreSQL.
 apiVersion: apps/v1

@@ -65,7 +65,7 @@ Worker CronJobs:
 {{- end }}
 {{- if .Values.worker.cronjobs.autoSync.enabled }}
   Auto Sync:        {{ .Values.worker.cronjobs.autoSync.schedule }}
-{{- if .Values.worker.autoSyncRequests.enabled }}
+{{- if dig "autoSyncRequests" "enabled" false .Values.worker }}
   Sync now:         on request ({{ $fullname }}-auto-sync-requests)
 {{- end }}
 {{- end }}
