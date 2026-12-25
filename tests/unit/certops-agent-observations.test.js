@@ -489,7 +489,9 @@ describe("persistAgentDiscoveryEvidenceBatch", () => {
       "refresh must merge public_metadata so issuance metadata is not wiped",
     );
     assert.equal(
-      certUpdate.sql.includes("source ="),
+      // An assignment has no table name before the column. The status rule reads
+      // managed_certificates.source, which is allowed.
+      /(?<!\.)\bsource(_ref)? =/.test(certUpdate.sql),
       false,
       "first observer keeps (source, source_ref); refresh must not overwrite them",
     );

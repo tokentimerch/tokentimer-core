@@ -2072,6 +2072,41 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     });
     assert.equal(await countActiveManagedCertificatesWithClient(db, ws), 1);
   });
+  it("keeps an issued certificate active when a scan finds it, and activates it again after a renewal", async () => {
+    const ws = await workspace(), sourceRef = randomUUID();
+    const refresh = require("./helpers/authenticated-agent-dispatch")._test.refreshRenewedCertificateEvidence;
+    const scan = async (mc, fingerprint) => (await upsertManagedCertificateByMonitorSource(db,
+      { fingerprintSha256: fingerprint, commonName: "app.example", notAfter: "2027-01-01" },
+      { workspaceId: ws, source: "agent_filesystem", sourceRef, reuseCertificateId: mc.id,
+        status: "discovered", observedAt: new Date() }, 0)).status;
+    const renew = async (mc, fingerprint) => {
+      const renewed = await job(ws, mc, "claimed");
+      renewed.claim_id = randomUUID();
+      await db.query("UPDATE certificate_jobs SET claim_id=$2 WHERE id=$1", [renewed.id, renewed.claim_id]);
+      await db.query(
+        "INSERT INTO certificate_evidence(workspace_id,job_id,evidence_type,claim_id,metadata) VALUES($1,$2,'validation.passed',$3,$4::jsonb)",
+        [ws, renewed.id, renewed.claim_id, JSON.stringify({ step: "verify", fingerprintSha256: fingerprint,
+          validTo: "2027-04-12T00:00:00.000Z", subject: "CN=app.example" })]);
+      assert.equal((await refresh({ client: db, workspaceId: ws, job: renewed }))?.refreshed, true);
+      await db.query("UPDATE certificate_jobs SET status='succeeded' WHERE id=$1", [renewed.id]);
+      return (await db.query("SELECT status FROM managed_certificates WHERE id=$1", [mc.id])).rows[0].status;
+    };
+
+    const issued = await source(ws, A, { source: "agent_issuance", status: "active" });
+    assert.equal(await scan(issued, A), "active");
+    assert.equal(await scan(issued, B), "active", "a renewed file is still the issued certificate");
+
+    // Earlier versions stored this status after a scan.
+    await db.query("UPDATE managed_certificates SET status='discovered' WHERE id=$1", [issued.id]);
+    assert.equal(await renew(issued, C), "active");
+
+    const provisioning = await source(ws, null, { source: "agent_issuance", status: "provisioning" });
+    assert.equal(await scan(provisioning, "d".repeat(64)), "discovered", "a scan does not activate an unfinished issuance");
+
+    const found = await source(ws, "e".repeat(64));
+    assert.equal(await scan(found, "e".repeat(64)), "discovered");
+    assert.equal(await renew(found, "f".repeat(64)), "discovered", "TokenTimer did not issue this certificate");
+  });
   it("keeps certificate tokens current across discovery and repeated agent renewals", async () => {
     const ws = await workspace(), tid = await token(ws), ref = randomUUID();
     await db.query("UPDATE tokens SET expiration='2026-10-20',notes='Operator notes' WHERE id=$1", [tid]);

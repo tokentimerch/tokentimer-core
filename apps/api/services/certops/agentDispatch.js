@@ -2740,9 +2740,11 @@ async function reconcileProvisionedCertificate({
  * audited reconciliation_reason rather than a silent no-op, and a successful
  * refresh mirrors the new facts onto the linked token in the same
  * transaction (deliberately still narrower than first reconciliation: no
- * status transition, no profile derivation -- those already happened once
- * and are not re-run on every renewal). Discovery can leave an issued source
- * in 'discovered', which remains renewable and accepts the same evidence.
+ * profile derivation -- that already happened once and is not re-run on every
+ * renewal). An issued source can be in 'discovered': earlier versions let a
+ * scan write it, and a scan can still arrive before the first result. It
+ * accepts the same evidence and becomes active again here. A source that only
+ * discovery registered keeps its status.
  */
 async function refreshRenewedCertificateEvidence({
   client,
@@ -2878,6 +2880,7 @@ async function refreshRenewedCertificateEvidence({
   await client.query(
     `UPDATE managed_certificates
         SET fingerprint_sha256 = $3, identity_observed_at = clock_timestamp(),
+            status = CASE WHEN source = 'agent_issuance' THEN 'active' ELSE status END,
             -- Claim-bound legacy verify evidence contains no parsed public leaf.
             -- A different certificate cannot inherit the predecessor's key facts.
             public_metadata = CASE WHEN certops_normalize_fingerprint(fingerprint_sha256) IS DISTINCT FROM certops_normalize_fingerprint($3)

@@ -1014,6 +1014,12 @@ async function refreshManagedCertificateById(
             status = CASE
               WHEN managed_certificates.status IN (${RETIRE_STATUS_SQL_LIST})
               THEN managed_certificates.status
+              -- A scan that finds an issued certificate again must not undo
+              -- its activation: consumers accept only an active certificate.
+              WHEN managed_certificates.source = 'agent_issuance'
+                AND managed_certificates.status IN ('active', 'renewing', 'expiring')
+                AND $4 = 'discovered'
+              THEN managed_certificates.status
               ELSE $4
             END,
             name = COALESCE($5, name),
