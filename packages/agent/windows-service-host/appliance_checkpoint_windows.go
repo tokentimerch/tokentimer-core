@@ -45,24 +45,24 @@ func checkpointSHA256(data []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func confirmCheckpointOwner(parent registry.Key, trusted map[string]bool, intentBytes []byte) (string, error) {
+func confirmCheckpointOwner(parent registry.Key, trusted map[string]bool, intentBytes []byte) (string, [][]byte, error) {
 	intentName, err := applianceRecordKey(intentBytes)
 	if err != nil || !strings.HasPrefix(intentName, "Intent-") || readApplianceRecord(parent, trusted, intentName, intentBytes) != nil {
-		return "", applianceLedgerUnavailable
+		return "", nil, applianceLedgerUnavailable
 	}
 	var record applianceLedgerRecord
 	if json.Unmarshal(intentBytes, &record) != nil {
-		return "", applianceLedgerUnavailable
+		return "", nil, applianceLedgerUnavailable
 	}
 	owner := applianceLedgerRecord{Version: 1, WorkspaceID: strings.ToLower(record.WorkspaceID), JobID: record.OwnerJobID,
 		OwnerClaimID: record.OwnerClaimID, OperationID: record.OperationID, MutationDomainSHA256: record.MutationDomainSHA256}
 	ownerBytes, _ := json.Marshal(owner)
 	ownerBytes = append(ownerBytes, '\n')
-	name, err := applianceRecordKey(ownerBytes)
-	if err != nil || readApplianceRecord(parent, trusted, name, ownerBytes) != nil {
-		return "", applianceLedgerUnavailable
+	chain, err := confirmApplianceOwner(parent, trusted, ownerBytes)
+	if err != nil {
+		return "", nil, applianceLedgerUnavailable
 	}
-	return record.OperationID, nil
+	return record.OperationID, chain, nil
 }
 
 func loadApplianceCheckpoints(parent registry.Key, trusted map[string]bool, operation string) ([]string, string, error) {
@@ -97,7 +97,7 @@ func runApplianceCheckpoints(parent registry.Key, trusted map[string]bool, sddl 
 	if err != nil || base64.StdEncoding.EncodeToString(intent) != request.Record {
 		return applianceLedgerUnavailable
 	}
-	operation, err := confirmCheckpointOwner(parent, trusted, intent)
+	operation, _, err := confirmCheckpointOwner(parent, trusted, intent)
 	if err != nil {
 		return err
 	}

@@ -148,6 +148,7 @@ async function fixture(t) {
 
 test("Azure publishes one version, pins reads, and recovers a lost write response without another PUT", async (t) => {
   const f = await fixture(t);
+  assert.equal(await f.client().existingVersion(), null);
   f.loseWrite();
   let markers = 0;
   const receipt = await f.client().publish(f.bundle, {
@@ -159,6 +160,7 @@ test("Azure publishes one version, pins reads, and recovers a lost write respons
   assert.match(receipt.providerVersion, /^[a-f0-9]{32}$/);
   assert.equal(markers, 1);
   assert.equal(f.puts, 1);
+  assert.equal(await f.client().existingVersion(), receipt.providerVersion);
   assert.deepEqual(await f.client().fetch(receipt.providerVersion), f.bundle);
   assert.deepEqual(
     await f.client().publish(f.bundle, { writeAttempted: true }),

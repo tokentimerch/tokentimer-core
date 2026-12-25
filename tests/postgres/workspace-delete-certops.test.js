@@ -11,8 +11,11 @@ assert.equal(process.env.NODE_ENV, "test");
 const request = require("supertest");
 const express = require("../../apps/api/node_modules/express");
 const { pool } = require("../../apps/api/db/database");
-const { EXECUTE, reserveDestinationOperation } = require("../../apps/api/services/certops/deploymentDestinations");
-const { hashDeploymentDestinationValidation } = require("../../packages/contracts/certops/deployment-destination.cjs");
+const { EXECUTE, OBSERVE, VALIDATE, prepareDestinationJob, reserveDestinationOperation } =
+  require("../../apps/api/services/certops/deploymentDestinations");
+const { hashDeploymentDestinationObservation, hashDeploymentDestinationValidation } =
+  require("../../packages/contracts/certops/deployment-destination.cjs");
+const { canonicalizeJobPayload } = require("../../packages/contracts/certops/canonical-json.cjs");
 
 const sha = (char) => char.repeat(64);
 const hex = (bytes) => crypto.randomBytes(bytes).toString("hex");
@@ -318,6 +321,89 @@ describe(
           try { await client.query("ROLLBACK"); } finally { client.release(); }
         }));
       }
+    });
+
+    it("continues an uncertain owner through a fresh observation and cancels a refused reservation", async () => {
+      const workspace = await buildWorkspace();
+      await pool.query("UPDATE certops_agents SET platform='linux' WHERE id=$1", [workspace.agent]);
+      const domain = hex(32);
+      const digest = (value) => crypto.createHash("sha256").update(canonicalizeJobPayload(value)).digest("hex");
+      const candidate = () => destinationCandidate(workspace, "recovered-portal", domain);
+      const storeJob = ({ id, operation, status, payload, result = {}, claimId = null, reconcile = false, message = null }) => insert("certificate_jobs", {
+        id, workspace_id: workspace.ws, operation, mode: "real", status, payload: JSON.stringify(payload),
+        result_metadata: JSON.stringify(result), assigned_agent_id: workspace.agent, claim_id: claimId,
+        claimed_by_agent_id: claimId && workspace.agent, completed_at: new Date(), needs_operator_reconciliation: reconcile,
+        error_message: message, approved_payload_hash: operation === EXECUTE ? sha("1") : null,
+        approved_canonical_intent_hash: operation === EXECUTE ? sha("2") : null,
+      });
+      const active = async () => (await pool.query(
+        `SELECT operation_id, owner_job_id, predecessor_operation_id FROM certops_deployment_destination_operations
+          WHERE mutation_domain_sha256=$1 AND superseded_by_operation_id IS NULL`, [domain])).rows;
+      const recovery = { authorizeOwnerRecovery: () => true };
+
+      const owner = candidate();
+      const held = await reserveDestinationOperation({ client: pool, ...owner });
+      const execution = owner.job.payload.deploymentDestinationExecution;
+      // The lease expired: the control plane no longer has the claim or an outcome.
+      await storeJob({ id: owner.job.id, operation: EXECUTE, status: "orphaned_unknown_effect", payload: owner.job.payload, reconcile: true,
+        result: { deploymentDestinationDispatch: { operation: held,
+          authoritySha256: digest({ execution, approval: { payloadSha256: sha("1"), intentSha256: sha("2") } }) } } });
+
+      const { zoneRef, destinationKind, destinationRef } = owner.job.payload.deploymentDestination;
+      const observationId = crypto.randomUUID();
+      const observationClaim = crypto.randomUUID();
+      const deploymentDestinationObservation = { version: 1, operationId: held.operationId, mutationDomainSha256: domain,
+        ownerJobId: owner.job.id, ownerClaimId: owner.claimId, validationJobId: execution.validationJobId,
+        zoneRef, destinationKind, destinationRef };
+      const observation = { state: "observed", observedStateSha256: execution.receipt.validation.observedStateSha256,
+        affectedServiceRefs: ["https-portal"], verifiedFingerprintSha256: sha("9") };
+      await storeJob({ id: observationId, operation: OBSERVE, status: "succeeded", claimId: observationClaim,
+        payload: { deploymentDestinationObservation },
+        result: { deploymentDestinationObservation: { version: 1, agentId: workspace.wireAgentId, claimId: observationClaim, receipt: {
+          version: 1, observation, bindingSha256: hashDeploymentDestinationObservation({ jobId: observationId, claimId: observationClaim,
+            workspaceId: workspace.ws, agentId: workspace.wireAgentId, deploymentDestinationObservation }, observation) } } } });
+
+      const successor = candidate();
+      Object.assign(successor.job, { requested_by_user_id: 1, approved_by_user_id: 2 });
+      Object.assign(successor.job.payload.deploymentDestinationExecution,
+        { handoffObservationJobId: observationId, renewalPredecessorOperationId: held.operationId });
+      const permitted = { ...successor, policy: { ...successor.policy, ...recovery } };
+      assert.equal(await reserveDestinationOperation({ client: pool, ...successor }), null);
+      const client = await pool.connect();
+      let next;
+      try {
+        await client.query("BEGIN");
+        next = await reserveDestinationOperation({ client, ...permitted });
+        await client.query("COMMIT");
+      } finally { client.release(); }
+      assert.deepEqual(await active(), [{ operation_id: next.operationId, owner_job_id: successor.job.id,
+        predecessor_operation_id: held.operationId }]);
+      const prior = await pool.query("SELECT status, needs_operator_reconciliation FROM certificate_jobs WHERE id=$1", [owner.job.id]);
+      assert.deepEqual(prior.rows, [{ status: "orphaned_unknown_effect", needs_operator_reconciliation: false }]);
+
+      // The agent refuses the successor before its local hold. Queueing again restores the uncertain owner.
+      await storeJob({ id: successor.job.id, operation: EXECUTE, status: "blocked", claimId: successor.claimId,
+        payload: successor.job.payload, message: "destination_execution_preflight_failed" });
+      const again = candidate();
+      const accepted = again.job.payload.deploymentDestinationExecution;
+      await storeJob({ id: accepted.validationJobId, operation: VALIDATE, status: "succeeded", claimId: accepted.validationClaimId,
+        payload: { deploymentDestination: again.job.payload.deploymentDestination }, result: { deploymentDestinationValidation: {
+          version: 1, agentId: workspace.wireAgentId, claimId: accepted.validationClaimId, receipt: accepted.receipt } } });
+      const queue = async (policy) => {
+        const transaction = await pool.connect();
+        try {
+          await transaction.query("BEGIN");
+          await prepareDestinationJob({ client: transaction, transactionOwned: true, requestedByUserId: userId,
+            assignedAgentId: workspace.agent, destinationValidationJobId: accepted.validationJobId,
+            deploymentDestinationPolicy: { ...again.policy, authorize: () => true, verifyExecutionReceipt: () => true, ...policy },
+          }, workspace.ws, EXECUTE);
+          await transaction.query("COMMIT");
+        } finally { transaction.release(); }
+      };
+      await queue({});
+      assert.equal((await active())[0].operation_id, next.operationId);
+      await queue(recovery);
+      assert.deepEqual(await active(), [{ operation_id: held.operationId, owner_job_id: owner.job.id, predecessor_operation_id: null }]);
     });
   },
 );

@@ -6,6 +6,8 @@ The agent runs on the host that holds certificate keys. TokenTimer plans and aud
 
 A locally assembled agent can provide a v1 deployment destination adapter for signed, read-only validation. The job names an opaque zone, destination and material revision that must match local policy. The agent reports a claim-bound receipt with the affected services, permitted effects and snapshot digests. Core does not admit these jobs by default. See the [deployment destination contract](../../packages/contracts/certops/deployment-destination.schema.json).
 
+After an uncertain or blocked appliance deployment, the appliance stays reserved for the same agent. Do not delete the agent's ownership records or database rows. **Operator action:** run an ownership observation, validate the destination again, then queue a deployment that names that observation. When workspace [Job approval](../CONFIGURATION.md#certops-job-approval) is on, a second person approves it. The controller policy must allow owner recovery. If the appliance already serves the new certificate, deploy the next issued certificate instead of repeating the same one. If the agent refused the job before it reserved the appliance locally, queue a new deployment without an observation.
+
 ## Start here
 
 1. [Enable CLM](../CONFIGURATION.md#certops-certificate-operations) on the control plane and prepare a workspace bootstrap token.

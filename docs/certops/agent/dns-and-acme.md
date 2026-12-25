@@ -26,6 +26,22 @@ Follow the [self-hosted Cloudflare walkthrough](https://tokentimer.ch/docs/self-
 
 [Check Windows Store prerequisites and job fields](dns/configuration.md#windows-certificate-store).
 
+## Transferable Windows keys
+
+Store enrollment creates non-exportable keys. A certificate that must also be
+deployed to a device outside Windows needs a key that can leave the store. This
+option is off by default and applies to one agent and one exact DNS name at a time.
+
+- On the API and `worker-certops`, add the workspace, agent and hostname to
+  `CERTOPS_TRANSFERABLE_KEY_BINDINGS` (Helm: `config.certopsTransferableKeyBindings`).
+- On the agent, list the name in `execution.transferableKeyHosts` and declare an
+  acme.sh command profile named `acme-windows-transferable`. Restart the agent.
+- Issue a new RSA certificate with that profile. An existing certificate cannot
+  switch between protected and transferable keys at renewal.
+
+**Caveat:** an administrator of this Windows host can export this key. Use it only
+when the destination requires the key. TokenTimer never receives it.
+
 ## ACME gateway in front of AD CS
 
 Linux hosts, and Windows hosts that are not domain-joined, do not enroll from AD CS over DCOM. The native path is a domain-joined Windows agent that can reach the CA. Put AD CS enrollment on that agent, or keep an ACME gateway in front of AD CS for the other hosts.

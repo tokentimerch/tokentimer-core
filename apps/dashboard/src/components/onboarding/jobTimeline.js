@@ -4,6 +4,7 @@
 // simply not listed.
 
 import {
+  approvalLabel,
   evidenceTypeLabel,
   eventTypeLabel,
   jobStatusLabel,
@@ -59,6 +60,16 @@ const AGENT_MILESTONES = [
   },
 ];
 
+// Checkpoints of a certificate request in the Windows certificate store. They
+// share one evidence type, so the recorded state names the row.
+const STORE_CHECKPOINTS = {
+  prepared: 'Private key created in the certificate store',
+  submitting: 'Certificate request sent',
+  issued: 'Certificate received',
+  installing: 'Installing the certificate',
+  installed: 'Certificate installed in the store',
+};
+
 const ms = value => {
   const t = new Date(value).getTime();
   return Number.isFinite(t) ? t : 0;
@@ -103,10 +114,7 @@ export function buildJobTimeline({
     push({
       id: 'approved',
       at: job.approvedAt,
-      label:
-        job.approvalAuthority === 'solo_confirmation'
-          ? 'Confirmed'
-          : 'Approved',
+      label: approvalLabel(job.approvalAuthority),
       detail: job.approvedByDisplayName
         ? `By ${job.approvedByDisplayName}`
         : '',
@@ -172,6 +180,20 @@ export function buildJobTimeline({
   for (const item of evidence) {
     const at = item?.observedAt || item?.createdAt;
     if (!at) continue;
+    const checkpoint =
+      item.metadata?.step === 'acme-store-receipt'
+        ? STORE_CHECKPOINTS[item.metadata.state]
+        : undefined;
+    if (checkpoint) {
+      push({
+        id: `evidence-${item.id}`,
+        at,
+        label: checkpoint,
+        status: 'done',
+        source: 'evidence',
+      });
+      continue;
+    }
     push({
       id: `evidence-${item.id}`,
       at,

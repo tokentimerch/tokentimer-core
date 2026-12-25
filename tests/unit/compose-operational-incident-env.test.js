@@ -40,6 +40,9 @@ describe("Compose operational incident worker environment", () => {
         "CERTOPS_SWEEP_DISTRIBUTION_MONITORING_TIMEOUT_MS",
       ]) assert.match(worker, new RegExp(`\\b${key}[:=]`), key);
       assert.ok(serviceBlock(file, "api").includes("${CERTOPS_MATERIAL_CLEANUP_ENABLED:-false}"));
+      for (const service of ["api", "worker-certops"]) {
+        assert.ok(serviceBlock(file, service).includes("${CERTOPS_TRANSFERABLE_KEY_BINDINGS:-}"), service);
+      }
       assert.match(serviceBlock(file, "worker-delivery"), /\bTWILIO_WHATSAPP_ALERT_CONTENT_SID_DISTRIBUTION[:=]/);
     });
   }

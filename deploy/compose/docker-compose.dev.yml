@@ -69,6 +69,8 @@ services:
       # CertOps rollout flag (env > DB > default). Enabled by default.
       - CERTOPS_ENABLED=${CERTOPS_ENABLED:-true}
       - CERTOPS_MATERIAL_CLEANUP_ENABLED=${CERTOPS_MATERIAL_CLEANUP_ENABLED:-false}
+      # Must match worker-certops, which creates the scheduled renewals.
+      - CERTOPS_TRANSFERABLE_KEY_BINDINGS=${CERTOPS_TRANSFERABLE_KEY_BINDINGS:-}
       - CERTOPS_DISABLE_JOB_APPROVALS=${CERTOPS_DISABLE_JOB_APPROVALS:-false}
       # AES-256-GCM wrap keys required by CertOps job-signing and agent
       # registration-replay credential encryption; both fail closed (500)
@@ -585,6 +587,8 @@ services:
       # How long an active agent may go without a heartbeat before this
       # sweep marks it offline (ms). Default is 10 minutes when unset.
       - CERTOPS_AGENT_OFFLINE_AFTER_MS=${CERTOPS_AGENT_OFFLINE_AFTER_MS:-}
+      # Must match the api service.
+      - CERTOPS_TRANSFERABLE_KEY_BINDINGS=${CERTOPS_TRANSFERABLE_KEY_BINDINGS:-}
       # Must match the api service (agent output console retention).
       - CERTOPS_AGENT_LOG_RETENTION_DAYS=${CERTOPS_AGENT_LOG_RETENTION_DAYS:-}
       - "WORKER_CERTOPS_CRON=${WORKER_CERTOPS_CRON:-*/1 * * * *}"

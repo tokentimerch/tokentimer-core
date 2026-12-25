@@ -60,7 +60,7 @@ const {
   loadStoreApprovalBinding,
   invalidateApprovalForClaim,
 } = require("./jobApprovals");
-const { hasActiveJobApprover, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
+const { hasActiveJobApprover, hasDestinationExecutionAuthority, isRecordedApprovalAuthorityCurrent } = require("./jobApprovalAuthority");
 const {
   RENEWAL_ALERTING_OPERATIONS,
   TRANSITION_ORIGINS,
@@ -1445,7 +1445,9 @@ async function claimJobs({
           await invalidateApproval({
             client, workspaceId: row.workspace_id, jobId: row.id,
             staleHash: row.approved_payload_hash, currentHash: computeJobPayloadApprovalHash(row.payload),
-            reason: "Solo confirmation is no longer authorized. Review the job again.",
+            reason: row.approval_authority === "workspace_policy"
+              ? "Job approval is now on, or the requester lost access. Another approver must review this job."
+              : "Solo confirmation is no longer authorized. Review the job again.",
           });
         }
         continue;
@@ -1524,6 +1526,9 @@ async function claimJobs({
           // introduce a new selector through the payload fallback.
           payload: {
             publication: row.payload?.publication,
+            keyMode: row.payload?.keyMode,
+            acmeKind: row.payload?.acmeKind,
+            issuerKind: row.payload?.issuerKind,
             materialDeployment: row.payload?.materialDeployment,
             materialCleanup: row.payload?.materialCleanup,
             materialReconciliation: row.payload?.materialReconciliation,
@@ -2083,11 +2088,10 @@ async function assertDestinationDispatchAllowed(client, agent, job, policy, phas
     requiredCommandProfile: job.required_command_profile,
     payload: job.payload,
   };
-  if (!job.approved_at || !job.approved_by_user_id || !job.requested_by_user_id ||
-      String(job.approved_by_user_id) === String(job.requested_by_user_id) ||
+  if (!job.approved_at || !hasDestinationExecutionAuthority(job) ||
       job.approved_payload_hash !== computeJobPayloadApprovalHash(job.payload) ||
       job.approved_canonical_intent_hash !== computeCanonicalIntentHash(approval)) {
-    throw Object.assign(new Error("Destination execution requires current independent approval"), { code: DESTINATION_UNAVAILABLE });
+    throw Object.assign(new Error("Destination execution requires a current approval"), { code: DESTINATION_UNAVAILABLE });
   }
   await assertDestinationExecutionSource({
     client, workspaceId: agent.workspaceId, jobId: job.id, assignedAgentId: job.assigned_agent_id,
@@ -2127,7 +2131,7 @@ async function renewJobLease({
     const locked = await client.query(
       `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id,
               claim_id, lease_expires_at, subject_type, mode, approved_at,
-              approved_by_user_id, approved_payload_hash, approved_canonical_intent_hash,
+              approved_by_user_id, approval_authority, approved_payload_hash, approved_canonical_intent_hash,
               requested_by_user_id, requested_by_connection_id, required_target_selector,
               required_dns_provider, required_command_profile, result_metadata,
               (lease_expires_at > clock_timestamp()) AS lease_live
@@ -2370,7 +2374,7 @@ async function loadReconciliationEvidence(client, workspaceId, job, agent) {
   if (acmeStore) {
     if (!agent?.id || String(job.claimed_by_agent_id) !== String(agent.id) || String(job.assigned_agent_id) !== String(agent.id) ||
         metadata.store !== "LocalMachine\\My" || metadata.keyPossessionVerified !== true ||
-        metadata.machineKey !== true || metadata.nonExportable !== true || !/^[a-f0-9]{64}$/.test(metadata.fingerprintSha256 || "")) return null;
+        metadata.machineKey !== true || !/^[a-f0-9]{64}$/.test(metadata.fingerprintSha256 || "")) return null;
     const row = (await client.query(`SELECT id,agent_id,certificate_id,original_job_id,current_job_id,container_name,
       request_bytes,request_sha256,state,csr_sha256,csr_spki_sha256,fingerprint_sha256
       FROM certops_acme_store_enrollments WHERE workspace_id=$1::uuid AND current_job_id=$2::uuid`, [workspaceId, job.id])).rows[0];
@@ -2384,7 +2388,12 @@ async function loadReconciliationEvidence(client, workspaceId, job, agent) {
     if (require("crypto").createHash("sha256").update(bytes).digest("hex") !== row.request_sha256) return null;
     let snapshot;
     try { snapshot = JSON.parse(bytes.toString("utf8")); } catch { return null; }
-    if (snapshot.workspaceId !== workspaceId || snapshot.certificateId !== String(job.subject_id) ||
+    const { TRANSFERABLE_KEY_PROFILE, TRANSFERABLE_KEY_POLICY } = require("./acmeStoreContract");
+    const transferableKey = snapshot?.keyPolicy === TRANSFERABLE_KEY_POLICY;
+    if (!snapshot || (snapshot.keyPolicy !== undefined && !transferableKey) ||
+        (snapshot.commandRef === TRANSFERABLE_KEY_PROFILE) !== transferableKey ||
+        metadata.nonExportable !== !transferableKey ||
+        snapshot.workspaceId !== workspaceId || snapshot.certificateId !== String(job.subject_id) ||
         snapshot.agentId !== String(agent.id) || snapshot.jobId !== String(row.original_job_id) ||
         snapshot.target?.type !== "windows-cert-store" || snapshot.target.store !== "My" ||
         snapshot.target.reference !== job.payload.target.reference || job.payload.target.store !== "My") return null;
@@ -2732,9 +2741,11 @@ async function reconcileProvisionedCertificate({
  * audited reconciliation_reason rather than a silent no-op, and a successful
  * refresh mirrors the new facts onto the linked token in the same
  * transaction (deliberately still narrower than first reconciliation: no
- * status transition, no profile derivation -- those already happened once
- * and are not re-run on every renewal). Discovery can leave an issued source
- * in 'discovered', which remains renewable and accepts the same evidence.
+ * profile derivation -- that already happened once and is not re-run on every
+ * renewal). An issued source can be in 'discovered': earlier versions let a
+ * scan write it, and a scan can still arrive before the first result. It
+ * accepts the same evidence and becomes active again here. A source that only
+ * discovery registered keeps its status.
  */
 async function refreshRenewedCertificateEvidence({
   client,
@@ -2870,6 +2881,7 @@ async function refreshRenewedCertificateEvidence({
   await client.query(
     `UPDATE managed_certificates
         SET fingerprint_sha256 = $3, identity_observed_at = clock_timestamp(),
+            status = CASE WHEN source = 'agent_issuance' THEN 'active' ELSE status END,
             -- Claim-bound legacy verify evidence contains no parsed public leaf.
             -- A different certificate cannot inherit the predecessor's key facts.
             public_metadata = CASE WHEN certops_normalize_fingerprint(fingerprint_sha256) IS DISTINCT FROM certops_normalize_fingerprint($3)
@@ -2993,7 +3005,7 @@ async function ingestResult({
       `SELECT id, status, claimed_by_agent_id, claim_id, operation,
               subject_type, subject_id, error_code, completed_at, mode, result_metadata,
               source, payload, assigned_agent_id, management_period_id, certificate_identity_id,
-              required_target_selector, requested_by_user_id, approved_by_user_id, enrollment_id, attempt_count,
+              required_target_selector, requested_by_user_id, approved_by_user_id, approval_authority, enrollment_id, attempt_count,
               approved_payload_hash, approved_canonical_intent_hash,
               (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs

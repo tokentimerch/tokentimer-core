@@ -61,23 +61,23 @@ Total skips found: 223
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 139 | applies a real restricted ACL on win32 | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 148 | re-asserts the ACL when a foreign principal was granted (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 946 | sets 0600 permissions on the pin file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1043 | refuses to write the pin through a symlink | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1090 | keeps administrator access on config but not on credential files after restart (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1159 | sets 0600 permissions on the credential file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1219 | refuses a credential file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1234 | refuses a credential file owned by an untrusted principal (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1247 | refuses a credential file owned by an untrusted principal (win32) | dynamic (this.skip() / t.skip()) | `platform` |
-| `packages/agent/src/config/config.test.js` | 1561 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1571 | refuses a credentials file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1582 | accepts a credentials file restricted to the agent and SYSTEM (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1658 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1670 | refuses an ACL granting Everyone and never falls back to a skip (win32) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/config/config.test.js` | 1683 | fails closed when the ACL cannot be inspected at all (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 951 | sets 0600 permissions on the pin file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1048 | refuses to write the pin through a symlink | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1095 | keeps administrator access on config but not on credential files after restart (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1164 | sets 0600 permissions on the credential file on non-win32 platforms | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1224 | refuses a credential file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1239 | refuses a credential file owned by an untrusted principal (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1252 | refuses a credential file owned by an untrusted principal (win32) | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/src/config/config.test.js` | 1566 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1576 | refuses a credentials file whose ACL grants Everyone (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1587 | accepts a credentials file restricted to the agent and SYSTEM (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1663 | refuses a group/other-readable credentials file (POSIX) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1675 | refuses an ACL granting Everyone and never falls back to a skip (win32) | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/config/config.test.js` | 1688 | fails closed when the ACL cannot be inspected at all (win32) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deploy/deploy.test.js` | 564 | rejects a symlinked destination escaping the allowed root (realpath re-check) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deploy/deploy.test.js` | 593 | rejects a symlinked parent directory escaping the allowed root | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deployment-destinations/execution.test.js` | 18 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
-| `packages/agent/src/deployment-destinations/execution.test.js` | 309 | without supported durable ownership a writer is refused | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/deployment-destinations/execution.test.js` | 323 | without supported durable ownership a writer is refused | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/deployment-destinations/ownership.test.js` | 14 | (unknown - no enclosing describe()/it()/test() title found above this line) | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 332 | rejects symbolic-link certificate candidates | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/discovery/discovery.test.js` | 367 | parses a real self-signed certificate and extracts public fields, normalizing the fingerprint | it(..., { skip }) option-object | `prerequisite` |

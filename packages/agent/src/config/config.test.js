@@ -670,6 +670,7 @@ describe("loadAgentConfig", () => {
         replayStorePath: path.join(dir, "replay-store.json"),
         outboxDir: path.join(dir, "outbox"),
         clockDriftToleranceMs: 30000,
+        transferableKeyHosts: [],
       });
     });
   });
@@ -688,6 +689,7 @@ describe("loadAgentConfig", () => {
           replayStorePath: "/var/lib/tokentimer-agent/replay.json",
           outboxDir: "/var/lib/tokentimer-agent/outbox",
           clockDriftToleranceMs: 5000,
+          transferableKeyHosts: ["vpn.example.com"],
         },
       }),
       "utf8",
@@ -701,6 +703,7 @@ describe("loadAgentConfig", () => {
         replayStorePath: "/var/lib/tokentimer-agent/replay.json",
         outboxDir: "/var/lib/tokentimer-agent/outbox",
         clockDriftToleranceMs: 5000,
+        transferableKeyHosts: ["vpn.example.com"],
       });
     });
   });
@@ -730,6 +733,8 @@ describe("loadAgentConfig", () => {
         execution: { clockDriftToleranceMs: 1.5 },
         pattern: /execution\.clockDriftToleranceMs must be a positive integer/,
       },
+      ...["vpn.example.com", ["*.example.com"], ["VPN.example.com"], [42], Array(257).fill("vpn.example.com")]
+        .map((transferableKeyHosts) => ({ execution: { transferableKeyHosts }, pattern: /execution\.transferableKeyHosts/ })),
     ];
     for (const { execution, pattern } of badBlocks) {
       fs.writeFileSync(

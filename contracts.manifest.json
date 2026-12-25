@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "b59ea141f874b5d0386aae4c81452db7e01accd2ed4db8a9986e7fcf2c43dba9"
+          "sha256": "25b69a1e62a059155860a394605a22d07499eba0a8d8fafa7c8ba7212b93e1ff"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "b59ea141f874b5d0386aae4c81452db7e01accd2ed4db8a9986e7fcf2c43dba9"
+          "sha256": "25b69a1e62a059155860a394605a22d07499eba0a8d8fafa7c8ba7212b93e1ff"
         },
         {
           "id": "auth-route-compat-contract",
@@ -260,7 +260,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/deployment-destination.schema.json",
           "status": "existing",
-          "sha256": "88d3d3bc7ad4062495725cefaf2ec825deef76f6356ceb6e2e22b78825d196d2"
+          "sha256": "287399cb7b550b33a4c9d4965b1981e364e0b4821573dbb3aff66209fdc25e17"
         },
         {
           "id": "certops-deployment-destination-job-payload-schema",
@@ -539,7 +539,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/CertOpsWorkspaceControls.jsx",
           "status": "existing",
-          "sha256": "34035d177349078240c8583f6f4391fe4d22262ff7b63e8d14604243df8ed2c5"
+          "sha256": "741ab3f9e88da8cbed2cda2d7900defc126b44d5a2521d9c0a9acbde4fe93169"
         },
         {
           "id": "mcp-inventory-tools-schema",

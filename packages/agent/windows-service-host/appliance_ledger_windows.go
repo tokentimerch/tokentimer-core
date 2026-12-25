@@ -46,14 +46,16 @@ type applianceLedgerRecord struct {
 }
 
 type applianceLedgerRequest struct {
-	Command         string `json:"command"`
-	Record          string `json:"record,omitempty"`
-	Sequence        int    `json:"sequence,omitempty"`
-	PreviousSHA256  string `json:"previousSha256,omitempty"`
-	Checkpoint      string `json:"checkpoint,omitempty"`
-	DestinationKind string `json:"destinationKind,omitempty"`
-	ApplianceSHA256 string `json:"applianceSha256,omitempty"`
-	OriginSHA256    string `json:"originSha256,omitempty"`
+	Command           string `json:"command"`
+	Record            string `json:"record,omitempty"`
+	Sequence          int    `json:"sequence,omitempty"`
+	PreviousSHA256    string `json:"previousSha256,omitempty"`
+	Checkpoint        string `json:"checkpoint,omitempty"`
+	DestinationKind   string `json:"destinationKind,omitempty"`
+	ApplianceSHA256   string `json:"applianceSha256,omitempty"`
+	OriginSHA256      string `json:"originSha256,omitempty"`
+	ObservationSHA256 string `json:"observationSha256,omitempty"`
+	FingerprintSHA256 string `json:"fingerprintSha256,omitempty"`
 }
 
 func applianceRecordKey(contents []byte) (string, error) {
@@ -248,7 +250,7 @@ func readApplianceIntentForOwner(parent registry.Key, trusted map[string]bool, e
 	if err != nil || !bytes.Equal(append(storedLocator, '\n'), locatorBytes) {
 		return applianceLedgerUnavailable
 	}
-	if _, err := confirmCheckpointOwner(parent, trusted, intentBytes); err != nil {
+	if _, _, err := confirmCheckpointOwner(parent, trusted, intentBytes); err != nil {
 		return applianceLedgerUnavailable
 	}
 	return json.NewEncoder(output).Encode(struct {
@@ -265,6 +267,12 @@ func runApplianceLedger(parent registry.Key, trusted map[string]bool, sddl strin
 	}
 	canonical, err := json.Marshal(request)
 	if err != nil || !bytes.Equal(raw, canonical) {
+		return applianceLedgerUnavailable
+	}
+	if strings.HasPrefix(request.Command, "owner-") {
+		return runApplianceOwnerRenewal(parent, trusted, sddl, request, output)
+	}
+	if request.ObservationSHA256 != "" || request.FingerprintSHA256 != "" {
 		return applianceLedgerUnavailable
 	}
 	if request.Command == "vendor-exclusion-acquire" || request.Command == "vendor-exclusion-assert" {
@@ -303,7 +311,12 @@ func runApplianceLedger(parent registry.Key, trusted map[string]bool, sddl strin
 				status = "created"
 			}
 		case "read":
-			if err := readApplianceRecord(parent, trusted, name, contents); err != nil {
+			if strings.HasPrefix(name, "Owner-") {
+				_, err = confirmApplianceOwner(parent, trusted, contents)
+			} else {
+				err = readApplianceRecord(parent, trusted, name, contents)
+			}
+			if err != nil {
 				return err
 			}
 			status = "verified"

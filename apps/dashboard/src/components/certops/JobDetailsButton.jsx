@@ -20,6 +20,7 @@ import { useWorkspace } from '../../utils/WorkspaceContext.jsx';
 import CopyableId from '../CopyableId.jsx';
 import AcmeStoreRecovery from './AcmeStoreRecovery.jsx';
 import {
+  approvalLabel,
   formatDateTime,
   subjectTypeLabel,
   userFacingName,
@@ -45,10 +46,9 @@ function ApprovedByLine({ job }) {
   if (!name) return null;
   return (
     <Text fontSize='xs' color={muted}>
-      {job?.approvalAuthority === 'solo_confirmation'
-        ? 'Confirmed'
-        : 'Approved'}{' '}
-      by {name}
+      {job?.approvalAuthority === 'workspace_policy'
+        ? `Job approval is off. Requested by ${name}`
+        : `${approvalLabel(job?.approvalAuthority)} by ${name}`}
     </Text>
   );
 }
@@ -159,13 +159,7 @@ function JobMetadataDetails({ job, agentsById }) {
         </MetadataField>
       ) : null}
       {job?.approvedAt ? (
-        <MetadataField
-          label={
-            job.approvalAuthority === 'solo_confirmation'
-              ? 'Confirmed'
-              : 'Approved'
-          }
-        >
+        <MetadataField label={approvalLabel(job.approvalAuthority)}>
           <Text fontSize='xs'>{formatDateTime(job.approvedAt)}</Text>
         </MetadataField>
       ) : null}
@@ -389,16 +383,57 @@ function useJobSubjectDisplay(job, { canOpenTrustAnchors = false } = {}) {
 /**
  * Scannable execution context shown when a job row is expanded.
  */
-function ApplianceExecutionEvidence({ job }) {
-  const { text } = useDashboardTheme();
-  if (job.operation !== 'execute-deployment-destination') return null;
+function ValidationLink({ job, workspaceId }) {
+  if (
+    job.operation !== 'execute-deployment-destination' ||
+    (job.workspaceId && job.workspaceId !== workspaceId) ||
+    (job.mode && job.mode !== 'real')
+  )
+    return null;
+  const execution = job.payload?.deploymentDestinationExecution;
+  const linked = execution?.validationJobId;
+  const link =
+    workspaceId &&
+    execution?.version === 1 &&
+    linked !== job.id &&
+    typeof linked === 'string' &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(linked);
+  if (!link) return null;
+  return (
+    <Box gridColumn={{ sm: '1 / -1' }}>
+      <Link
+        as={RouterLink}
+        fontSize='sm'
+        textDecoration='underline'
+        to={`/certops/jobs?${new URLSearchParams({ workspace: workspaceId, job: linked })}`}
+      >
+        Review validation job
+      </Link>
+    </Box>
+  );
+}
 
-  if (job.status === 'orphaned_unknown_effect') {
+function ApplianceExecutionEvidence({ job, workspaceId }) {
+  const { text } = useDashboardTheme();
+  if (
+    job.operation !== 'execute-deployment-destination' ||
+    (job.workspaceId && job.workspaceId !== workspaceId) ||
+    (job.mode && job.mode !== 'real')
+  )
+    return null;
+
+  if (
+    job.status === 'orphaned_unknown_effect' ||
+    job.needsOperatorReconciliation
+  ) {
     return (
       <SummaryCell label='Appliance distribution'>
         <Text fontSize='sm' color={text}>
-          The appliance may have changed. Review the destination and confirm
-          what it serves before attempting distribution again.
+          The appliance may have changed. Request a read-only observation of the
+          current binding and served certificate. Compare the observed SHA-256
+          and every listener with the validation job. If they differ, keep the
+          change on hold and contact the appliance owner. Resolve ownership
+          before submitting another change.
         </Text>
       </SummaryCell>
     );
@@ -420,6 +455,7 @@ function ApplianceExecutionEvidence({ job }) {
     !Array.isArray(services) ||
     services.length < 1 ||
     services.length > 8 ||
+    new Set(services).size !== services.length ||
     !services.every(
       service =>
         typeof service === 'string' &&
@@ -429,16 +465,61 @@ function ApplianceExecutionEvidence({ job }) {
     return null;
   }
 
+  const scope = job.payload?.deploymentDestination;
+  const plan = job.payload?.deploymentDestinationExecution;
+  const affected = plan?.receipt?.validation?.affectedServiceRefs;
+  const hasPlan = scope !== undefined || plan !== undefined;
+  const sameFingerprint =
+    scope?.version === 1 &&
+    scope.fingerprintSha256 === outcome.verifiedFingerprintSha256;
+  const sameServices =
+    plan?.version === 1 &&
+    plan.receipt?.version === 1 &&
+    Array.isArray(affected) &&
+    affected.length === services.length &&
+    services.every(service => affected.includes(service));
+  if (hasPlan && (!sameFingerprint || !sameServices)) {
+    return (
+      <Box gridColumn={{ sm: '1 / -1' }}>
+        <SummaryCell label='Appliance distribution'>
+          <Text role='alert' fontSize='sm' color='dashboard.state.warning'>
+            {sameFingerprint
+              ? 'Verified services differ from the plan or the plan is incomplete.'
+              : 'The served SHA-256 fingerprint differs from the plan or the expected fingerprint is missing.'}
+          </Text>
+          <Text fontSize='sm'>
+            Review the validation job and check each listener before retrying.
+          </Text>
+        </SummaryCell>
+      </Box>
+    );
+  }
+
   return (
     <Box gridColumn={{ sm: '1 / -1' }}>
       <SummaryCell label='Appliance distribution'>
         <VStack align='stretch' spacing={1} color={text}>
           <Text fontSize='sm' fontWeight='medium'>
-            Served certificate verified
+            {hasPlan
+              ? 'Served certificate matches the plan'
+              : 'Served certificate verified'}
           </Text>
-          <Text fontSize='xs' overflowWrap='anywhere'>
-            Verified services {services.join(', ')}
-          </Text>
+          {hasPlan ? (
+            <Box as='ul' fontSize='sm' pl={4}>
+              {services.map(service => (
+                <Box as='li' key={service} overflowWrap='anywhere'>
+                  <Text as='span' color='dashboard.state.success' mr={2}>
+                    Verified
+                  </Text>
+                  <Text as='span'>{service}</Text>
+                </Box>
+              ))}
+            </Box>
+          ) : (
+            <Text fontSize='xs' overflowWrap='anywhere'>
+              Verified services {services.join(', ')}
+            </Text>
+          )}
           <Text fontSize='xs'>Certificate SHA-256 fingerprint</Text>
           <CopyableId id={outcome.verifiedFingerprintSha256} />
         </VStack>
@@ -488,7 +569,8 @@ export function JobExecutionSummary({ job, agentsById }) {
       spacing={3}
       data-testid='job-execution-summary'
     >
-      <ApplianceExecutionEvidence job={job} />
+      <ValidationLink job={job} workspaceId={workspaceId} />
+      <ApplianceExecutionEvidence job={job} workspaceId={workspaceId} />
       <SummaryCell label='Agent'>
         {agentId ? (
           <Box>

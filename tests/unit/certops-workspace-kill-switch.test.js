@@ -109,7 +109,7 @@ function createStatefulPool(initialPaused = false, initialRequireApprovalAlways 
         return { rows: [] };
       }
       if (normalized.startsWith("SELECT id, approved_payload_hash, payload FROM certificate_jobs")) {
-        assert.deepEqual(params, ["workspace-1", "solo_confirmation"]);
+        assert.deepEqual(params, ["workspace-1"]);
         assert.match(normalized, /status = 'pending'.*ORDER BY id FOR UPDATE/);
         return { rows: [] };
       }

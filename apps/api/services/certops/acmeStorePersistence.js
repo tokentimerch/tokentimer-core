@@ -2,7 +2,7 @@
 
 // Receipt and recovery writes require a transaction owned by the authenticated caller.
 const crypto = require("node:crypto");
-const { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob } = require("./acmeStoreContract");
+const { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob, TRANSFERABLE_KEY_POLICY } = require("./acmeStoreContract");
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function fail(message) { const error = new Error(message); error.code = "CERTOPS_ACME_STORE_INVALID"; throw error; }
 function transaction(client) {
@@ -14,7 +14,7 @@ function id(value) { if (typeof value !== "string" || !UUID.test(value)) fail("i
 
 async function createAcmeStoreEnrollmentTx({ client, enrollmentId, request }) {
   transaction(client); id(enrollmentId);
-  if (request.issuanceMode === "renew") {
+  if (request.issuanceMode === "renew" && request.keyPolicy !== TRANSFERABLE_KEY_POLICY) {
     const iisConsumers = await require("./windowsIisConsent").snapshotWindowsIisConsumers({ client,
       workspaceId: request.workspaceId, certificateId: request.certificateId, agentId: request.agentId });
     request = { ...request, ...(iisConsumers.length ? { iisConsumers } : {}) };
@@ -137,7 +137,7 @@ async function applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId, auth
   const record = { workspaceId, enrollmentId, certificateId: String(row.certificate_id), agentId: String(row.agent_id),
     jobId: String(row.original_job_id), currentJobId: String(row.current_job_id), containerName: row.container_name, requestSha256: row.request_sha256,
     state: row.state, csrSha256: row.csr_sha256, csrSpkiSha256: row.csr_spki_sha256,
-    fingerprintSha256: row.fingerprint_sha256, orderReferenceSha256: row.order_reference_sha256 };
+    fingerprintSha256: row.fingerprint_sha256, orderReferenceSha256: row.order_reference_sha256, keyPolicy: request.keyPolicy };
   const next = applyAcmeStoreEvidence({ record, evidence, agentId: authenticatedAgentRowId, claimId });
   await client.query(`UPDATE certops_acme_store_enrollments SET state=$3,csr_sha256=$4,csr_spki_sha256=$5,
       fingerprint_sha256=$6,order_reference_sha256=$7,updated_at=NOW() WHERE workspace_id=$1::uuid AND id=$2::uuid`,

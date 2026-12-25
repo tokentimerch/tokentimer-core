@@ -63,6 +63,7 @@ Top level:
 | `replayStorePath` | string | `<configDir>/replay-store.json` | Persisted replay cache. |
 | `outboxDir` | string | `<configDir>/outbox` | Durable queue for terminal results/evidence that could not be delivered yet, so an outage does not lose a completed job's outcome. Retention-capped (5000 entries / 7 days); see the [state-directory table](configuration/state.md#state-files) for the `dead-letter/` quarantine subdirectory and its own retention. |
 | `clockDriftToleranceMs` | positive int | 30000 | Slack applied to the signed-job validity window. |
+| `transferableKeyHosts` | string[] | `[]` | Exact lowercase DNS names for which this host may create a [transferable Windows key](dns-and-acme.md#transferable-windows-keys). Empty keeps every Windows Store key non-exportable. |
 
 ## Local policy
 

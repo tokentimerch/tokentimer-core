@@ -403,7 +403,7 @@ async function setWorkspaceCertOpsRequireApprovalAlways({
         WHERE id = $2`,
       [requireApproval, workspace.id],
     );
-    if (requireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
+    if (requireApproval) await returnUnclaimedPolicyJobsToReview(client, workspace.id);
 
     const state = stateFromRow({
       workspaceId: workspace.id,
@@ -524,6 +524,11 @@ async function createManualCertificateJob({
       job = await require("./jobApprovals").confirmNewJob({
         client, job, soloConfirm, actorUserId, env,
       });
+      if (jobOptions.requiresApproval !== true) {
+        job = await require("./jobApprovals").authorizeNewDestinationJob({
+          client, job, actorUserId, requireApprovalAlways: workspace.certops_require_approval_always,
+        });
+      }
     }
 
     await client.query("COMMIT");
@@ -552,14 +557,13 @@ async function createManualCertificateJob({
  * write) rolls back every column this call would have touched, so the
  * caller's error response always matches a workspace that changed nothing.
  */
-async function returnUnclaimedSoloJobsToReview(client, workspaceId) {
-  const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+async function returnUnclaimedPolicyJobsToReview(client, workspaceId) {
   const { computeJobPayloadApprovalHash, invalidateApprovalForClaim } = require("./jobApprovals");
   const { rows } = await client.query(
     `SELECT id, approved_payload_hash, payload FROM certificate_jobs
-      WHERE workspace_id = $1 AND status = 'pending' AND approval_authority = $2
+      WHERE workspace_id = $1 AND status = 'pending' AND approval_authority IS NOT NULL
       ORDER BY id FOR UPDATE`,
-    [workspaceId, SOLO_CONFIRMATION],
+    [workspaceId],
   );
   for (const job of rows) {
     await invalidateApprovalForClaim({
@@ -655,7 +659,7 @@ async function setWorkspaceCertOpsSettings({
         });
       }
       if (approvalChanged) {
-        if (nextRequireApproval) await returnUnclaimedSoloJobsToReview(client, workspace.id);
+        if (nextRequireApproval) await returnUnclaimedPolicyJobsToReview(client, workspace.id);
         await auditWriter({
           client,
           actorUserId,

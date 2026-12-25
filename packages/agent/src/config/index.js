@@ -851,6 +851,8 @@ function parseBooleanEnv(value, fallback, envName) {
   throw new Error(`tokentimer-agent: ${envName} must be "true" or "false"`);
 }
 
+const TRANSFERABLE_KEY_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
 /**
  * Validates the optional "execution" config block (signed-job dispatch).
  * Fail-loud like validatePolicyObject/validateDiscoveryObject: a malformed
@@ -864,6 +866,7 @@ function parseBooleanEnv(value, fallback, envName) {
  *     replayStorePath: string     (default <configDir>/replay-store.json),
  *     outboxDir: string           (default <configDir>/outbox),
  *     clockDriftToleranceMs: int  (default 30000, must be a positive integer)
+ *     transferableKeyHosts: string[] (default [], exact DNS names)
  *   }
  *
  * Returns null when the block is absent entirely (execution disabled and
@@ -878,6 +881,7 @@ function parseBooleanEnv(value, fallback, envName) {
  *   replayStorePath: string,
  *   outboxDir: string,
  *   clockDriftToleranceMs: number,
+ *   transferableKeyHosts: string[],
  * }|null}
  */
 function validateExecutionObject(execution, configDir) {
@@ -885,7 +889,7 @@ function validateExecutionObject(execution, configDir) {
   if (typeof execution !== "object" || Array.isArray(execution)) {
     throw new Error(
       "tokentimer-agent: execution in config.json must be an object " +
-        "({ enabled?, dryRun?, keysDir?, replayStorePath?, outboxDir?, clockDriftToleranceMs? })",
+        "({ enabled?, dryRun?, keysDir?, replayStorePath?, outboxDir?, clockDriftToleranceMs?, transferableKeyHosts? })",
     );
   }
 
@@ -956,7 +960,18 @@ function validateExecutionObject(execution, configDir) {
     clockDriftToleranceMs = execution.clockDriftToleranceMs;
   }
 
-  return { enabled, dryRun, keysDir, replayStorePath, outboxDir, clockDriftToleranceMs };
+  // Exact names only. An empty list keeps every Windows store key non-exportable.
+  const transferableKeyHosts = execution.transferableKeyHosts === undefined ? [] : execution.transferableKeyHosts;
+  if (!Array.isArray(transferableKeyHosts) || transferableKeyHosts.length > 256 ||
+      transferableKeyHosts.some((host) => typeof host !== "string" || host.length > 253 || !TRANSFERABLE_KEY_HOST_PATTERN.test(host))) {
+    throw new Error(
+      "tokentimer-agent: execution.transferableKeyHosts must be an array of at most 256 " +
+        "exact lowercase DNS names, without wildcards",
+    );
+  }
+
+  return { enabled, dryRun, keysDir, replayStorePath, outboxDir, clockDriftToleranceMs,
+    transferableKeyHosts: [...transferableKeyHosts] };
 }
 
 /**
