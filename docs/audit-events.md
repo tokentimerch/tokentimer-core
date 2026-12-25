@@ -79,5 +79,20 @@ Delivery events include `alert_id` and `alert_key` when an alert exists. Workspa
 - `OPERATOR_ENROLLMENT_CREATED`, `OPERATOR_ENROLLMENT_REVOKED`, and `OPERATOR_ENROLLMENT_REDEEMED` record `enrollment_id`, `name`, `scopes`, `role_ceiling`, `connection_lifetime_days`, `status`, `expires_at`, and `connection_id` once available.
 - `OPERATOR_RENEW_REQUESTED` and `OPERATOR_REQUEST_WITHDRAWN` record `via`, `connection_id`, `request_record_id`, `request_id`, `state`, `job_id`, and `replayed`.
 - `OPERATOR_WRITES_ENABLED` and `OPERATOR_WRITES_DISABLED` record `previous` and `writes_enabled`. `OPERATOR_ISSUANCE_ENABLED` and `OPERATOR_ISSUANCE_DISABLED` record `previous` and `issuance_enabled`.
+- `OPERATOR_CONNECTION_INITIALIZED` records each successful connection handshake of a remote assistant, even seconds after the previous one. Metadata includes `via`, `connection_id`, `transport: oauth` and `handshake` (`initialize` or `server_discover`, depending on the client's protocol version). A token refresh, a refused sign-in or a rejected handshake records nothing.
+- `OPERATOR_READ_ACTIVITY` records that an assistant connection successfully read data. Metadata includes `via`, `connection_id`, `tool` (such as `tt_list_tokens`) and `transport`: `oauth` for remote sign-in or `connection_credential` for the local adapter.
+
+To follow one assistant, search the **Audit** page for its connection ID. **MCP assistants** does not show this ID. Copy it from `OPERATOR_CONNECTION_CREATED` for a remote sign-in or a connection created through the API, or from `OPERATOR_ENROLLMENT_REDEEMED` for a local adapter set up with a setup code. Both events name the represented user.
+
+Connection and read events also name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
+
+- **A handshake is not always a new session.** Clients that use the 2026-07-28 protocol version can reconnect without a handshake, which records no connection, or repeat it during a session, which records another one. Their reads are recorded either way.
+- **Repeated reads are grouped.** The first use of a tool is recorded, then the same tool on the same connection is not recorded again for one hour. A new handshake starts a new group. The event shows that the tool was used, not how many times. The limit is 24 events per tool and day for each connection, plus those that follow a new handshake.
+- **A local adapter's start is not visible.** Its handshake stays on the user's computer. Its first recorded read shows activity, not the start of a session.
+- **Disconnections are not recorded.** No event does not mean that an assistant is disconnected.
+- **Only successful reads are recorded.** Previews, listing the available tools and refused requests are not. One tool can appear with another: `tt_get_certificate` with a fingerprint also records `tt_list_certificates`.
+- **An audit problem does not refuse a read.** If the audit write fails, or has to wait too long for a database lock, the assistant still gets its answer, the event is not recorded and the API logs `Operator activity audit write failed`. Each database wait is limited to 250 ms. Changes keep their own events and are not saved without them.
+
+Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
 Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
