@@ -80,9 +80,9 @@ The report identifies people and workspaces by ID. It also contains roles, last 
 
 ## Former system administrators
 
-Removing **System admin** also removes the workspace access that the role added. Access added before version 0.24.0 has no recorded origin. TokenTimer keeps it, and the API logs `Former system admin keeps workspace access of unknown origin` with the workspace IDs.
+Removing **System admin** also removes the workspace access that the role added. Access added before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, the API logs `Former system admin keeps workspace access of unknown origin` with the workspace IDs.
 
-To list former system administrators who still have such access, run this command. It only reads the database.
+To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
 
 ```bash
 docker compose exec -T api node /app/apps/api/scripts/former-system-admin-access.js

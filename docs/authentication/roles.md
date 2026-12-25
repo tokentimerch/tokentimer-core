@@ -12,7 +12,7 @@ Granting system admin access gives the user at least Manager access in every wor
 
 Workspaces created after the grant are added at the administrator's next sign-in. Inside a workspace, a system administrator has the permissions of their membership, usually Manager. The system admin role also lets them read and export audit events across the installation.
 
-Removing system admin access also removes the workspace access it added. People leave the workspaces they reached only through that role, and Viewers raised to Manager become Viewers again. Accepted invitations, roles given in a workspace and SSO group mappings stay. Access added before version 0.24.0 has no recorded origin, so it stays until you [review it](administration.md#former-system-administrators).
+Removing system admin access also removes the workspace access it added. People leave the workspaces they reached only through that role, and Viewers raised to Manager become Viewers again. Accepted invitations, roles given in a workspace and SSO group mappings stay. Access added before version 0.24.0 has no recorded origin, so it usually stays until you [review it](administration.md#former-system-administrators).
 
 ## Workspace permissions
 
