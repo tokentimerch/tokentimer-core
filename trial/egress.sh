@@ -25,7 +25,7 @@ P
   if [ "$code" = 0 ] || ! grep -qE "FAIL: $2|panic: test timed out" "$work/log"; then echo "MUTATION SURVIVED: $1"; tail -30 "$work/log"; exit 1; fi
   echo "caught: $1 -> $(grep -oE '^ *--- FAIL: [^ ]+|panic: test timed out' "$work/log" | sort -u | tr '\n' ' ')"
 }
-mutate "connect by name instead of the checked address" TestNameCannotChangeAddressAfterTheCheck 's = s.replace("net.JoinHostPort(ip.String(), port))", "address)")' fetch.go
+mutate "connect by name instead of the checked address" TestNameCannotChangeAddressAfterTheCheck 's = s.replace("net.JoinHostPort(ip.String(), port))", "func() string { _ = ip; return address }())")' fetch.go
 mutate "resolve before checking the approval" TestUnapprovedOriginIsNeverResolved 's = s.replace("\tif !originAllowed(u, allowedOrigins) {", "\t_, _ = net.DefaultResolver.LookupNetIP(ctx, \"ip\", u.Hostname())\n\tif !originAllowed(u, allowedOrigins) {")' fetch.go
 mutate "skip the approval" TestUnapprovedOriginIsNeverResolved 's = s.replace("if !originAllowed(u, allowedOrigins) {", "if false {")' fetch.go
 mutate "allow metadata addresses outside link-local" TestApprovedNameCannotReachDeniedAddresses 's = s.replace("!metadataAddresses[ip] && ", "")' fetch.go

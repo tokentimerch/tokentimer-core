@@ -25,9 +25,10 @@ check() {
 }
 api POST inter/config/urls "{\"ocsp_servers\":\"$origin/v1/inter/ocsp\"}" >/dev/null
 issue; check "OCSP only, valid"
-openssl ocsp -issuer inter.pem -cert leaf.pem -url "$origin/v1/inter/ocsp" -CAfile root.pem -resp_text -respout ocsp.der 2>&1 | grep -E "Responder Id|Cert Status|Response verify|leaf.pem:|Subject: " || true
+openssl ocsp -issuer inter.pem -cert leaf.pem -url "$origin/v1/inter/ocsp" -CAfile root.pem -resp_text -respout ocsp.der 2>&1 | tee ocsp.txt | grep -E "Responder Id|Cert Status|Response verify|leaf.pem:|Subject: " || true
+echo "certificates embedded in the OCSP response: $(grep -c 'BEGIN CERTIFICATE' ocsp.txt || true)"
 api POST inter/revoke "{\"serial_number\":\"$(cat serial)\"}" >/dev/null; check "OCSP only, revoked"
-api POST inter/config/urls "{\"crl_distribution_points\":\"$origin/v1/inter/crl\"}" >/dev/null
+api POST inter/config/urls "{\"crl_distribution_points\":\"$origin/v1/inter/crl\",\"ocsp_servers\":\"\"}" >/dev/null
 issue; check "CRL only, valid"
 api POST inter/revoke "{\"serial_number\":\"$(cat serial)\"}" >/dev/null; check "CRL only, revoked"
 api POST inter/config/urls "{\"crl_distribution_points\":\"$origin/v1/inter/crl\",\"ocsp_servers\":\"$origin/v1/inter/ocsp\"}" >/dev/null
