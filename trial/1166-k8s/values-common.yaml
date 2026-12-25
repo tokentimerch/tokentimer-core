@@ -1,0 +1,19 @@
+# Values shared by the 0.23.0 install and the candidate upgrade (same file, as UPGRADE.md asks).
+config:
+  existingSecret: custom-app
+  integrationAllowPrivateIps: true
+postgresql:
+  cloudnative:
+    enabled: true
+    instances: 1
+  auth:
+    existingSecret: custom-db
+networkPolicy:
+  enabled: true
+  egress:
+    kubeApiServerPort: 6443
+certops:
+  controller:
+    apiToken:
+      existingSecret: certops-api-token
+      key: token

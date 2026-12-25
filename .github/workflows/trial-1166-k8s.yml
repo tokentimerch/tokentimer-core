@@ -1,0 +1,89 @@
+name: Trial 1166 Helm (k8s)
+
+# Disposable trial: runs only on the trial branch, never on pull requests.
+on:
+  push:
+    branches: [trial/1166-k8s]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-1166-k8s
+  cancel-in-progress: false
+
+jobs:
+  k8s-trial:
+    name: Helm upgrade, Sync now, CronJobs (kind + Calico)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      TT_TAG: ci-${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create kind cluster with Calico (NetworkPolicy enforced)
+        run: |
+          set -euo pipefail
+          kind create cluster --name tt1166-k8s \
+            --config trial/1166-k8s/kind-calico.yaml \
+            --image kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
+          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.30.2/manifests/calico.yaml
+          kubectl -n kube-system rollout status ds/calico-node --timeout=300s
+          kubectl wait --for=condition=Ready nodes --all --timeout=300s
+          kubectl get nodes -o wide
+          kubectl get pods -n kube-system -l k8s-app=calico-node -o wide
+
+      - name: Build candidate images
+        run: |
+          set -euo pipefail
+          for component in api dashboard worker; do
+            docker build -f "deploy/compose/Dockerfile.${component}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -t "ghcr.io/tokentimerch/tokentimer-core-${component}:${TT_TAG}" .
+            kind load docker-image "ghcr.io/tokentimerch/tokentimer-core-${component}:${TT_TAG}" --name tt1166-k8s
+          done
+          docker build -f apps/k8s-controller/Dockerfile \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_TAG}" .
+          kind load docker-image "ghcr.io/tokentimerch/tokentimer-core-k8s-controller:${TT_TAG}" --name tt1166-k8s
+
+      - name: Prerequisites, Secrets, synthetic provider
+        run: |
+          set -euo pipefail
+          kubectl --context kind-tt1166-k8s create namespace tokentimer
+          bash trial/1166-k8s/setup-secrets.sh
+
+      - name: Item 1 - install 0.23.0 (published chart and images)
+        run: bash trial/1166-k8s/install-0230.sh
+
+      - name: Item 1 - Sync now on 0.23.0 waits for the CronJob
+        if: ${{ !cancelled() }}
+        run: bash trial/1166-k8s/item1.sh
+
+      - name: Item 2 - helm upgrade to the candidate, six CronJobs still run
+        if: ${{ !cancelled() }}
+        run: bash trial/1166-k8s/upgrade-candidate.sh
+
+      - name: Item 3 - Sync now with the CronJob on a long schedule
+        if: ${{ !cancelled() }}
+        run: bash trial/1166-k8s/sync-now-samples.sh long
+
+      - name: Item 3 - Sync now with the default schedule
+        if: ${{ !cancelled() }}
+        run: bash trial/1166-k8s/sync-now-samples.sh default
+
+      - name: Summary of assertions
+        if: ${{ !cancelled() }}
+        run: |
+          echo "Failed assertions:"
+          cat "${RUNNER_TEMP}/tt1166-k8s/failures" 2>/dev/null || echo "(none recorded)"
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl --context kind-tt1166-k8s get pods -A -o wide || true
+          kubectl --context kind-tt1166-k8s -n tokentimer get events --sort-by=.metadata.creationTimestamp || true
+          kubectl --context kind-tt1166-k8s -n tokentimer get cronjob,job -o wide || true
+          kubectl --context kind-tt1166-k8s -n tokentimer logs deploy/tokentimer-api --tail=80 || true
