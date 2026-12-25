@@ -159,7 +159,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
       await wait(() => { const after = assertService(); return after.state === "Running" && after.pid > 0 && after.pid !== before.pid; });
       assert.deepEqual(readState(), state); await freshHeartbeat(); Object.assign(proof, { restartChangedServicePid: true, freshHeartbeatAfterRestart: true });
     });
-    await require("./certops-windows-cli-second-rename").qualifyCliSecondRename({ pool, workspaceId, agentId, repoRoot, installer, workDir, createBootstrap, baseUrl, configDir, ps, assertRoot });
+    let deferred; await require("./certops-windows-cli-second-rename").qualifyCliSecondRename({ pool, workspaceId, agentId, repoRoot, installer, workDir, createBootstrap, baseUrl, configDir, ps, assertRoot }).catch(error => { deferred = error; });
     await gate.scenario(requiredScenarios[4], async () => {
       const state = readState(); await install(); assert.equal(assertService().state, "Running"); assert.deepEqual(readState(), state); await freshHeartbeat();
       Object.assign(proof, { candidateReapplicationSucceeded: true, configurationCredentialAndPinPreserved: true, freshHeartbeatAfterReapplication: true });
@@ -171,6 +171,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
       await wait(absent); assert.equal(fs.existsSync(path.join(canonicalRoot, "app")), false); assert.deepEqual(readState(), state); assertRoot();
       Object.assign(proof, { unmodifiedUninstallerSucceeded: true, serviceAndAppRemoved: true, uninstallPreservedState: true });
     });
+    if (deferred) throw deferred;
   } catch (error) { primary = error; }
   finally {
     await gate.scenario(requiredScenarios[6], async () => {

@@ -95,6 +95,7 @@ async function runFault({ installer, installerArgs = [], sourceFile, installRoot
   finally {
     // Drain the installer before releasing/killing its oplock holder: otherwise
     // an aborted blocked copy could resume the real CLI during error cleanup.
+    if (primary) { fs.mkdirSync("qualification-results", { recursive: true }); fs.appendFileSync("qualification-results/debug-diagnostic.txt", `DRIVER\n${holder?.text}\nINSTALLER\n${worker?.text}\nFILES ${fs.readdirSync(directory)} | ${fs.readdirSync(installRoot)}\n`); }
     if (primary && holder?.text) fs.writeFileSync(path.join(directory, "driver-private.log"), holder.text);
     if (primary && worker?.text) fs.writeFileSync(path.join(directory, "installer-private.log"), worker.text);
     const failures = [];
