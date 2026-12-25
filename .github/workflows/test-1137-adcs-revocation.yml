@@ -1,0 +1,55 @@
+name: "Trial: observed revocation against AD CS (PR 1137)"
+on:
+  push:
+    branches: [test/024-1137-adcs]
+permissions:
+  contents: read
+concurrency:
+  group: trial-1137-adcs-revocation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  adcs-revocation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
+          cache: false
+      - name: Build the candidate helper from source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:GITHUB_WORKSPACE 'packages/agent/bin'
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          Push-Location packages/agent/reference/observed-revocation
+          try {
+            go build -mod=readonly -trimpath -buildvcs=false -o (Join-Path $bin 'tokentimer-observed-revocation-windows-amd64.exe') ./cmd/observed-revocation
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the candidate helper' }
+          } finally { Pop-Location }
+      - name: Provision standalone AD CS, IIS CDP and revocations
+        shell: pwsh
+        run: ./scripts/certops-adcs-revocation-lab.ps1 -Mode Provision
+      - name: Check every certificate through the agent helper
+        run: node scripts/certops-adcs-revocation-check.cjs
+      - name: Remove owned lab resources
+        if: always()
+        shell: pwsh
+        run: ./scripts/certops-adcs-revocation-lab.ps1 -Mode Cleanup
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: adcs-revocation-${{ matrix.os }}
+          path: qualification-results/adcs-revocation/
+          if-no-files-found: warn
