@@ -80,8 +80,10 @@ spec:
             {{- with .Values.worker.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- /* Values saved by an older chart can enable the listener without its resources. */}}
+          {{- $defaultResources := dict "requests" (dict "cpu" "50m" "memory" "128Mi") "limits" (dict "memory" "512Mi") }}
           resources:
-            {{- toYaml .Values.worker.autoSyncRequests.resources | nindent 12 }}
+            {{- toYaml (dig "resources" $defaultResources .Values.worker.autoSyncRequests) | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}

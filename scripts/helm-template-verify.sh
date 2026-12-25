@@ -880,6 +880,11 @@ requests_reused="$(helm template "${RELEASE_NAME}" "${CHART}" \
   --set config.adminEmail=ci@example.com --set worker.autoSyncRequests=null)" \
   || fail "chart does not render with the values of an older version"
 assert_not_contains "${requests_reused}" 'auto-sync-requests.js' "older values do not enable the listener"
+# With these values, "--set worker.autoSyncRequests.enabled=true" gives no resources.
+requests_enabled="$(render_auto_sync_requests --set worker.autoSyncRequests.resources=null)"
+for resource in 'cpu: 50m' 'memory: 128Mi' 'memory: 512Mi'; do
+  assert_contains "${requests_enabled}" "${resource}" "listener default ${resource}"
+done
 requests_policy="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com \
   --set networkPolicy.enabled=true --show-only templates/networkpolicy.yaml)"
 [[ "$(grep -c 'auto-sync-requests' <<< "${requests_policy}")" -eq 2 ]] || fail "listener needs worker egress and API ingress rules"
