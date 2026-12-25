@@ -1,0 +1,334 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "scenario": "login",
+      "rule": "color-contrast",
+      "signature": "form > button[type=\"submit\"] \"Sign In\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "login",
+      "rule": "pointer-only-control",
+      "signature": "div \"TokenTimer logo\"",
+      "count": 1,
+      "reason": "The logo opens the start page on click only. It leads back to this same page when signed out."
+    },
+    {
+      "scenario": "login",
+      "rule": "pointer-only-control",
+      "signature": "form > a \"Forgot your password?\"",
+      "count": 1,
+      "reason": "The password reset link has a click handler but no address, so Tab skips it and it cannot be opened with the keyboard."
+    },
+    {
+      "scenario": "login-rejected",
+      "rule": "color-contrast",
+      "signature": "form > button[type=\"submit\"] \"Sign In\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "login-rejected",
+      "rule": "pointer-only-control",
+      "signature": "div \"TokenTimer logo\"",
+      "count": 1,
+      "reason": "The logo opens the start page on click only. It leads back to this same page when signed out."
+    },
+    {
+      "scenario": "login-rejected",
+      "rule": "pointer-only-control",
+      "signature": "form > a \"Forgot your password?\"",
+      "count": 1,
+      "reason": "The password reset link has a click handler but no address, so Tab skips it and it cannot be opened with the keyboard."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"Create New Token\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Name\"] \"NameAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Type\"] \"TypeAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Domain / Location\"] \"Domain / LocationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Owner / Used By\"] \"Owner / Used ByAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Contact groups\"] \"Contact groupsAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Expiration\"] \"ExpirationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Status\"] \"StatusAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "label",
+      "signature": "main > table > thead > tr > th > input[type=\"checkbox\"]",
+      "count": 1,
+      "reason": "The checkbox that selects all the assets of the page has no accessible name."
+    },
+    {
+      "scenario": "inventory-manager",
+      "rule": "label",
+      "signature": "main > table > tbody > tr > td > input[type=\"checkbox\"]",
+      "count": 4,
+      "reason": "The checkbox that selects one asset has no accessible name; one element per listed asset."
+    },
+    {
+      "scenario": "inventory-manager-dark",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"Create New Token\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager-dark",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-manager-dark",
+      "rule": "label",
+      "signature": "main > table > thead > tr > th > input[type=\"checkbox\"]",
+      "count": 1,
+      "reason": "The checkbox that selects all the assets of the page has no accessible name."
+    },
+    {
+      "scenario": "inventory-manager-dark",
+      "rule": "label",
+      "signature": "main > table > tbody > tr > td > input[type=\"checkbox\"]",
+      "count": 4,
+      "reason": "The checkbox that selects one asset has no accessible name; one element per listed asset."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Name\"] \"NameAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Type\"] \"TypeAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Domain / Location\"] \"Domain / LocationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Owner / Used By\"] \"Owner / Used ByAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Contact groups\"] \"Contact groupsAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Expiration\"] \"ExpirationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-viewer",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Status\"] \"StatusAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"Create New Token\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Name\"] \"NameAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Type\"] \"TypeAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Domain / Location\"] \"Domain / LocationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Owner / Used By\"] \"Owner / Used ByAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Contact groups\"] \"Contact groupsAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Expiration\"] \"ExpirationAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "color-contrast",
+      "signature": "main > table > thead > tr > th > button[type=\"button\"][aria-label=\"Sort by Status\"] \"StatusAsc\"",
+      "count": 1,
+      "reason": "The text of the sortable column headers (#99a7bb on #f7fafc) has a contrast of 2.32:1 in the light theme where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "label",
+      "signature": "main > table > thead > tr > th > input[type=\"checkbox\"]",
+      "count": 1,
+      "reason": "The checkbox that selects all the assets of the page has no accessible name."
+    },
+    {
+      "scenario": "inventory-filtered",
+      "rule": "label",
+      "signature": "main > table > tbody > tr > td > input[type=\"checkbox\"]",
+      "count": 1,
+      "reason": "The checkbox that selects one asset has no accessible name; one element per listed asset."
+    },
+    {
+      "scenario": "inventory-no-match",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"Create New Token\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-no-match",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "inventory-empty",
+      "rule": "color-contrast",
+      "signature": "main > button[type=\"button\"] \"All sections\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "create-asset-dialog",
+      "rule": "color-contrast",
+      "signature": "section[role=\"dialog\"] > footer > button[type=\"submit\"] \"Create Token\"",
+      "count": 1,
+      "reason": "White text on the solid blue button color (#3b82f6) has a contrast of 3.67:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "workspaces-manager",
+      "rule": "color-contrast",
+      "signature": "button[type=\"button\"] \"Create\"",
+      "count": 1,
+      "reason": "White text on the solid gray button color (#718096) has a contrast of 4.01:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "workspaces-manager",
+      "rule": "color-contrast",
+      "signature": "button[type=\"button\"] \"Invite\"",
+      "count": 1,
+      "reason": "White text on the solid gray button color (#718096) has a contrast of 4.01:1 where 4.5:1 is required."
+    },
+    {
+      "scenario": "workspaces-manager",
+      "rule": "select-name",
+      "signature": "select \"Viewer\"",
+      "count": 1,
+      "reason": "The role list of the invitation form has no accessible name."
+    }
+  ]
+}
