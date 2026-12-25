@@ -295,7 +295,7 @@ async function openBrowser(fixture, register) {
         toggle: (origin) => panel.locator("label.chakra-checkbox", { hasText: origin }).click(),
         toggleMonitoring: () => panel.locator("label.chakra-switch").click(),
       });
-      const block = dialog.getByTestId("revocation-change").getByRole("group", { name: /Setting to apply/ });
+      const block = dialog.getByTestId("revocation-change").getByRole("group", { name: /Setting to (apply|complete)/ });
       await block.scrollIntoViewIfNeeded();
       await shot("configuration");
       return block.innerText();
