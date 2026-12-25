@@ -82,7 +82,9 @@ Delivery events include `alert_id` and `alert_key` when an alert exists. Workspa
 - `OPERATOR_CONNECTION_INITIALIZED` records each successful connection handshake of a remote assistant, even seconds after the previous one. Metadata includes `via`, `connection_id`, `transport: oauth` and `handshake` (`initialize` or `server_discover`, depending on the client's protocol version). A token refresh, a refused sign-in or a rejected handshake records nothing.
 - `OPERATOR_READ_ACTIVITY` records that an assistant connection successfully read data. Metadata includes `via`, `connection_id`, `tool` (such as `tt_list_tokens`) and `transport`: `oauth` for remote sign-in or `connection_credential` for the local adapter.
 
-To follow one assistant, search the audit page for its connection ID. Both events name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
+To follow one assistant, search the **Audit** page for its connection ID. **MCP assistants** does not show this ID. Copy it from `OPERATOR_CONNECTION_CREATED` for a remote sign-in or a connection created through the API, or from `OPERATOR_ENROLLMENT_REDEEMED` for a local adapter set up with a setup code. Both events name the represented user.
+
+Connection and read events also name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
 
 - **A handshake is not always a new session.** Clients that use the 2026-07-28 protocol version can reconnect without a handshake, which records no connection, or repeat it during a session, which records another one. Their reads are recorded either way.
 - **Repeated reads are grouped.** The first use of a tool is recorded, then the same tool on the same connection is not recorded again for one hour. A new handshake starts a new group. The event shows that the tool was used, not how many times. The limit is 24 events per tool and day for each connection, plus those that follow a new handshake.
