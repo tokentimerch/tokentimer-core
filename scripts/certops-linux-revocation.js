@@ -67,7 +67,8 @@ function editConfig(change) {
   // An operator edits the file in place: owner and mode stay as installed.
   fs.writeFileSync(configPath, `${JSON.stringify(change(readConfig()), null, 2)}\n`);
 }
-const restart = () => run("systemctl", ["restart", "tokentimer-agent.service"]);
+const service = (action) => run("systemctl", [action, "tokentimer-agent.service"]);
+const restart = () => service("restart");
 
 async function eventually(label, check, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs;
@@ -153,7 +154,17 @@ async function main() {
     };
     // What an operator adds for this lab; revocation settings are left alone.
     const discover = (config) => ({ ...config, discovery: { directories: [`${lab}/certs`], intervalMs: 3000 } });
-    const apply = (block) => { editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...JSON.parse(block).observedRevocation } })); restart(); };
+    // Returns the count once the previous agent is gone. The systemctl call blocks
+    // these servers, so its last requests are only counted after a pause. Every
+    // later request comes from the agent that runs with the new setting.
+    const apply = async (block, count = contacts) => {
+      service("stop");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const seen = count();
+      editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...JSON.parse(block).observedRevocation } }));
+      service("start");
+      return seen;
+    };
     const page = await openBrowser(fixture, (value) => { browser = value; });
 
     await scenario("new-installation-discovers-without-contact", async () => {
@@ -171,7 +182,7 @@ async function main() {
 
     const approved = [published, stale, redirect, oversized, closed, ocspPort].map(at);
     await scenario("approval-separates-every-outcome", async () => {
-      apply(page
+      await apply(page
         ? await page.prepare("valid.lab.test", async (panel) => { for (const origin of approved) await panel.toggle(origin); })
         : planRevocationChange(await origins(), { enabled: true, selected: approved }).json);
       await expectStatuses("Approved checks", Object.fromEntries(Object.entries(cases).map(([name, [, expected]]) => [name, expected])));
@@ -196,10 +207,9 @@ async function main() {
 
     await scenario("removal-stops-contact-and-keeps-the-revocation", async () => {
       const keep = approved.filter((origin) => origin !== at(published));
-      apply(page
+      const seen = await apply(page
         ? await page.prepare("valid.lab.test", (panel) => panel.toggle(at(published)))
-        : planRevocationChange(await origins(), { enabled: true, selected: keep }).json);
-      const seen = published.requests.length;
+        : planRevocationChange(await origins(), { enabled: true, selected: keep }).json, () => published.requests.length);
       await expectStatuses("Removal", { valid: "origin_not_allowed", revoked: "origin_not_allowed", "ocsp-valid": "good" });
       assert.equal(published.requests.length, seen, "A removed address was contacted");
       const found = await statuses();
@@ -209,10 +219,9 @@ async function main() {
     });
 
     await scenario("deactivation-stops-every-contact", async () => {
-      apply(page
+      const seen = await apply(page
         ? await page.prepare("ocsp-valid.lab.test", (panel) => panel.toggleMonitoring())
         : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).json);
-      const seen = contacts();
       await expectStatuses("Deactivation", every("monitoring_disabled"));
       const agent = await origins();
       assert.deepEqual([agent.monitoring, agent.approvedOriginCount], ["disabled", approved.length - 1]);
