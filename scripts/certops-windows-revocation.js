@@ -141,11 +141,6 @@ async function startAgent() {
   ps(`Start-Service -Name '${serviceName}' -ErrorAction Stop`);
   await waitForStatus("Running");
 }
-async function restartAgent() {
-  await stopAgent();
-  await startAgent();
-}
-
 async function eventually(label, check, timeoutMs = 120000) {
   const deadline = Date.now() + timeoutMs;
   let last;
@@ -278,10 +273,14 @@ async function main() {
       const signature = ps(`(Get-AuthenticodeSignature -LiteralPath '${path.join(installRoot, "app", "bin", helperName)}').Status`).trim();
       console.log(`installed helper: sha256 ${installed}, Authenticode ${signature}, service ${serviceStatus()}`);
       assert.deepEqual(readConfig().observedRevocation, { enabled: true, allowedOrigins: [] });
+      // The agent writes its identity into the same file when it registers; edit after that.
+      await eventually("Registration", async () => { const { items } = await get("/agents"); return (items.length === 1 && Boolean(items[0].lastSeenAt)) || items.map(({ status, lastSeenAt }) => [status, lastSeenAt]); });
+      await stopAgent();
       const aclBefore = configAcl();
       editConfig((config) => { const next = discover(config); next.observedRevocation.trustAnchorFiles = [`${lab}/root.pem`]; return next; });
       assert.equal(configAcl(), aclBefore, "The operator edit changed config.json ACL");
-      await restartAgent();
+      assert.match(aclBefore, /^O:BAG:SYD:P(?:AI)?\(A;;FA;;;SY\)\(A;;FA;;;BA\)$/, "config.json is open to other accounts");
+      await startAgent();
       await expectStatuses("Discovery", every("origins_not_configured"));
       const agent = await origins();
       assert.deepEqual([agent.monitoring, agent.approvedOriginCount, agent.reportsAddresses], ["not_configured", 0, true]);
