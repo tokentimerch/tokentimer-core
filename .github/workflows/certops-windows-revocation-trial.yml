@@ -66,8 +66,8 @@ jobs:
       CERTOPS_CSR_DISPOSABLE_STACK: '1'
       CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST: '1'
       CERTOPS_WINDOWS_PACKAGE_KIND: ${{ matrix.package }}
-      CERTOPS_CSR_API_URL: http://localhost:4000
-      CERTOPS_BROWSER_URL: http://localhost:5173
+      CERTOPS_CSR_API_URL: http://127.0.0.1:4000
+      CERTOPS_BROWSER_URL: http://127.0.0.1:5173
       DB_HOST: '127.0.0.1'
       DB_PORT: '5432'
       DB_USER: postgres
