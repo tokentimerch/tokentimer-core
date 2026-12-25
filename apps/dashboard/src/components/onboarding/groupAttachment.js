@@ -221,7 +221,8 @@ function setupOf(goal, progress) {
 
 /**
  * The progress to store when the operator confirms who gets alerted: for this
- * goal and, when it makes or finds certificates, for the setup it has now.
+ * goal and, when it makes or finds certificates, for the setup it has now. The
+ * final check comes after this step, so one made before has to be done again.
  */
 export function confirmRecipients(goal, progress) {
   const setup = setupOf(goal, progress);
@@ -229,6 +230,7 @@ export function confirmRecipients(goal, progress) {
     ...progress,
     recipientsConfirmedFor: goal,
     ...(setup ? { recipientsConfirmedSetup: setup } : {}),
+    ...(progress?.verified ? { verified: false } : {}),
   };
 }
 

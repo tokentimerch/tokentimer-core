@@ -126,6 +126,22 @@ describe('recipients step for a second agent', () => {
     ).toBe(true);
   });
 
+  it('asks for the final check again as well', () => {
+    const current = reality({
+      certificates: [SECOND],
+      groups: { 2: [SHOP] },
+    });
+    const finished = { ...secondRun, verified: true };
+    const again = confirmRecipients(observe, finished);
+    const plan = planJourney({
+      intent: { goal: observe },
+      progress: again,
+      reality: current,
+    });
+    expect(plan.steps.find(s => s.id === 'verify').status).toBe('current');
+    expect(plan.complete).toBe(false);
+  });
+
   it('reopens the first agent step when its group was emptied', () => {
     const current = reality({ certificates: [FIRST], groups: { 1: [] } });
     expect(status(firstRun, current)).toBe('current');
