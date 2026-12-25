@@ -56,7 +56,7 @@ If the queue stops moving, check the discovery and delivery workers. In Compose,
 
 ### Find the logs for a reference
 
-Copy the **Alert reference** from the failed entry in the asset's **Alerting and alert history**. If an API operation fails, copy its request reference. Include the workspace and time when you ask your administrator to investigate.
+Copy the **Alert reference** from the failed entry in the asset's **Alerting and alert history**. For a failed endpoint check, copy the **Monitor reference** below the endpoint in **Endpoint & SSL monitor**. If an API operation fails, copy its request reference. Include the workspace and time when you ask your administrator to investigate.
 
 From the directory and Compose project used for installation, load the API and worker logs for the last hour. Adjust the time range to include the event.
 

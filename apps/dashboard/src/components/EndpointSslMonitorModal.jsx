@@ -540,7 +540,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       }
       toast.error(
         [
-          e?.response?.data?.error || 'Health check failed.',
+          `${e?.response?.data?.error || 'Health check failed'}.`,
           reference
             ? 'Share this request reference with your administrator if the error persists.'
             : 'Check your connection to TokenTimer, then try again.',
@@ -1285,7 +1285,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                             </Tr>
                           </Thead>
                           <Tbody>
-                            {paginatedVisibleDomains.map(d => (
+                            {paginatedVisibleDomains.flatMap(d => [
                               <Tr key={d.id}>
                                 <Td maxW='0'>
                                   <HStack spacing={1} minW='0'>
@@ -1328,14 +1328,10 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                         <Tooltip
                                           hasArrow
                                           placement='top'
-                                          label={[
+                                          label={
                                             d.last_health_error ||
-                                              `HTTP ${d.last_health_status_code}`,
-                                            showDiagnostics &&
-                                              failedMonitorGuidance(d),
-                                          ]
-                                            .filter(Boolean)
-                                            .join(' ')}
+                                            `HTTP ${d.last_health_status_code}`
+                                          }
                                         >
                                           <Box as='span' display='inline-block'>
                                             <Badge
@@ -1426,8 +1422,18 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     </Tooltip>
                                   </HStack>
                                 </Td>
-                              </Tr>
-                            ))}
+                              </Tr>,
+                              showDiagnostics && failedMonitorGuidance(d) && (
+                                <Tr key={`${d.id}-details`}>
+                                  <Td colSpan={8}>
+                                    <FailedMonitorDetails
+                                      monitor={d}
+                                      color={muted}
+                                    />
+                                  </Td>
+                                </Tr>
+                              ),
+                            ])}
                           </Tbody>
                         </Table>
                       </Box>

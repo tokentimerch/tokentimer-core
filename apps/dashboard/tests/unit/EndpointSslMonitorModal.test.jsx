@@ -182,13 +182,16 @@ it.each([
 );
 
 it.each([
-  ['a manager', { showDiagnostics: true }, 'unhealthy', true],
-  ['a viewer', { showDiagnostics: false }, 'unhealthy', false],
-  ['a healthy monitor', { showDiagnostics: true }, 'healthy', false],
+  ['a manager', true, { showDiagnostics: true }, 'unhealthy', true],
+  ['a manager', false, { showDiagnostics: true }, 'unhealthy', true],
+  ['a viewer', true, { showDiagnostics: false }, 'unhealthy', false],
+  ['a viewer', false, { showDiagnostics: false }, 'unhealthy', false],
+  ['a healthy monitor', true, { showDiagnostics: true }, 'healthy', false],
+  ['a healthy monitor', false, { showDiagnostics: true }, 'healthy', false],
 ])(
-  'limits the monitor reference to failures that the user can act on: %s',
-  async (_name, props, status, visible) => {
-    breakpoint.mockReturnValue(false);
+  'limits the monitor reference to failures that the user can act on: %s (desktop: %s)',
+  async (_name, isDesktop, props, status, visible) => {
+    breakpoint.mockReturnValue(isDesktop);
     renderMonitor({ last_health_status: status }, props);
     expect(await screen.findByText(status)).toBeVisible();
     const reference = screen.queryByText(/Monitor reference monitor-1/);
@@ -205,6 +208,24 @@ it('gives a recovery step when the endpoint check has no HTTP response', async (
   await waitFor(() =>
     expect(toastError).toHaveBeenCalledWith(
       'Health check failed. Check your connection to TokenTimer, then try again.'
+    )
+  );
+});
+
+it('gives the request reference when the server cannot run the check', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  postRequest.mockRejectedValueOnce({
+    response: {
+      status: 500,
+      data: { error: 'Health check failed' },
+      headers: { 'x-request-id': requestReference },
+    },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      `Health check failed. Share this request reference with your administrator if the error persists. Request reference ${requestReference}.`
     )
   );
 });
