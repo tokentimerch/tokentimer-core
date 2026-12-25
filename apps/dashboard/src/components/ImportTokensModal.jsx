@@ -73,7 +73,11 @@ import {
 } from '../utils/contactGroupAssignment.js';
 import AutoSyncGroupLine from './imports/AutoSyncGroupLine.jsx';
 import { formatNextSync } from './imports/syncGroupLine.js';
-import { autoSyncProgressText, followAutoSyncRun } from '../utils/autoSyncRun';
+import {
+  autoSyncProgressText,
+  followAutoSyncRun,
+  unfinishedAutoSyncRequest,
+} from '../utils/autoSyncRun';
 import CopyableCodeBlock from './CopyableCodeBlock';
 import ImportVaultForm from './imports/ImportVaultForm';
 import ImportGitLabForm from './imports/ImportGitLabForm';
@@ -1257,9 +1261,7 @@ function ImportTokensModalContent({
   const [runningAutoSyncNow, setRunningAutoSyncNow] = React.useState(false);
   const [autoSyncProgress, setAutoSyncProgress] = React.useState(null);
   const shownAutoSyncProgress =
-    runningAutoSyncNow &&
-    autoSyncConfig?.id &&
-    autoSyncProgress?.configId === autoSyncConfig.id
+    autoSyncConfig?.id && autoSyncProgress?.configId === autoSyncConfig.id
       ? autoSyncProgress
       : null;
   const autoSyncMessageRef = React.useRef(null);
@@ -1329,6 +1331,7 @@ function ImportTokensModalContent({
     autoSyncPollTokenRef.current = null;
     setRequestedAutoSyncConfig(null);
     setRunningAutoSyncNow(false);
+    setAutoSyncProgress(null);
     return undefined;
   }, [isOpen]);
 
@@ -1350,6 +1353,7 @@ function ImportTokensModalContent({
     autoSyncPollTargetRef.current = null;
     autoSyncPollTokenRef.current = null;
     setRunningAutoSyncNow(false);
+    setAutoSyncProgress(null);
     return undefined;
   }, [source, requestedAutoSyncConfig]);
 
@@ -1988,7 +1992,8 @@ function ImportTokensModalContent({
     }
   };
 
-  const handleRunAutoSyncNow = async () => {
+  // `unfinished` is an earlier request that a reopened window follows again.
+  const followAutoSync = async unfinished => {
     if (!workspaceId || !autoSyncConfig?.id) return;
     const runProvider = source;
     const runConfigId = autoSyncConfig.id;
@@ -1997,7 +2002,7 @@ function ImportTokensModalContent({
     autoSyncPollTargetRef.current = { provider: runProvider, id: runConfigId };
     autoSyncPollCancelRef.current = false;
     setAutoSyncProgress(null);
-    setRunningAutoSyncNow(true);
+    setRunningAutoSyncNow(!unfinished);
     const isCancelled = () =>
       autoSyncPollCancelRef.current ||
       autoSyncPollTokenRef.current !== runToken;
@@ -2014,9 +2019,9 @@ function ImportTokensModalContent({
     };
     const autoSyncUrl = `/api/v1/workspaces/${workspaceId}/auto-sync`;
     try {
-      const { data: runRequest } = await apiClient.post(
-        `${autoSyncUrl}/${runConfigId}/run`
-      );
+      const runRequest =
+        unfinished ||
+        (await apiClient.post(`${autoSyncUrl}/${runConfigId}/run`)).data;
       const { outcome, run, phase } = await followAutoSyncRun({
         request: runRequest,
         fetchRuns: async () => {
@@ -2083,6 +2088,14 @@ function ImportTokensModalContent({
       }
     }
   };
+  const handleRunAutoSyncNow = () => followAutoSync();
+
+  React.useEffect(() => {
+    if (!autoSyncManageMode || isViewer || autoSyncPollTokenRef.current) return;
+    if (autoSyncRunsFor !== autoSyncHistoryKey) return;
+    const unfinished = unfinishedAutoSyncRequest(autoSyncConfig, autoSyncRuns);
+    if (unfinished) followAutoSync(unfinished);
+  }, [autoSyncManageMode, isViewer, autoSyncRunsFor, autoSyncHistoryKey]);
 
   const confirmEnableAutoSync = async () => {
     if (!scanVerified) return;

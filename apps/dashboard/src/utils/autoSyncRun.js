@@ -78,6 +78,24 @@ export async function followAutoSyncRun({
   return { outcome: 'timeout', phase };
 }
 
+/**
+ * The "Sync now" request that is still waiting or running, or null. It has the
+ * same shape as the answer to a new request. The next run always takes the
+ * saved request and increments the generation by one.
+ */
+export function unfinishedAutoSyncRequest(config, runs) {
+  const active = runs.find(run => run.status === 'running');
+  if (config.pending_manual_run) {
+    return {
+      run_generation: Number(config.run_generation) + 1,
+      active_run: active || null,
+    };
+  }
+  return active?.trigger === 'manual'
+    ? { run_generation: active.generation, active_run: null }
+    : null;
+}
+
 export function autoSyncProgressText({ phase, delayed }) {
   if (phase === 'running') return 'Sync running';
   if (phase === 'queued')

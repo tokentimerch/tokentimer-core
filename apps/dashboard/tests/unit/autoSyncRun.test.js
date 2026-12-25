@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   autoSyncProgressText,
   followAutoSyncRun,
+  unfinishedAutoSyncRequest,
 } from '../../src/utils/autoSyncRun.js';
 
 const run = (generation, status, extra = {}) => ({
@@ -106,5 +107,38 @@ describe('followAutoSyncRun', () => {
     const { result, fetchRuns } = await follow([[]], {}, () => true);
     expect(result.outcome).toBe('cancelled');
     expect(fetchRuns).not.toHaveBeenCalled();
+  });
+});
+
+describe('unfinishedAutoSyncRequest', () => {
+  const idle = { pending_manual_run: false, run_generation: '7' };
+  const saved = { pending_manual_run: true, run_generation: '7' };
+
+  it('finds the saved request, behind another run or not', () => {
+    const scheduled = run(7, 'running', { trigger: 'scheduled' });
+    expect(unfinishedAutoSyncRequest(saved, [run(7, 'success')])).toEqual({
+      run_generation: 8,
+      active_run: null,
+    });
+    expect(unfinishedAutoSyncRequest(saved, [scheduled])).toEqual({
+      run_generation: 8,
+      active_run: scheduled,
+    });
+  });
+
+  it('finds the requested run that has started, not a scheduled one', () => {
+    expect(
+      unfinishedAutoSyncRequest(idle, [
+        run(7, 'running', { trigger: 'manual' }),
+      ])
+    ).toEqual({ run_generation: '7', active_run: null });
+    expect(
+      unfinishedAutoSyncRequest(idle, [
+        run(7, 'running', { trigger: 'scheduled' }),
+      ])
+    ).toBeNull();
+    expect(
+      unfinishedAutoSyncRequest(idle, [run(7, 'failed', { trigger: 'manual' })])
+    ).toBeNull();
   });
 });

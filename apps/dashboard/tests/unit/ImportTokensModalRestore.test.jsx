@@ -16,6 +16,7 @@ import apiClient, {
   tokenAPI,
   integrationAPI,
   azureADAPI,
+  showSuccessMessage,
 } from '../../src/utils/apiClient';
 import { IMPORT_DOCS } from '../../src/utils/docsUrls.js';
 import { showWarning } from '../../src/utils/toast.js';
@@ -415,6 +416,54 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
     expect(showWarning).toHaveBeenCalledWith('Provider denied access');
     expect(screen.queryByText('Sync running')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+  }, 15000);
+
+  it('shows a saved request again when the window is reopened', async () => {
+    const config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: true,
+      scan_params: {},
+      pending_manual_run: true,
+      run_generation: '3',
+    };
+    let runs = [];
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: { items: String(url).includes('/runs') ? runs : [config] },
+      })
+    );
+    render(
+      renderModal({
+        provider: 'gitlab',
+        integrationSubTab: 'manage',
+        autoSyncConfigId: config.id,
+      })
+    );
+    expect(await screen.findByText('Starting sync…')).toBeVisible();
+    // The request is not sent again, and a new one stays possible.
+    expect(apiClient.post).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+
+    config.pending_manual_run = false;
+    config.run_generation = '4';
+    runs = [
+      {
+        run_id: 'run-4',
+        generation: '4',
+        trigger: 'manual',
+        status: 'success',
+      },
+    ];
+    await waitFor(
+      () =>
+        expect(showSuccessMessage).toHaveBeenCalledWith(
+          'Auto-sync completed (success)'
+        ),
+      { timeout: 5000 }
+    );
+    expect(screen.queryByText('Starting sync…')).not.toBeInTheDocument();
   }, 15000);
 
   it('clears a previous provider error when switching integrations', async () => {
