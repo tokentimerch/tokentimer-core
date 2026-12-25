@@ -117,6 +117,10 @@ func TestNetworkCRLAndOCSP(t *testing.T) {
 	}
 	var batches []scanBatch
 	scanRevision := 0
+	// A missing verdict carries the first failure as its reason. OCSP is asked
+	// first, and the address list keeps the outcome of each address.
+	reasons := map[string]string{"expired-crl": ReasonResponderHTTPError, "missing-crl": ReasonResponderHTTPError}
+	outcomes := map[string]string{"expired-crl": ReasonResponseStale, "missing-crl": ReasonResponderHTTPError}
 	check := func(scenario, want string) {
 		t.Helper()
 		scanRevision++
@@ -175,7 +179,7 @@ func TestNetworkCRLAndOCSP(t *testing.T) {
 				return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 			}
 			runAgent := func(cmd *exec.Cmd, helper string) {
-				input, e := json.Marshal(map[string]string{"leaf": encode(leaf), "intermediate": encode(inter), "root": encode(root), "origin": origin, "expected": want, "helperPath": helper, "revision": fmt.Sprint(scanRevision)})
+				input, e := json.Marshal(map[string]string{"leaf": encode(leaf), "intermediate": encode(inter), "root": encode(root), "origin": origin, "expected": want, "expectedReason": reasons[scenario], "expectedOutcome": outcomes[scenario], "helperPath": helper, "revision": fmt.Sprint(scanRevision)})
 				if e != nil {
 					t.Fatal(e)
 				}

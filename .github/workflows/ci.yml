@@ -1951,9 +1951,9 @@ jobs:
           }
 
   issuer_revocation_native:
-    name: Installed agent issuer revocation (${{ matrix.status }})
+    name: Installed agent issuer revocation (${{ matrix.status }}, ${{ matrix.architecture }})
     if: github.event_name == 'workflow_dispatch' && inputs.native_issuer_revocation == true
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1963,6 +1963,7 @@ jobs:
         # The OCSP run covers every scenario after an upgrade from the published
         # release. The CRL run repeats the confirmation with a signed CRL.
         status: [ocsp, crl]
+        architecture: [x64, arm64]
     services:
       postgres:
         image: postgres:16-alpine
@@ -2040,12 +2041,12 @@ jobs:
           TT_LAB_STATUS: ${{ matrix.status }}
           TT_LAB_CANDIDATE: ${{ runner.temp }}/candidate
           TT_LAB_SHIPPED: ${{ runner.temp }}/shipped
-          TT_LAB_REPORT: ${{ github.workspace }}/qualification-results/issuer-revocation-${{ matrix.status }}.json
+          TT_LAB_REPORT: ${{ github.workspace }}/qualification-results/issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}.json
         run: sudo --preserve-env env "PATH=$RUNNER_TEMP/pebble:$PATH" node tests/e2e/issuer-revocation-installed.js
       - name: Keep the scenario results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: issuer-revocation-${{ matrix.status }}
-          path: qualification-results/issuer-revocation-${{ matrix.status }}.json
+          name: issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}
+          path: qualification-results/issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}.json
           if-no-files-found: error
