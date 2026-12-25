@@ -69,7 +69,7 @@ jobs:
       CERTOPS_CSR_API_URL: http://127.0.0.1:4000
       CERTOPS_BROWSER_URL: http://127.0.0.1:5173
       DB_HOST: '127.0.0.1'
-      DB_PORT: '5432'
+      DB_PORT: '55432'
       DB_USER: postgres
       DB_PASSWORD: root
       DB_NAME: tokentimer
@@ -111,15 +111,18 @@ jobs:
           Get-ChildItem "$env:ProgramFiles\nodejs\node.exe" -ErrorAction SilentlyContinue | ForEach-Object { "machine-wide node: $($_.FullName)" }
           "whoami: $(whoami)"
       - run: pnpm install --frozen-lockfile
-      - name: Start the runner PostgreSQL and create the API database
+      # The Server 2022 image ships PostgreSQL 14 and the control plane needs 15 or newer.
+      - name: Get the PostgreSQL release pinned in this repository
         run: |
           $ErrorActionPreference = 'Stop'
-          $service = (Get-Service -Name 'postgresql*' | Select-Object -First 1).Name
-          Set-Service -Name $service -StartupType Manual
-          Start-Service -Name $service
-          $psql = Join-Path $env:PGBIN 'psql.exe'
-          & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE tokentimer'
-          if ($LASTEXITCODE -ne 0) { throw 'could not create the API database' }
+          $pg = Join-Path $env:RUNNER_TEMP 'revocation-postgres'
+          New-Item -ItemType Directory -Path $pg | Out-Null
+          node -e "require('./scripts/certops-arm64-postgres.js').download(process.argv[1]).catch((error) => { console.error(error.message); process.exit(1); })" "$pg\postgres.zip"
+          if ($LASTEXITCODE) { throw 'PostgreSQL download failed' }
+          & "$env:SystemRoot\System32\tar.exe" -xf "$pg\postgres.zip" -C $pg
+          if ($LASTEXITCODE) { throw 'PostgreSQL extraction failed' }
+          & "$pg\pgsql\bin\initdb.exe" -D "$pg\data" -U postgres -A trust --encoding=UTF8 | Out-Null
+          if ($LASTEXITCODE) { throw 'initdb failed' }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: revocation-packages-${{ github.run_attempt }}
@@ -130,11 +133,16 @@ jobs:
       # earlier step are ended when that step finishes on this runner.
       - name: Migrate, start the API and dashboard, then qualify the installed agent
         env:
-          CERTOPS_WINDOWS_PACKAGE_DIR: 'C:\tt-candidate\package'
+          CERTOPS_WINDOWS_PACKAGE_DIR: 'C:\Program Files\TokenTimerAgentPackage-trial\package'
         run: |
           $ErrorActionPreference = 'Stop'
           $started = @()
+          $pg = Join-Path $env:RUNNER_TEMP 'revocation-postgres'
           try {
+            & "$pg\pgsql\bin\pg_ctl.exe" -D "$pg\data" -l "$pg\postgres.log" -o '-h 127.0.0.1 -p 55432' -w start
+            if ($LASTEXITCODE) { throw 'PostgreSQL did not start' }
+            & "$pg\pgsql\bin\psql.exe" -X -h 127.0.0.1 -p 55432 -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc 'CREATE DATABASE tokentimer' -c 'SHOW server_version'
+            if ($LASTEXITCODE) { throw 'could not create the API database' }
             Push-Location apps/api
             node migrations/migrate.js
             if ($LASTEXITCODE -ne 0) { throw 'migration failed' }
@@ -158,6 +166,7 @@ jobs:
             # The installer accepts a package root only when SYSTEM and Administrators own it
             # and it grants nothing else, with inheritance off (install-agent.ps1, Assert-TrustedInstallAccess).
             $pkg = $env:CERTOPS_WINDOWS_PACKAGE_DIR
+            # Same place as verify-agent.ps1: a folder under Program Files that only administrators can change.
             New-Item -ItemType Directory -Path $pkg -Force | Out-Null
             icacls $pkg /setowner '*S-1-5-32-544' | Out-Null
             icacls $pkg /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
@@ -179,17 +188,10 @@ jobs:
             throw
           } finally {
             foreach ($process in $started) { if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }
+            & "$pg\pgsql\bin\pg_ctl.exe" -D "$pg\data" -m fast -w stop
             Get-Process -Name node, cmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$env:RUNNER_TEMP*" -or $_.Path -like '*\nodejs\*' } | Out-Null
             foreach ($log in 'api.err.log', 'dashboard.err.log') { "--- $log"; Get-Content -LiteralPath "$env:RUNNER_TEMP/$log" -Tail 30 -ErrorAction SilentlyContinue }
           }
-      - name: Stop the API, dashboard and runner PostgreSQL
-        if: always()
-        run: |
-          foreach ($file in 'api.pid', 'dashboard.pid') {
-            $path = Join-Path $env:RUNNER_TEMP $file
-            if (Test-Path -LiteralPath $path) { Stop-Process -Id (Get-Content -LiteralPath $path) -Force -ErrorAction SilentlyContinue }
-          }
-          Get-Service -Name 'postgresql*' | Stop-Service -Force -ErrorAction SilentlyContinue
       - name: Preserve sanitized qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
