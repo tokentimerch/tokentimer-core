@@ -96,16 +96,16 @@ A certificate that an agent adds to the inventory starts with the contact groups
 
 A workspace manager or admin chooses them:
 
-- For a new agent, under **Contact groups** in **Agents → Deploy an agent**.
-- For a registered agent, in **Agents → Edit alerting**. This works with downtime alerts on or off.
+- For a new agent, under **Contact groups** in **Certificate Management → Agents → Deploy an agent**.
+- For a registered agent, in **Certificate Management → Agents → Edit alerting**. This works with downtime alerts on or off.
 
-The agent's downtime alerts use the same groups. Without a group, or when none of its groups has a contact or webhook left, new certificates use the workspace default.
+The agent's downtime alerts use the same groups. Without a group, or when none of its groups has a contact or webhook left, new certificates use the workspace default. In all other cases, the default group no longer gets alerts for the certificates this agent adds. If its contacts still need them, add these contacts to the agent's groups.
 
 The settings of these groups then apply to the certificate:
 
 - **Thresholds:** a group's own thresholds replace those of the workspace. For example, a group with only a 3-day threshold gets no alert at 7 days, even when the workspace alerts at 7 days.
 - **Weekly digest:** the certificate appears only in the digest of these groups. If none of them receives a digest, it appears in none.
-- **Blocked alerts:** a group is used even when its alerts cannot be sent, for example when WhatsApp is not configured, or when [recipient verification](../../recipient-verification.md) is enforced and no contact has confirmed. The alert is then blocked with a warning, and the workspace default does not take over. Check that each group can receive alerts before you assign it.
+- **Blocked alerts:** a group is used even when its alerts cannot be sent, for example when WhatsApp is not configured, or when [recipient verification](../../recipient-verification.md) is enforced and no contact has confirmed. The alert is then blocked with a warning, and the workspace default does not take over. Once the group can receive alerts again, use **Requeue blocked/failed** in **Control center**. This can also retry other alerts of the workspace. When email alerts are off for the workspace, a group with only email contacts gets no alert and no warning.
 
 The groups are copied once, when the certificate is added:
 
