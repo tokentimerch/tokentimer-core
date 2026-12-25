@@ -277,7 +277,7 @@ async function discoverAlerts({ closePool = true } = {}) {
           );
         }
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
 
       const assignedIds = assignedIdsFromRow(t.assigned_ids);
@@ -408,9 +408,7 @@ async function discoverAlerts({ closePool = true } = {}) {
                   },
                 });
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               updated++;
             }
@@ -467,9 +465,7 @@ async function discoverAlerts({ closePool = true } = {}) {
             },
           });
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         continue;
       }

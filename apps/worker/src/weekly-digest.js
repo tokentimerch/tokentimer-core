@@ -785,7 +785,7 @@ async function deliverWeeklyDigests() {
         weeklyDigestTemplateSid =
           sidRes.rows?.[0]?.twilio_whatsapp_weekly_digest_content_sid || null;
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
     }
 
@@ -1214,7 +1214,7 @@ async function deliverWeeklyDigests() {
       if (ts) gWeeklyDigestLastSentUnix.set(Number(ts));
     });
   } catch (_err) {
-    logger.debug("Non-critical operation failed", { error: _err.message });
+    logger.debug("Non-critical operation failed", failureMetadata(_err));
   }
 
   try {

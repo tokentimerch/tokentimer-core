@@ -55,7 +55,9 @@ describe("worker failure metadata", () => {
     "endpoint-check-worker.js",
     "weekly-digest.js",
     "weekly-digest-runner.js",
+    "runner.js",
     "notify/email.js",
+    "notify/webhooks.js",
     "notify/whatsapp.js",
     "shared/opNotifications.js",
   ]) {
@@ -64,10 +66,12 @@ describe("worker failure metadata", () => {
         path.resolve(__dirname, "../../apps/worker/src", file),
         "utf8",
       );
-      const calls = code.match(/logger\.(?:info|warn|error)\([\s\S]*?\);/g);
+      const calls = code.match(/\b(?:logger|log)\.\w+\([\s\S]*?\);/g);
       assert.ok(calls.length > 0);
       for (const call of calls) {
-        assert.doesNotMatch(call, /\.(?:message|stack)\b|\burl\b/);
+        // Startup errors are the runner's own text about an invalid setting.
+        if (call.includes("worker-runner-start-failure")) continue;
+        assert.doesNotMatch(call, /\.(?:message|stack)\b|\burl\b(?!\.hostname)/);
       }
     });
   }

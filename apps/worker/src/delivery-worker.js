@@ -131,7 +131,7 @@ function safeJoinList(value) {
     const parsed = JSON.parse(value);
     if (Array.isArray(parsed)) return parsed.filter(Boolean).join(", ") || null;
   } catch (_err) {
-    logger.debug("Parse failed", { error: _err.message });
+    logger.debug("Parse failed", failureMetadata(_err));
   }
   return String(value);
 }
@@ -1665,7 +1665,7 @@ async function deliverAlerts({
             sidRow.twilio_whatsapp_alert_content_sid_endpoint_recovered || null;
         }
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
     }
     // Get pending alerts due today or overdue.
@@ -1779,7 +1779,7 @@ async function deliverAlerts({
       try {
         await client.query("ROLLBACK");
       } catch (_rollbackErr) {
-        logger.debug("Rollback failed", { error: _rollbackErr.message });
+        logger.debug("Rollback failed", failureMetadata(_rollbackErr));
       }
       throw claimErr;
     }
@@ -1972,9 +1972,7 @@ async function deliverAlerts({
                   },
                 });
               } catch (_auditErr) {
-                logger.debug("Non-critical operation failed", {
-                  error: _auditErr.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_auditErr));
               }
             }
             // Do not count this as a failure; simply defer
@@ -2043,7 +2041,7 @@ async function deliverAlerts({
           );
           priorDeliveryRows = priorDeliveryRes.rows || [];
         } catch (priorErr) {
-          logger.debug("Non-critical operation failed", { error: priorErr.message });
+          logger.debug("Non-critical operation failed", failureMetadata(priorErr));
         }
         const queuedLedger = deliveryState.parse(alert.channels);
         if (!queuedLedger || (!queuedLedger.legacy && finalChannels.length === 0)) {
@@ -2206,9 +2204,7 @@ async function deliverAlerts({
                 }
                 currentRecipients = recipients.map((row) => row.destination);
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               // No fallback: if recipients is empty, email channel will result in no sends
 
@@ -2287,9 +2283,7 @@ async function deliverAlerts({
                     );
                     certRenewalJob = jobRes.rows[0] || null;
                   } catch (_err) {
-                    logger.debug("Non-critical operation failed", {
-                      error: _err.message,
-                    });
+                    logger.debug("Non-critical operation failed", failureMetadata(_err));
                   }
                 }
                 const { subject, text, html } = isDistributionAlert(alert)
@@ -2415,9 +2409,7 @@ async function deliverAlerts({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   channelRecipients[recipientKey] = res.success
                     ? { state: "sent" }
@@ -2456,9 +2448,7 @@ async function deliverAlerts({
                   webhooks = [];
                 }
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               if (webhooks.length === 0) {
                 success = false;
@@ -2695,9 +2685,7 @@ async function deliverAlerts({
                       );
                       certRenewalWebhookJob = jobRes.rows[0] || null;
                     } catch (_err) {
-                      logger.debug("Non-critical operation failed", {
-                        error: _err.message,
-                      });
+                      logger.debug("Non-critical operation failed", failureMetadata(_err));
                     }
                   }
 
@@ -2753,9 +2741,7 @@ async function deliverAlerts({
                   try {
                     endTimer();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   if (res.skipped) {
                     succeededEndpoints += 1;
@@ -2771,9 +2757,7 @@ async function deliverAlerts({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   const endpointTerminal = !res.success && webhookEndpointTerminal(res);
                   if (!res.success) {
@@ -2898,9 +2882,7 @@ async function deliverAlerts({
                   }
                   contactsLoaded = true;
                 } catch (_err) {
-                  logger.debug("Non-critical operation failed", {
-                    error: _err.message,
-                  });
+                  logger.debug("Non-critical operation failed", failureMetadata(_err));
                 }
 
                 // Org-level soft rate limiter per minute (safety valve)
@@ -3034,7 +3016,7 @@ async function deliverAlerts({
                       );
                     } catch (_logErr) {
                       logger.debug("Delivery log write failed", {
-                        error: _logErr?.message,
+                        ...failureMetadata(_logErr),
                       });
                     }
                   } else {
@@ -3220,9 +3202,7 @@ async function deliverAlerts({
                           )
                           .inc();
                       } catch (_) {
-                        logger.debug("Metrics recording failed", {
-                          error: _.message,
-                        });
+                        logger.debug("Metrics recording failed", failureMetadata(_));
                       }
                       await client.query(
                         `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
@@ -3306,9 +3286,7 @@ async function deliverAlerts({
                     )
                     .inc();
                 } catch (_) {
-                  logger.debug("Metrics recording failed", {
-                    error: _.message,
-                  });
+                  logger.debug("Metrics recording failed", failureMetadata(_));
                 }
               }
             }
@@ -3347,7 +3325,7 @@ async function deliverAlerts({
               try {
                 cDelivery.labels("whatsapp", "whatsapp", "failed").inc();
               } catch (_) {
-                logger.debug("Metrics recording failed", { error: _.message });
+                logger.debug("Metrics recording failed", failureMetadata(_));
               }
             }
           }
@@ -3376,9 +3354,7 @@ async function deliverAlerts({
             try {
               endTimer();
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
 
@@ -3415,7 +3391,7 @@ async function deliverAlerts({
                 .labels(channel, channel, success ? "success" : "failed")
                 .inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           }
           if (!success) {
@@ -3468,7 +3444,7 @@ async function deliverAlerts({
             try {
               cRetry.labels(channel, "auto").inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           } else if (success) {
             if (channel === "email") newAttemptsEmail = 0;
@@ -3768,9 +3744,7 @@ async function deliverAlerts({
                 },
               });
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
         }
@@ -3958,11 +3932,11 @@ async function deliverAlerts({
         const ts = lastSuccessRes.rows[0]?.ts;
         if (ts) gDeliveryLastSuccessUnix.set(Number(ts));
       } catch (_err) {
-        logger.debug("Metrics recording failed", { error: _err.message });
+        logger.debug("Metrics recording failed", failureMetadata(_err));
       }
     });
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 
   // Only close pool for one-shot execution. Long-running runners keep it open.
@@ -3983,12 +3957,12 @@ async function deliverAlerts({
   try {
     gRunnerUp.labels("delivery-worker").set(1);
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
   try {
     await pushMetrics("delivery-worker");
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 }
 

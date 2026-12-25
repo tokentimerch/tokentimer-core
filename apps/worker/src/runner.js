@@ -657,9 +657,7 @@ export function startRunner(
     try {
       await closePool();
     } catch (error) {
-      log.error("worker-runner-pool-close-failure", {
-        error: error.message,
-      });
+      log.error("worker-runner-pool-close-failure", failureMetadata(error));
       exitCode = exitCode || 1;
     }
 
@@ -763,7 +761,7 @@ async function main() {
     try {
       await pool.end();
     } catch (_err) {
-      logger.debug("Non-critical operation failed", { error: _err.message });
+      logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
     process.exit(1);
   }

@@ -501,7 +501,7 @@ function parseList(value) {
           return parsed.map((s) => String(s).trim()).filter(Boolean);
         }
       } catch (_err) {
-        logger.debug("Parse failed", { error: _err.message });
+        logger.debug("Parse failed", failureMetadata(_err));
       }
     }
     // Support comma, semicolon, whitespace and newlines as separators
@@ -690,9 +690,7 @@ export async function sendEmailNotification({
         }),
       );
     } catch (_err) {
-      logger.debug("Non-critical operation failed", {
-        error: _err.message,
-      });
+      logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
   }
   // FROM_EMAIL is only safe to force onto the From header in single-account
@@ -769,9 +767,7 @@ export async function sendEmailNotification({
               }),
             );
           } catch (_err) {
-            logger.debug("Non-critical operation failed", {
-              error: _err.message,
-            });
+            logger.debug("Non-critical operation failed", failureMetadata(_err));
           }
           return { success: true };
         }
@@ -793,9 +789,7 @@ export async function sendEmailNotification({
             }),
           );
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         last = {
           success: false,
@@ -838,9 +832,7 @@ export async function sendEmailNotification({
             }),
           );
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         last = { success: false, error, code, providerError: raw };
         // try next account
@@ -890,9 +882,7 @@ export async function sendEmailNotification({
                   }),
                 );
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               return { success: true };
             }
@@ -924,9 +914,7 @@ export async function sendEmailNotification({
                 }),
               );
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
             last = { success: false, error, code, providerError: raw };
           }

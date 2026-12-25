@@ -68,9 +68,9 @@ docker compose logs --since 1h api worker-discovery worker-delivery worker-endpo
 - For an alert reference, match the exact `alertId` in discovery and delivery logs. Use the `runId` on each matching line to find the rest of that run. Compare the statuses and times to distinguish the failed attempt from a later retry.
 - For a monitor reference, match `monitorId` and the check time. If the check queued a notification, follow its `alertId` in delivery logs. For a weekly digest, use the workspace ID, week start date, and channel to locate its `runId`. Match `digestRecipientId` to follow the same digest delivery across runs.
 
-When a run fails, its `Worker run failed` line gives an `errorCode` and the program `location`, never the raw message. For example, `28P01` means that PostgreSQL refused the worker's password, and `42P01` that a table is missing. An `email-send-failed` or `webhook-send-failed` line can also give the service's `statusCode`, such as `535` when the mail server refuses the login.
+When a run fails, its `Worker run failed` line gives an `errorCode` and the program `location`, never the raw message. For example, `28P01` means that PostgreSQL refused the worker's password, and `42P01` that a table is missing. An `email-send-failed`, `webhook-send-failed` or `whatsapp-send-failed` line gives the cause of a failed delivery as a code, such as `535` when the mail server refuses the login.
 
-On Kubernetes, use the API pod logs and the worker Job logs for the same time range. By default, Kubernetes keeps the last three successful and failed discovery and delivery Jobs, about 15 minutes of logs. Use your cluster's log collection for older events. Share the references and relevant redacted lines with the administrator.
+On Kubernetes, use the API pod logs and the worker Job logs for the same time range. By default, Kubernetes keeps the last three successful and failed Jobs: about 15 minutes of logs for discovery and delivery, but only three minutes for endpoint checks. Use your cluster's log collection for older events. Share the references and relevant redacted lines with the administrator.
 
 ## Continue
 

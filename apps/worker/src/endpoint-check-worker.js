@@ -231,7 +231,7 @@ async function queueEndpointAlert(
     } catch (_tokenErr) {
       logger.debug("Failed to resolve token contact groups", {
         tokenId: token_id,
-        error: _tokenErr?.message,
+        ...failureMetadata(_tokenErr),
       });
     }
 
@@ -371,7 +371,7 @@ async function checkDueEndpoints() {
       try {
         await client.query("ROLLBACK");
       } catch (_rollbackErr) {
-        logger.debug("Rollback failed", { error: _rollbackErr.message });
+        logger.debug("Rollback failed", failureMetadata(_rollbackErr));
       }
       throw claimErr;
     }
@@ -856,7 +856,7 @@ if (isNodeEntrypoint(import.meta.url)) {
       try {
         await pool.end();
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
       process.exit(1);
     }

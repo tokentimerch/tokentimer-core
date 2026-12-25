@@ -121,8 +121,8 @@ export async function sendWhatsApp({
           idempotencyKey,
         }),
       );
-    } catch {
-      logger.warn("WhatsApp operation failed");
+    } catch (_err) {
+      logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
     return { success: true, messageSid: "DRY_RUN_SID" };
   }
@@ -161,8 +161,8 @@ export async function sendWhatsApp({
         if (contentVariables && typeof contentVariables === "object") {
           try {
             params.append("ContentVariables", JSON.stringify(contentVariables));
-          } catch {
-            logger.warn("Network call failed");
+          } catch (_err) {
+            logger.warn("Network call failed", failureMetadata(_err));
           }
         }
       } else {
@@ -216,7 +216,7 @@ export async function sendWhatsApp({
           errorCode: Number.isSafeInteger(errorCode) ? errorCode : undefined,
         });
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
       return {
         ok: false,
@@ -268,8 +268,8 @@ export async function sendWhatsApp({
             provider: "twilio",
           }),
         );
-      } catch {
-        logger.warn("WhatsApp operation failed");
+      } catch (_err) {
+        logger.warn("WhatsApp operation failed", failureMetadata(_err));
       }
       return attempted.result;
     }
@@ -285,8 +285,8 @@ export async function sendWhatsApp({
           status: attempted.status,
         }),
       );
-    } catch {
-      logger.warn("WhatsApp operation failed");
+    } catch (_err) {
+      logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
     return attempted.result;
   } catch (e) {
