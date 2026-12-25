@@ -66,9 +66,9 @@ const mailsAbout = async (name) => (await collectMails()).filter((mail) => mail.
 async function runWorkers(kind) {
   for (const script of ["src/queue-manager.js", "src/delivery-worker.js"]) {
     if (kind === "old") {
-      docker(["run", "--rm", "--network", "host", ...dockerFlags, "-w", "/app/apps/worker", OLD_WORKER, "node", script]);
+      docker(["run", "--rm", "--network", "host", ...dockerFlags, "-e", "NODE_ENV=development", "-w", "/app/apps/worker", OLD_WORKER, "node", script]);
     } else {
-      execFileSync(process.execPath, [script], { cwd: path.join(repo, "apps/worker"), env: process.env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+      execFileSync(process.execPath, [script], { cwd: path.join(repo, "apps/worker"), env: { ...process.env, NODE_ENV: "development" }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
     }
   }
 }

@@ -172,13 +172,6 @@ async function main() {
     await as(manager, "patch", settings).send({ contactGroupIds: [] }).expect(200);
     await discover("without-group", null, true);
 
-    // The agent's only group loses its only contact through the API: the certificate keeps the workspace default.
-    const deadContact = groups.find((group) => group.id === "host-team").email_contact_ids[0];
-    await as(manager, "patch", settings).send({ contactGroupIds: ["host-team"] }).expect(200);
-    await as(admin, "delete", `/api/v1/workspaces/${workspaceId}/contacts/${deadContact}`).expect((res) => { if (res.status >= 300) throw new Error(`contact delete ${res.status}`); });
-    await discover("deleted-contact", null, true);
-    pass("an agent whose only group lost its only contact: the certificate keeps the default group, and the default gets the alert");
-
     const workers = async () => {
       for (const script of ["src/queue-manager.js", "src/delivery-worker.js"]) {
         await TestUtils.runNode(process.execPath, [script], path.join(repo, "apps/worker"), { ...process.env, ...mailEnv, NODE_ENV: "development" }, { timeoutMs: 120000 });
@@ -188,11 +181,23 @@ async function main() {
       const all = await collectMails();
       return Object.fromEntries(Object.keys(expected).map((name) => [name, all.filter((mail) => mail.text.includes(name)).flatMap((mail) => mail.recipients).sort()]));
     };
-    const wanted = Object.fromEntries(Object.entries(expected).map(([name, to]) => [name, [to]]));
+    const wantedMails = () => Object.fromEntries(Object.entries(expected).map(([name, to]) => [name, [to]]));
+    let wanted = wantedMails();
     await workers();
     console.log(JSON.stringify(await received(), null, 2));
     assert.deepEqual(await received(), wanted);
     pass(`each of the ${Object.keys(expected).length} certificates alerts its own group once, and no other group`);
+
+    // The agent's only group loses its only contact through the API: the certificate keeps the workspace default.
+    const deadContact = groups.find((group) => group.id === "host-team").email_contact_ids[0];
+    await as(manager, "patch", settings).send({ contactGroupIds: ["host-team"] }).expect(200);
+    await as(admin, "delete", `/api/v1/workspaces/${workspaceId}/contacts/${deadContact}`).expect((res) => { if (res.status >= 300) throw new Error(`contact delete ${res.status}`); });
+    await discover("deleted-contact", null, true);
+    await workers();
+    wanted = wantedMails();
+    console.log(JSON.stringify(await received(), null, 2));
+    assert.deepEqual(await received(), wanted);
+    pass("an agent whose only group lost its only contact: the certificate keeps the default group, and the default gets the alert");
 
     // Discovery again after a restart, with other groups on the agent.
     await as(manager, "patch", settings).send({ contactGroupIds: ["workspace-default"] }).expect(200);
