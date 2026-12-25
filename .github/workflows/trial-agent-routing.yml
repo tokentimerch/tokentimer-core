@@ -149,12 +149,21 @@ jobs:
           for i in $(seq 1 60); do docker exec trial-postgres psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8025/api/v1/info > /dev/null && break; sleep 1; done
       - run: pnpm --filter @tokentimer/api migrate
-      - name: Install the agent and follow the alerts
+      - name: Check that the same trial fails without the feature
         run: |
           set -euo pipefail
           sudo mkdir /root/agent-package
           sudo tar -xzf "$RUNNER_TEMP"/packages/tokentimer-agent-[0-9]*.[0-9].tgz -C /root/agent-package
-          sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package "$(command -v node)" .github/trial/agent-routing.js
+          set +e
+          sudo -E env PATH="$PATH" MAILPIT_API=http://127.0.0.1:8025 TRIAL_PACKAGE_DIR=/root/agent-package/package "$(command -v node)" .github/trial/agent-routing.js > control.log 2>&1
+          code=$?
+          set -e
+          cat control.log
+          test "$code" -ne 0 || { echo "The trial passes without the feature: it proves nothing"; exit 1; }
+          grep -q '^PASSED: the packaged agent is installed, registered and has its contact group' control.log
+          grep -Eq 'AssertionError.*: first-[0-9a-f]+[.]example[.]test' control.log
+          grep -q "'host-team'" control.log
+          echo "Without the feature, the first certificate does not get the agent's group, as expected"
   upgrade-linux:
     name: upgrade from 0.23.0, Ubuntu 24.04, ${{ matrix.variant }}
     needs: package

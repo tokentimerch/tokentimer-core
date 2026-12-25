@@ -248,8 +248,11 @@ async function main() {
   startOldApi();
   const refusal = await until("0.23.0 API refuses the migrated database", async () => {
     assert.equal(await healthy(), false, "the 0.23.0 API must not serve a migrated database");
+    const [state, code] = docker(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", "tt1167-old-api"]).trim().split(" ");
+    if (state !== "exited") return null;
+    assert.notEqual(code, "0");
     const log = execFileSync("sh", ["-c", "docker logs tt1167-old-api 2>&1"], { encoding: "utf8" });
-    return log.match(/Migration \d+ is not supported by this build/)?.[0];
+    return log.match(/Unsupported Core migration history: unknown extension \w+/)?.[0] || log.match(/Migration \d+ is not supported by this build/)?.[0];
   }, 120);
   stopOldApi();
   pass(`the 0.23.0 API image refuses the database migrated by the candidate: "${refusal}"`);
