@@ -29,7 +29,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
 const { createHash, X509Certificate } = require("node:crypto");
 const { createApiFixture } = require("../tests/e2e/helpers/certops-api-fixture");
-const { OWNED } = require("./windows-signing-targets.cjs");
+const { ownedSigningTargets } = require("./windows-signing-targets.cjs");
 
 const root = path.resolve(__dirname, "..");
 const packageKind = process.env.CERTOPS_WINDOWS_PACKAGE_KIND || "generic";
@@ -77,28 +77,32 @@ function signatures(files) {
 }
 const signerSha256 = ({ certificate }) => certificate.fingerprint256.replaceAll(":", "").toLowerCase();
 
+// The release signs the store connector when the package contains it.
+const signedFiles = (directory) => ownedSigningTargets(null, fs.existsSync(path.join(directory, "src/windows-material/store-connector.ps1")));
+
 // Every program and script that the release signs, both architectures included, must carry
 // a valid signature of the expected publisher in this directory.
 function requirePublisher(label, directory) {
   const publisherId = process.env.CERTOPS_WINDOWS_PUBLISHER_ID, expected = process.env.CERTOPS_WINDOWS_SIGNER_SHA256;
   assert.match(publisherId || "", /^[0-9]+(\.[0-9]+)+$/, "CERTOPS_WINDOWS_PUBLISHER_ID is required");
-  const found = signatures(OWNED.map((name) => path.join(directory, ...name.split("/"))));
-  assert.equal(found.length, OWNED.length);
+  const owned = signedFiles(directory);
+  const found = signatures(owned.map((name) => path.join(directory, ...name.split("/"))));
+  assert.equal(found.length, owned.length);
   found.forEach((item, index) => {
-    assert.equal(item.status, "Valid", `${label}: the signature of ${OWNED[index]} is ${item.status}`);
-    assert.equal(item.type, "Authenticode", `${label}: ${OWNED[index]} has no signature of its own`);
-    assert.ok(item.certificate.keyUsage?.includes(publisherId), `${label}: ${OWNED[index]} has another publisher`);
-    if (expected) assert.equal(signerSha256(item), expected, `${label}: ${OWNED[index]} has another signer`);
-    else assert.ok(item.stamped, `${label}: the signature of ${OWNED[index]} has no time stamp`);
+    assert.equal(item.status, "Valid", `${label}: the signature of ${owned[index]} is ${item.status}`);
+    assert.equal(item.type, "Authenticode", `${label}: ${owned[index]} has no signature of its own`);
+    assert.ok(item.certificate.keyUsage?.includes(publisherId), `${label}: ${owned[index]} has another publisher`);
+    if (expected) assert.equal(signerSha256(item), expected, `${label}: ${owned[index]} has another signer`);
+    else assert.ok(item.stamped, `${label}: the signature of ${owned[index]} has no time stamp`);
   });
   const signers = [...new Set(found.map(({ certificate }) => certificate.subject.replaceAll("\n", ", ")))];
   console.log(`SIGNED ${label}: ${found.length} files Valid, signed by ${signers.join(" and ")}, ${found.filter(({ stamped }) => stamped).length} time stamps`);
-  return found[OWNED.findIndex((name) => name.endsWith(helperName))];
+  return found[owned.findIndex((name) => name.endsWith(helperName))];
 }
 
 // What the installer put on disk is what the signed package contains, signatures included.
 function requireInstalledPackage(label) {
-  for (const name of OWNED) assert.equal(digest(path.join(appDir, name)), digest(path.join(packageDir, name)), `${label}: ${name} differs from the signed package`);
+  for (const name of signedFiles(packageDir)) assert.equal(digest(path.join(appDir, name)), digest(path.join(packageDir, name)), `${label}: ${name} differs from the signed package`);
   const signer = requirePublisher(label, appDir);
   console.log(`${label}: installed ${helperName} sha256 ${digest(helperPath)}, service ${serviceStatus()}`);
   if (packageKind === "bundled") {
@@ -111,14 +115,15 @@ function requireInstalledPackage(label) {
   return signer;
 }
 
-// One letter of the "cannot be run in DOS mode" text. Windows never reads it to run the
-// program, so the change breaks the signature only. The file keeps its owner and ACL.
+// Changes the "D" of the text "cannot be run in DOS mode", and a second call restores it.
+// Windows never reads this text to run the program, so the change breaks the signature only.
+// The file keeps its owner and ACL.
 function flipByte() {
   const file = fs.openSync(helperPath, "r+");
   try {
     const head = Buffer.alloc(1024);
     fs.readSync(file, head, 0, head.length, 0);
-    const offset = head.indexOf("DOS mode");
+    const offset = head.indexOf("OS mode") - 1;
     assert.ok(offset > 64, "The DOS text was not found");
     fs.writeSync(file, Buffer.from([head[offset] ^ 0x20]), 0, 1, offset);
   } finally { fs.closeSync(file); }

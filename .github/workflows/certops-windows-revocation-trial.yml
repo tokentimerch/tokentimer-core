@@ -176,7 +176,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
-            Where-Object { $_.Directory.Name -ceq $env:CERTOPS_WINDOWS_PACKAGE_KIND }
+            Where-Object { $_.Directory.Name -ceq $env:CERTOPS_WINDOWS_PACKAGE_KIND -and
+              ($_.Name -clike '*-windows-amd64.tgz') -eq ($env:CERTOPS_WINDOWS_PACKAGE_KIND -ceq 'bundled') }
           if (@($archive).Count -ne 1) { throw "expected one $env:CERTOPS_WINDOWS_PACKAGE_KIND archive" }
           # The unsigned archive contains the helper built from these sources.
           $fresh = (Get-Content -LiteralPath (Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter 'helper-fresh.sha256').FullName).Split(' ')[0]
