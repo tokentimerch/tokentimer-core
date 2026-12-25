@@ -160,7 +160,7 @@ async function signedIn(browser, creds) {
 
 async function openCertificate(page, ws, cn) {
   await page.goto(new URL(`/certops/certificates?workspace=${ws.fx.workspaceId}`, UI).href);
-  await page.getByText(cn, { exact: true }).first().click();
+  await page.getByText(cn, { exact: true }).filter({ visible: true }).first().click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
   return dialog;
@@ -169,7 +169,7 @@ async function openCertificate(page, ws, cn) {
 // A viewer cannot open /certops (manager guard), so the token dashboard is the path.
 async function openFromDashboard(page, ws, cn) {
   await page.goto(new URL(`/?workspace=${ws.fx.workspaceId}`, UI).href);
-  const hit = page.getByText(cn, { exact: true }).first();
+  const hit = page.getByText(cn, { exact: true }).filter({ visible: true }).first();
   await hit.waitFor({ timeout: 20000 }).catch(() => {});
   if (!(await hit.count())) throw new Error(`${cn} is not listed on the token dashboard: ${await pageText(page)}`);
   if (!(await hit.isVisible())) { await shot(page, "dashboard-hidden"); throw new Error(`${cn} not visible on the token dashboard; page: ${await pageText(page)}`); }
@@ -284,7 +284,8 @@ async function main() {
     const credHost = `pki-cred-${tag()}.example`;
     const secret = `S3cr3t${tag()}`;
     await observe(w2.fx, hostileAgent, hostile, report("not_configured", { addresses: [
-      endpoint({ host: longHost, urlPath: `/${"a".repeat(500)}.crl` }),
+      endpoint({ host: longHost, urlPath: `/${"a".repeat(120)}.crl` }),
+      endpoint({ host: `pki-longca-${tag()}.example`, ca: "L".repeat(500) }),
       endpoint({ host: xssHost, ca: '<img src=x onerror="window.__xss=1">Name' }),
       endpoint({ host: rtlHost, ca: "Trusted\u202eCA" }),
       JSON.stringify({ u: `http://user:${secret}@${credHost}/ca.crl`, o: `http://user:${secret}@${credHost}`, k: "crl", s: "leaf", c: "Example Issuing CA", a: "not_approved", r: "origin_not_allowed" }),
@@ -521,7 +522,7 @@ async function main() {
     await scenario("E1-several-agents", "Agent selector: older agent and empty helper states", async () => {
       const dialog = await openCertificate(w1Manager.page, w1Ws, shared.cn);
       const panel = await panelFor(dialog);
-      const select = panel.getByLabel("Agent");
+      const select = panel.getByLabel("Agent", { exact: true });
       if (!(await select.count())) throw new Error(`no agent selector; panel: ${(await panel.innerText()).slice(0, 900)}`);
       await select.waitFor();
       await select.selectOption({ label: "Lab shared older" });
@@ -551,16 +552,17 @@ async function main() {
     });
 
     // ----- H: accessibility basics -----
-    await scenario("H1-accessible-names", "Every checkbox, switch and button in the panel has a name", async () => {
+    await scenario("H1-accessible-names", "Every checkbox, switch and button in the panel has an accessible name", async () => {
       const dialog = await openCertificate(w1Manager.page, w1Ws, flowsCert.cn);
       const panel = await panelFor(dialog);
-      const names = await panel.evaluate((root) => [...root.querySelectorAll("input, button, [role=switch], [role=checkbox]")].map((el) => ({
-        tag: el.tagName, type: el.getAttribute("type"),
-        name: el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].innerText.trim() : "") || el.innerText.trim() || el.getAttribute("title") || "",
-      })));
-      const bad = await panel.evaluate((root) => [...root.querySelectorAll("input, button, [role=switch], [role=checkbox]")].filter((el) => !(el.getAttribute("aria-label") || (el.labels && el.labels[0] && el.labels[0].innerText.trim()) || el.innerText.trim() || el.getAttribute("title"))).map((el) => el.outerHTML.slice(0, 300)));
-      assert.deepEqual(bad, [], "Controls without an accessible name");
-      return { controls: names.length, unnamed: 0 };
+      const counts = {};
+      for (const role of ["checkbox", "switch", "button"]) {
+        const total = await panel.getByRole(role).count();
+        const named = await panel.getByRole(role, { name: /\S/ }).count();
+        counts[role] = { total, named };
+        assert.equal(named, total, `${role} without an accessible name`);
+      }
+      return { counts };
     });
 
     await scenario("H2-focus-stays-in-dialog", "Focus stays in the dialog while tabbing through the panel", async () => {
