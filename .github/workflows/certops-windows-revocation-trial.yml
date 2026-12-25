@@ -129,7 +129,7 @@ jobs:
       # earlier step are ended when that step finishes on this runner.
       - name: Migrate, start the API and dashboard, then qualify the installed agent
         env:
-          CERTOPS_WINDOWS_PACKAGE_DIR: ${{ runner.temp }}/package-under-test
+          CERTOPS_WINDOWS_PACKAGE_DIR: 'C:\tt-candidate\package'
         run: |
           $ErrorActionPreference = 'Stop'
           $started = @()
@@ -154,9 +154,20 @@ jobs:
             $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
               Where-Object { $_.FullName -match [regex]::Escape($env:CERTOPS_WINDOWS_PACKAGE_KIND) } | Select-Object -First 1
             if (-not $archive) { throw "no $env:CERTOPS_WINDOWS_PACKAGE_KIND archive was downloaded" }
-            New-Item -ItemType Directory -Path $env:CERTOPS_WINDOWS_PACKAGE_DIR | Out-Null
-            tar -xzf $archive.FullName -C $env:CERTOPS_WINDOWS_PACKAGE_DIR
+            # The installer accepts a package root only when SYSTEM and Administrators own it
+            # and it grants nothing else, with inheritance off (install-agent.ps1, Assert-TrustedInstallAccess).
+            $pkg = $env:CERTOPS_WINDOWS_PACKAGE_DIR
+            New-Item -ItemType Directory -Path $pkg -Force | Out-Null
+            icacls $pkg /setowner '*S-1-5-32-544' | Out-Null
+            icacls $pkg /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE) { throw 'protected package root could not be prepared' }
+            tar -xzf $archive.FullName -C $pkg --strip-components=1
             if ($LASTEXITCODE) { throw 'archive extraction failed' }
+            icacls $pkg /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+            icacls $pkg /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
+            "package root: $pkg"
+            icacls $pkg
+            Get-ChildItem -LiteralPath $pkg -Recurse -Filter 'install-agent.ps1' | ForEach-Object { $_.FullName }
             "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
