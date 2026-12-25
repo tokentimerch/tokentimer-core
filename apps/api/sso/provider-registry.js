@@ -30,7 +30,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { assertNotLastLoginMethod, hasUsableLocalAdmin } = require("./login-reachability.js");
 const { writeAudit } = require("../services/audit");
 const { recomputeSystemAdmin } = require("./system-admin-sync.js");
-const { lockSystemAdminMutation } = require("../services/systemAdmin.js");
+const { lockSystemAdminMutation, lockWorkspaces } = require("../services/systemAdmin.js");
 const { SECRET_NAMES } = require("./secret-names.js");
 
 async function lockProviderChanges(client) {
@@ -591,6 +591,14 @@ async function deleteProvider(pool, slug, opts = {}) {
           )
           ORDER BY id
           FOR NO KEY UPDATE`,
+        [slug],
+      );
+      await lockWorkspaces(
+        client,
+        `SELECT workspace_id FROM workspace_memberships
+          WHERE (source = 'sso' AND source_provider_slug = $1)
+             OR (system_admin_grant IS NOT NULL
+               AND user_id IN (SELECT user_id FROM sso_system_admin_grants WHERE provider_slug = $1))`,
         [slug],
       );
     }

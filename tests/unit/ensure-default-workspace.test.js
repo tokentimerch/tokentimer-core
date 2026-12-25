@@ -297,7 +297,7 @@ describe("ensureInitialWorkspaceForUser (shared default workspace)", () => {
             return { rowCount: 0, rows: [] };
           }
           if (
-            text.includes("SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE")
+            text.includes("SELECT id FROM workspaces ORDER BY id FOR UPDATE")
           ) {
             return { rowCount: 1, rows: [{ id: "ws-legacy" }] };
           }
@@ -347,7 +347,7 @@ describe("ensureInitialWorkspaceForUser (shared default workspace)", () => {
             return { rowCount: 0, rows: [] };
           }
           if (
-            text.includes("SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE")
+            text.includes("SELECT id FROM workspaces ORDER BY id FOR UPDATE")
           ) {
             return {
               rowCount: 3,
@@ -478,12 +478,12 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
       "Accepted User",
     );
 
-    // The system admin statement runs at every sign-in and adds nothing for others.
-    assert.strictEqual(
-      queryLog.some((q) => q.text.includes("INSERT INTO workspace_memberships") &&
-        !q.text.includes("system_admin_grant")),
-      false,
-    );
+    // Only the system admin statement runs, and it selects nobody without that role.
+    const inserts = queryLog.filter((q) => q.text.includes("INSERT INTO workspace_memberships"));
+    assert.strictEqual(inserts.length, 1);
+    assert.deepStrictEqual(inserts[0].params, ["user-accepted"]);
+    assert.match(inserts[0].text, /FROM users WHERE id = \$1 AND is_admin = TRUE/);
+    assert.match(inserts[0].text, /FROM admin CROSS JOIN missing/);
     assert.strictEqual(
       queryLog.some((q) =>
         q.text.includes("UPDATE workspace_invitations SET accepted_at"),

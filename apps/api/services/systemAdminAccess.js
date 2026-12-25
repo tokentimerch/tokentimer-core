@@ -1,6 +1,7 @@
 "use strict";
 
 const { writeAudit } = require("./audit");
+const { lockWorkspaces } = require("./systemAdmin");
 const { logger } = require("../utils/logger");
 
 /**
@@ -48,6 +49,11 @@ async function findManagerAccessWithoutRecordedGrant(db, { userId = null } = {})
  * the user row locked. Access of unknown origin is kept and reported.
  */
 async function revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId = null }) {
+  await lockWorkspaces(
+    client,
+    "SELECT workspace_id FROM workspace_memberships WHERE user_id = $1 AND system_admin_grant IS NOT NULL",
+    [userId],
+  );
   const removed = await client.query(
     `DELETE FROM workspace_memberships
       WHERE user_id = $1 AND system_admin_grant = 'created'

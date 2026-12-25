@@ -60,9 +60,15 @@ async function acceptPendingInvitations(db, userId, userEmail, options, onAccept
     // A revoked or concurrently claimed invite grants nothing. Read the current role
     // from the deleted row so changing an invitation also changes the grant.
     const membership = await db.query(
-      `WITH claimed AS (
+      `WITH target AS MATERIALIZED (
+         -- Deleting a workspace locks it before its invitations and memberships.
+         SELECT id FROM workspaces
+          WHERE id = (SELECT workspace_id FROM workspace_invitations WHERE id = $2)
+            FOR UPDATE
+       ), claimed AS (
          DELETE FROM workspace_invitations
           WHERE id = $2 AND email = $3 AND accepted_at IS NULL
+            AND workspace_id IN (SELECT id FROM target)
           RETURNING workspace_id, role
        )
        INSERT INTO workspace_memberships (user_id, workspace_id, role, invited_by)
@@ -150,7 +156,7 @@ async function ensureInitialWorkspaceForUser(
         workspaceId = existing.rows[0].id;
       } else {
         const allWorkspaces = await client.query(
-          `SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE`,
+          `SELECT id FROM workspaces ORDER BY id FOR UPDATE`,
         );
         if (allWorkspaces.rowCount === 1) {
           workspaceId = allWorkspaces.rows[0].id;

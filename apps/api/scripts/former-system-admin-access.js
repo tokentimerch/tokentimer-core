@@ -6,6 +6,9 @@
  * invitation or role change explains. The query runs in a read-only
  * transaction and the command changes nothing.
  *
+ * After an upgrade, run it when every API replica runs 0.24.0 or later. An older
+ * replica can still add access to this list.
+ *
  * The JSON output identifies users and workspaces by ID only.
  *
  * Usage, inside the API container:

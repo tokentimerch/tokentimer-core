@@ -142,6 +142,20 @@ describe("Workspace access after system admin removal", () => {
     expect(revoked.metadata.workspaces_to_review).to.equal(0);
   });
 
+  it("does not let system admins confirm or invite themselves", async () => {
+    const id = await createWorkspace();
+    await setSystemAdmin(person, true);
+    const cookie = await signIn(person);
+    await request(BASE).patch(`/api/v1/workspaces/${id}/members/${person.id}`)
+      .set("Cookie", cookie).send({ role: "workspace_manager" }).expect(403);
+    await request(BASE).post(`/api/v1/workspaces/${id}/members`)
+      .set("Cookie", cookie).send({ email: person.email, role: "workspace_manager" }).expect(403);
+    expect(await auditEvents("MEMBER_ROLE_CHANGED", id)).to.deep.equal([]);
+
+    await setSystemAdmin(person, false);
+    expect(await roleIn(id)).to.equal(null);
+  });
+
   it("gives nothing to a person without the role", async () => {
     const [other, viewer] = [await createWorkspace(), await createWorkspace([[person, "viewer"]])];
     expect(await ensureSystemAdminWorkspaceAccess(pool, person.id)).to.deep.equal({ applied: 0 });
@@ -220,6 +234,32 @@ describe("Workspace access after system admin removal", () => {
     expect(entry?.workspaces.map((item) => item.workspace_id)).to.include.members([added, raised]);
   });
 
+  it("reports added access when version 0.23.0 signed the person in during the upgrade", async () => {
+    const id = await createWorkspace([[person, "viewer"]]);
+    await setSystemAdmin(person, true);
+    // 0.23.0 runs this statement at each sign-in of a system admin.
+    await TestUtils.execQuery(
+      `UPDATE workspace_memberships SET role = 'workspace_manager'
+        WHERE user_id = $1 AND role IN ('viewer', 'workspace_manager')`, [person.id]);
+    await setSystemAdmin(person, false);
+    expect(await roleIn(id)).to.equal("workspace_manager");
+
+    const report = await runReport(pool);
+    const entry = report.former_system_admins.find((item) => item.user_id === person.id);
+    expect(entry?.workspaces.map((item) => item.workspace_id)).to.include(id);
+  });
+
+  it("adds several managers to a workspace at the same time", async () => {
+    const id = await createWorkspace();
+    const people = [];
+    for (let index = 0; index < 4; index += 1) people.push(await TestUtils.createVerifiedTestUser());
+    const cookie = await signIn(owner);
+    const responses = await Promise.all(people.map(({ email }) => request(BASE)
+      .post(`/api/v1/workspaces/${id}/members`)
+      .set("Cookie", cookie).send({ email, role: "workspace_manager" })));
+    expect(responses.map((response) => response.status)).to.deep.equal([201, 201, 201, 201]);
+  });
+
   it("adds nothing when a sign-in overlaps the removal", async () => {
     const id = await createWorkspace();
     await setSystemAdmin(person, true);
@@ -240,6 +280,63 @@ describe("Workspace access after system admin removal", () => {
     expect(await roleIn(id)).to.equal(null);
   });
 
+  // Each entry prepares its data and returns the change to run during the deletion.
+  for (const [name, prepare] of [
+    ["the removal of the role", async () => () => setSystemAdmin(person, false)],
+    ["a member role change", async (id) => {
+      const cookie = await signIn(owner);
+      return () => request(BASE).patch(`/api/v1/workspaces/${id}/members/${person.id}`)
+        .set("Cookie", cookie).send({ role: "viewer" }).expect(404);
+    }],
+    ["the deletion of a member's account", async (id) => {
+      const member = await TestUtils.createVerifiedTestUser();
+      await join(id, member, "workspace_manager");
+      const cookie = await signIn(member);
+      return () => request(BASE).delete("/api/account").set("Cookie", cookie).expect(200);
+    }],
+    ["the sign-in of an invited person", async (id) => {
+      const invited = await TestUtils.createVerifiedTestUser();
+      await TestUtils.execQuery(
+        `INSERT INTO workspace_invitations (id, workspace_id, email, role, token)
+         VALUES ($1, $2, $3, 'workspace_manager', $4)`,
+        [crypto.randomUUID(), id, invited.email.toLowerCase(), crypto.randomUUID()]);
+      return () => signIn(invited);
+    }],
+  ]) {
+    it(`does not deadlock when a workspace is deleted during ${name}`, async () => {
+      const [id, kept] = [await createWorkspace(), await createWorkspace()];
+      await setSystemAdmin(person, true);
+      const change = await prepare(id);
+      const deletion = await pool.connect();
+      let response;
+      try {
+        const { rows: [{ pid }] } = await deletion.query("SELECT pg_backend_pid() AS pid");
+        await deletion.query("BEGIN");
+        // In a deadlock, PostgreSQL then ends this transaction and the test fails.
+        await deletion.query("SET LOCAL deadlock_timeout = '10ms'");
+        await deletion.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [id]);
+        response = Promise.resolve(change()).then(() => null, (error) => error);
+        let waiting = false;
+        for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          waiting = (await pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount > 0;
+        }
+        expect(waiting, "the change must wait for the deletion").to.equal(true);
+        await deletion.query("DELETE FROM workspaces WHERE id = $1", [id]);
+        await deletion.query("COMMIT");
+      } catch (error) {
+        await deletion.query("ROLLBACK");
+        throw error;
+      } finally {
+        deletion.release();
+      }
+      expect(await response).to.equal(null);
+      expect(await roleIn(id)).to.equal(null);
+      expect(await roleIn(kept, owner)).to.equal("admin");
+    });
+  }
+
   it("waits for a member change that keeps the access", async () => {
     const id = await createWorkspace();
     await setSystemAdmin(person, true);
@@ -247,6 +344,7 @@ describe("Workspace access after system admin removal", () => {
     let removal;
     try {
       await change.query("BEGIN");
+      await change.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [id]);
       await change.query(
         "SELECT role FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2 FOR UPDATE", [person.id, id]);
       removal = setSystemAdmin(person, false).then((response) => response);
@@ -256,7 +354,7 @@ describe("Workspace access after system admin removal", () => {
         waiting = (await pool.query(
           `SELECT 1 FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event_type = 'Lock'
-              AND query LIKE 'DELETE FROM workspace_memberships%'`)).rowCount > 0;
+              AND query LIKE 'SELECT id FROM workspaces%'`)).rowCount > 0;
       }
       expect(waiting, "the removal must wait for the member change").to.equal(true);
       await change.query(

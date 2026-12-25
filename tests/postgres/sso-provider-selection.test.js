@@ -409,6 +409,37 @@ it("keeps an accepted explicit invitation after IdP group access is removed", as
   }
 });
 
+// Run a change while another transaction deletes the workspace. Neither may fail.
+async function whileDeletingWorkspace(id, change, { membersGone = false } = {}) {
+  const deletion = await pool.connect();
+  const deleteMembers = () => deletion.query("DELETE FROM workspace_memberships WHERE workspace_id = $1", [id]);
+  let outcome;
+  try {
+    const { rows: [{ pid }] } = await deletion.query("SELECT pg_backend_pid() AS pid");
+    await deletion.query("BEGIN");
+    // A deletion locks the workspace, then reaches its memberships.
+    await deletion.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [id]);
+    if (membersGone) await deleteMembers();
+    outcome = change().then(() => null, (error) => error);
+    let waiting = false;
+    for (let attempt = 0; attempt < 100 && !waiting; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waiting = (await pool.query(
+        "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount > 0;
+    }
+    assert.equal(waiting, true, "the change must wait for the deletion");
+    if (!membersGone) await deleteMembers();
+    await deletion.query("DELETE FROM workspaces WHERE id = $1", [id]);
+    await deletion.query("COMMIT");
+  } catch (error) {
+    await deletion.query("ROLLBACK");
+    throw error;
+  } finally {
+    deletion.release();
+  }
+  assert.equal(await outcome, null);
+}
+
 async function withSystemAdminProvider(userId, groups, run) {
   const { resolveSsoBindings, applyResolution } = require("../../apps/api/sso/group-resolver.js");
   const { applyManualSystemAdmin } = require("../../apps/api/sso/system-admin-sync.js");
@@ -445,7 +476,7 @@ async function withSystemAdminProvider(userId, groups, run) {
     }));
   };
   try {
-    await run({ resolve, apply, setSystemAdmin, access });
+    await run({ resolve, apply, setSystemAdmin, access, workspaces });
   } finally {
     await pool.query("DELETE FROM sso_group_role_mappings WHERE provider_slug = 'openid'");
     await registry.updateProvider(pool, "openid", { enabled: false });
@@ -549,6 +580,37 @@ it("removes mapped access that ends at the sign-in that grants the role, only un
     });
   }
 });
+
+it("applies group mappings to SSO access from before the origin was recorded", async () => {
+  for (const [userId, strictSync, unmapped] of [[41, false, "workspace_manager/sso"], [42, true, null]]) {
+    await withSystemAdminProvider(userId, ["platform", "team"], async ({ resolve, apply, setSystemAdmin, access }) => {
+      await apply(await resolve({ strictSync }));
+      await pool.query("UPDATE workspace_memberships SET system_admin_grant = NULL WHERE user_id = $1", [userId]);
+      await apply(await resolve({ strictSync }));
+      assert.deepEqual(await access(), everyWorkspace);
+      await setSystemAdmin(false);
+      assert.deepEqual(await access(), { ...mappedOnly, unmapped });
+    });
+  }
+});
+
+it("signs in when a workspace is deleted after the mappings were read", () =>
+  withSystemAdminProvider(43, ["platform", "team"], async ({ resolve, apply, access, workspaces }) => {
+    const resolution = await resolve();
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
+    await pool.query("DELETE FROM workspaces WHERE id = $1", [workspaces.viewer]);
+    await apply(resolution);
+    assert.deepEqual(await access(), { ...everyWorkspace, viewer: null });
+  }));
+
+it("signs in while a workspace of the person is being deleted", () =>
+  withSystemAdminProvider(44, ["platform", "team"], async ({ resolve, apply, access, workspaces }) => {
+    await apply(await resolve());
+    const resolution = await resolve();
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
+    await whileDeletingWorkspace(workspaces.viewer, () => apply(resolution), { membersGone: true });
+    assert.deepEqual(await access(), { ...everyWorkspace, viewer: null });
+  }));
 
 it("gives only mapped access when nothing grants the system admin role any more", () =>
   withSystemAdminProvider(36, ["team"], async ({ resolve, apply, access }) => {
@@ -738,6 +800,22 @@ it("retires a provider while one of its system admins signs in", async () => {
   }
   assert.equal(await retirement, null);
   assert.equal((await pool.query("SELECT 1 FROM workspace_memberships WHERE user_id = 5")).rowCount, 0);
+});
+
+it("retires a provider while a workspace is being deleted", async () => {
+  const slug = "retire-deletion";
+  const workspaces = [randomUUID(), randomUUID()];
+  await registry.createProvider(pool, { type: "oidc", slug, config: oidc });
+  await pool.query("INSERT INTO workspaces VALUES ($1, 1), ($2, 1)", workspaces);
+  await pool.query("INSERT INTO users (id, is_admin, auth_method, email) VALUES (6, TRUE, 'sso', 'retired@example.test')");
+  await pool.query("INSERT INTO sso_system_admin_grants (user_id, provider_slug) VALUES (6, $1)", [slug]);
+  await pool.query(
+    `INSERT INTO workspace_memberships (user_id, workspace_id, role, source, source_provider_slug, system_admin_grant)
+     SELECT 6, id, 'workspace_manager', 'sso', $2, 'created' FROM UNNEST($1::uuid[]) AS id`, [workspaces, slug]);
+  await whileDeletingWorkspace(workspaces[0], () => registry.deleteProvider(pool, slug, {
+    userId: 1, confirmRetirement: true, membershipPolicy: "convert-to-manual", identityPolicy: "drop",
+  }));
+  assert.equal((await pool.query("SELECT 1 FROM workspace_memberships WHERE user_id = 6")).rowCount, 0);
 });
 
 it("returns the committed provider and bounded warnings when post-commit status is unavailable", async (t) => {

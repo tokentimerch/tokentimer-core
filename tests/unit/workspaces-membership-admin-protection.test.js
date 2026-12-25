@@ -54,6 +54,8 @@ function fixture({
       if (sql === "ROLLBACK") state.role = beforeTransaction;
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql) || sql.includes("pg_advisory_xact_lock"))
         return { rowCount: 0, rows: [] };
+      if (sql.startsWith("SELECT id FROM workspaces") || sql.startsWith("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE"))
+        return { rowCount: 1, rows: [] };
       if (sql.startsWith("SELECT role FROM workspace_memberships")) {
         assert.match(sql, /FOR UPDATE$/);
         const rows = state.role ? [{ role: state.role }] : [];
