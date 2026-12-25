@@ -458,7 +458,7 @@ async function withSystemAdminProvider(userId, groups, run) {
   await registry.updateProvider(pool, "openid", { enabled: true });
   const resolve = (options) =>
     resolveSsoBindings({ pool, providerSlug: "openid", userId, idpGroups: groups, ...options });
-  const apply = (resolution) => applyResolution({ pool, userId, providerSlug: "openid", resolution });
+  const apply = (resolution, db = pool) => applyResolution({ pool: db, userId, providerSlug: "openid", resolution });
   const setSystemAdmin = async (isAdminManual) => {
     const client = await pool.connect();
     try {
@@ -551,6 +551,18 @@ it("keeps full access when the system admin role is given during sign-in", () =>
     assert.deepEqual(await access(), mappedOnly);
   }));
 
+it("waits for a workspace deletion before a mapping takes over access from a role given during sign-in", () =>
+  withSystemAdminProvider(49, ["team"], async ({ resolve, apply, setSystemAdmin, access, workspaces }) => {
+    const resolution = await resolve();
+    await setSystemAdmin(true);
+    await pool.query("DELETE FROM sso_group_role_mappings WHERE workspace_id = $1", [workspaces.viewer]);
+    // Only one attempt: a sign-in that first took the membership would end in a deadlock here.
+    const db = signInPool();
+    await whileDeletingWorkspace(workspaces.viewer, () => apply(resolution, db));
+    assert.equal(db.attempts, 1);
+    assert.deepEqual(await access(), { manager: "workspace_manager/sso", viewer: null, unmapped: "workspace_manager/manual" });
+  }));
+
 it("follows a group mapping lowered to Viewer while the person is a system admin", () =>
   withSystemAdminProvider(37, ["team"], async ({ resolve, apply, setSystemAdmin, access }) => {
     await apply(await resolve());
@@ -641,6 +653,143 @@ it("removes access added while the removal of the role waits for a workspace del
          VALUES (46, $1, 'workspace_manager', 'created')`, [workspaces.unmapped]),
     });
     assert.deepEqual(await access(), { manager: null, viewer: null, unmapped: null });
+  }));
+
+// Runs a step when a sign-in is about to write its last access. The first attempts can fail there.
+function signInPool({ failures = 0, beforeLastAccess = async () => {} } = {}) {
+  return {
+    attempts: 0,
+    async connect() {
+      const client = await pool.connect();
+      this.attempts += 1;
+      const fails = this.attempts <= failures;
+      return {
+        release: () => client.release(),
+        query: async (text, values) => {
+          if (text.includes("missing AS MATERIALIZED")) {
+            if (fails) throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+            await beforeLastAccess(client);
+          }
+          return client.query(text, values);
+        },
+      };
+    },
+  };
+}
+
+// Each new ID comes first in the lock order, although the table stores the workspace last.
+let lowestId = 1000;
+const firstWorkspaceId = () => `${String(lowestId -= 1).padStart(8, "0")}-0000-4000-8000-000000000000`;
+const createWorkspace = (id) => pool.query("INSERT INTO workspaces VALUES($1, 1)", [id]);
+
+async function setSystemAdminRole(userId, isAdminManual) {
+  const { applyManualSystemAdmin } = require("../../apps/api/sso/system-admin-sync.js");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await applyManualSystemAdmin(client, { userId, isAdminManual, actorUserId: 1 });
+    await client.query("COMMIT");
+    return null;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    return error;
+  } finally {
+    client.release();
+  }
+}
+
+async function untilOneWaitsFor(client) {
+  const { rows: [{ pid }] } = await client.query("SELECT pg_backend_pid() AS pid");
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if ((await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail("nothing waits for this transaction");
+}
+
+const rolesIn = async (workspaceId) => Object.fromEntries((await pool.query(
+  "SELECT user_id, role FROM workspace_memberships WHERE workspace_id = $1", [workspaceId])).rows
+  .map(({ user_id, role }) => [user_id, role]));
+
+for (const [userId, failures, name] of [[47, 0, "a sign-in"], [50, 1, "the second attempt of a sign-in"]]) {
+  it(`gives the role to someone else during ${name} that did not know a new workspace`, () =>
+    withSystemAdminProvider(userId, ["platform"], async ({ resolve, apply, access }) => {
+      const other = userId + 1;
+      await pool.query("INSERT INTO users(id, email) VALUES($1, $2)", [other, `person-${other}@example.test`]);
+      const resolution = await resolve();
+      const created = firstWorkspaceId();
+      await createWorkspace(created);
+      let given;
+      const db = signInPool({ failures, beforeLastAccess: async (client) => {
+        given = setSystemAdminRole(other, true);
+        await untilOneWaitsFor(client);
+      } });
+      await apply(resolution, db);
+      assert.equal(await given, null);
+      assert.equal(db.attempts, failures + 1);
+      assert.deepEqual(await access(), everyWorkspace);
+      assert.deepEqual(await rolesIn(created), { [userId]: "workspace_manager", [other]: "workspace_manager" });
+    }));
+}
+
+it("gives a workspace created after the locks in the last step of the sign-in", () =>
+  withSystemAdminProvider(52, ["platform"], async ({ resolve, apply, access }) => {
+    const { ensureSystemAdminWorkspaceAccess } = require("../../apps/api/services/systemAdmin.js");
+    const created = firstWorkspaceId();
+    await apply(await resolve(), signInPool({ beforeLastAccess: () => createWorkspace(created) }));
+    assert.deepEqual(await access(), everyWorkspace);
+    assert.deepEqual(await rolesIn(created), {});
+    // ensureInitialWorkspaceForUser() ends every sign-in with this call.
+    await ensureSystemAdminWorkspaceAccess(pool, 52);
+    assert.deepEqual(await rolesIn(created), { 52: "workspace_manager" });
+  }));
+
+it("ends a sign-in while someone else loses the role", () =>
+  withSystemAdminProvider(53, ["platform"], async ({ workspaces }) => {
+    const { ensureSystemAdminWorkspaceAccess } = require("../../apps/api/services/systemAdmin.js");
+    await pool.query("INSERT INTO users(id, email) VALUES(54, 'person-54@example.test')");
+    await createWorkspace(firstWorkspaceId());
+    assert.equal(await setSystemAdminRole(54, true), null);
+    await pool.query("UPDATE users SET is_admin = TRUE, is_admin_manual = TRUE WHERE id = 53");
+    // Both need the same workspaces, and one of them is busy.
+    const busy = await pool.connect();
+    let ended;
+    let removed;
+    try {
+      await busy.query("BEGIN");
+      await busy.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaces.viewer]);
+      ended = ensureSystemAdminWorkspaceAccess(pool, 53).then(() => null, (error) => error);
+      await untilOneWaitsFor(busy);
+      removed = setSystemAdminRole(54, false);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } finally {
+      await busy.query("ROLLBACK");
+      busy.release();
+    }
+    assert.deepEqual(await Promise.all([ended, removed]), [null, null]);
+    const { rows } = await pool.query(
+      `SELECT (SELECT COUNT(*)::int FROM workspace_memberships WHERE user_id = 54) AS removed,
+              (SELECT COUNT(*)::int FROM workspaces w WHERE NOT EXISTS (
+                SELECT 1 FROM workspace_memberships m
+                 WHERE m.user_id = 53 AND m.workspace_id = w.id AND m.role = 'workspace_manager')) AS missing`);
+    assert.deepEqual(rows, [{ removed: 0, missing: 0 }]);
+  }));
+
+it("locks only the workspaces where the access of a system admin changes", () =>
+  withSystemAdminProvider(55, ["platform", "team"], async ({ resolve, apply, workspaces }) => {
+    const known = Object.values(workspaces);
+    const lockedDuring = async (ids) => {
+      let free;
+      await apply(await resolve(), signInPool({ beforeLastAccess: async () => {
+        free = (await pool.query("SELECT id FROM workspaces WHERE id = ANY($1) FOR UPDATE SKIP LOCKED", [ids])).rows;
+      } }));
+      return ids.filter((id) => !free.some((row) => row.id === id));
+    };
+    assert.deepEqual(await lockedDuring(known), known);
+    assert.deepEqual(await lockedDuring(known), []);
+    const created = firstWorkspaceId();
+    await createWorkspace(created);
+    assert.deepEqual(await lockedDuring([created, ...known]), [created]);
   }));
 
 it("gives only mapped access when nothing grants the system admin role any more", () =>

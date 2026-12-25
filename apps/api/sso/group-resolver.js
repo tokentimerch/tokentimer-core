@@ -260,18 +260,28 @@ async function applyResolutionOnce({
     const wsIds = grants.map((g) => g.workspace_id);
     const roles = grants.map((g) => g.role);
     const revokeIds = resolution.revoked.map((r) => r.workspace_id);
-    // Lock only what changes, so that other sign-ins do not wait for each other.
-    await lockWorkspaces(
+    // Lock only what changes, so that other sign-ins do not wait for each other. Lock it all
+    // at once, with the workspaces that a system admin does not have yet.
+    const lockedIds = await lockWorkspaces(
       client,
       `SELECT g.id
          FROM UNNEST($2::uuid[], $3::text[]) AS g(id, role)
          LEFT JOIN workspace_memberships m ON m.user_id = $1 AND m.workspace_id = g.id
         WHERE $5
            OR m.user_id IS NULL
-           OR (m.role <> g.role AND (m.source = 'sso' OR m.role = 'viewer'))
+           OR (m.role <> g.role
+             AND (m.source = 'sso' OR m.role = 'viewer' OR m.system_admin_grant = 'created'))
        UNION
-       SELECT UNNEST($4::uuid[])`,
-      [userId, wsIds, roles, revokeIds, lockAllWorkspaces],
+       SELECT UNNEST($4::uuid[])
+       UNION
+       SELECT w.id
+         FROM workspaces w
+        WHERE $6
+          AND NOT EXISTS (
+            SELECT 1 FROM workspace_memberships m
+             WHERE m.user_id = $1 AND m.workspace_id = w.id AND m.role <> 'viewer'
+          )`,
+      [userId, wsIds, roles, revokeIds, lockAllWorkspaces, promotedSystemAdmin],
     );
     if (grants.length > 0) {
       const grantOrigins = grants.map((g) => g.origin);
@@ -344,7 +354,8 @@ async function applyResolutionOnce({
       }
     }
 
-    if (promotedSystemAdmin) await ensureSystemAdminWorkspaceAccess(client, userId);
+    // The sign-in ends with the same call for a workspace created after the lock.
+    if (promotedSystemAdmin) await ensureSystemAdminWorkspaceAccess(client, userId, lockedIds);
     await client.query("COMMIT");
   } catch (err) {
     try {

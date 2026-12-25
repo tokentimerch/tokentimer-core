@@ -29,7 +29,8 @@ function isActiveSystemAdminRow(row) {
  * 5. workspace_memberships
  *
  * Lock workspaces with lockWorkspaces() before you change memberships: deleting a
- * workspace takes the workspace first, then its memberships.
+ * workspace takes the workspace first, then its memberships. Lock them all in one call.
+ * A second call can need a workspace that comes before the ones you hold.
  */
 async function lockSystemAdminMutation(client) {
   await client.query("SELECT pg_advisory_xact_lock($1)", [SYSTEM_ADMIN_LOCK_KEY]);
@@ -40,12 +41,14 @@ async function lockSystemAdminMutation(client) {
  * the same FOR UPDATE lock when a manager changes, so a weaker one could deadlock.
  *
  * @param {string} idsSql A query that returns workspace IDs. Never user input.
+ * @returns {string[]} The IDs of the locked workspaces.
  */
 async function lockWorkspaces(client, idsSql, params) {
-  await client.query(
+  const { rows } = await client.query(
     `SELECT id FROM workspaces WHERE id IN (${idsSql}) ORDER BY id FOR UPDATE`,
     params,
   );
+  return rows.map((row) => row.id);
 }
 
 async function countActiveSystemAdmins(queryable) {
@@ -69,9 +72,10 @@ async function countOtherActiveSystemAdmins(queryable, userId) {
  * system_admin_grant so that removing the role can undo them. Other
  * memberships stay unchanged.
  *
+ * @param {string[]} [lockedIds] Only change these workspaces, which the caller already locked.
  * @returns {{ applied: number }}
  */
-async function ensureSystemAdminWorkspaceAccess(db, userId) {
+async function ensureSystemAdminWorkspaceAccess(db, userId, lockedIds) {
   // The row lock keeps a concurrent removal of the role from missing new rows.
   const result = await db.query(
     `WITH admin AS MATERIALIZED (
@@ -79,7 +83,7 @@ async function ensureSystemAdminWorkspaceAccess(db, userId) {
      ), missing AS MATERIALIZED (
        SELECT w.id
          FROM workspaces w
-        WHERE EXISTS (SELECT 1 FROM admin)
+        WHERE EXISTS (SELECT 1 FROM admin)${lockedIds ? " AND w.id = ANY($2::uuid[])" : ""}
           AND NOT EXISTS (
             SELECT 1 FROM workspace_memberships m
              WHERE m.user_id = $1 AND m.workspace_id = w.id AND m.role <> 'viewer'
@@ -95,7 +99,7 @@ async function ensureSystemAdminWorkspaceAccess(db, userId) {
        SET role = EXCLUDED.role, system_admin_grant = 'raised'
      WHERE workspace_memberships.role = 'viewer'
      RETURNING workspace_id`,
-    [userId],
+    lockedIds ? [userId, lockedIds] : [userId],
   );
   return { applied: result.rowCount || 0 };
 }
