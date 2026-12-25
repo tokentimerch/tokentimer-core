@@ -38,6 +38,8 @@ function note(row) {
   console.log(`RESULT ${JSON.stringify(row)}`);
 }
 
+const annotate = (level, text) => console.log(`::${level}::${text.replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A")}`);
+
 async function scenario(id, title, work) {
   const started = Date.now();
   try {
@@ -45,6 +47,7 @@ async function scenario(id, title, work) {
     note({ id, title, status: "passed", ms: Date.now() - started, ...detail });
   } catch (error) {
     note({ id, title, status: "failed", ms: Date.now() - started, error: String(error.message || error).slice(0, 900) });
+    annotate("error", `${id}: ${String(error.message || error).slice(0, 900)}`);
   }
 }
 
@@ -788,6 +791,7 @@ async function main() {
     fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
     fs.writeFileSync(RESULTS, `${JSON.stringify(results, null, 2)}\n`);
     console.log(`SUMMARY ${JSON.stringify(rows.map(({ id, status }) => [id, status]))}`);
+    annotate("notice", `passed: ${rows.filter((row) => row.status === "passed").map((row) => row.id).join(", ")}`);
     if (rows.some((row) => row.status === "failed")) process.exitCode = 1;
   }
 }
