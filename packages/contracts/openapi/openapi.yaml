@@ -11830,6 +11830,8 @@ paths:
         `contactGroupIds` wins over `contactGroupId` when both are sent.
         Send `contactGroupIds: []` or `contactGroupId: null` to clear
         back to the workspace default. At least one field is required.
+        New certificates the agent discovers start with its contact groups;
+        changing them does not reassign certificates already in the inventory.
         Recorded as a CERTOPS_AGENT_ALERT_SETTINGS_UPDATED audit event.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
@@ -20299,7 +20301,7 @@ components:
           type: array
           items:
             type: string
-          description: Contact groups for the agent's downtime alerts. Empty array uses the workspace default.
+          description: Contact groups for the agent's downtime alerts and for new certificates it discovers. Empty array uses the workspace default.
     CertOpsAgentBootstrapTokenCreateResponse:
       type: object
       additionalProperties: false
@@ -20382,7 +20384,7 @@ components:
           type: array
           items:
             type: string
-          description: Assigned contact groups, sorted lexicographically. Empty when the agent uses the workspace default.
+          description: Assigned contact groups, sorted lexicographically. They receive the agent's downtime alerts and are copied to new certificates it discovers. Empty when the agent uses the workspace default.
         dependentAutoRenewCertificateCount:
           type: integer
           minimum: 0

@@ -90,6 +90,25 @@ For [trust-store commands](configuration/trust.md), grant each named profile sep
 
 See [revocation checks](configuration/trust.md#check-revocation) for responder URLs, trust files and troubleshooting.
 
+## Contact groups for discovered certificates
+
+A certificate that an agent adds to the inventory starts with the contact groups of that agent. This applies to certificate files and Windows discovery. The groups are set in TokenTimer, not in `config.json`.
+
+A workspace manager or admin chooses them:
+
+- For a new agent, under **Contact groups** in **Agents → Deploy an agent**.
+- For a registered agent, in **Agents → Edit alerting**. This works with downtime alerts on or off.
+
+The agent's downtime alerts use the same groups. Without a group, or when all its groups were deleted, new certificates use the workspace default.
+
+The groups are copied once, when the certificate is added:
+
+- Changing the groups of an agent affects only certificates it adds later.
+- Certificates already in the inventory keep their groups when an agent finds them again, renews them or replaces the file.
+- When several agents find the same certificate, the groups of the first one stay.
+
+To change a certificate already in the inventory, open it and edit its **Contact groups**.
+
 ## Related
 
 `materialStores` and `materialBindings` are protected host-local execution
