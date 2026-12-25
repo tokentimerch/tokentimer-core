@@ -376,6 +376,7 @@
           "re-add fails admission when another identity took the freed slot",
           "two concurrent admissions with one remaining slot cannot both succeed",
           "existing-source rotation allows temporary overage while new enrollment remains blocked",
+          "keeps an issued certificate active when a scan finds it, and activates it again after a renewal",
           "keeps certificate tokens current across discovery and repeated agent renewals",
           "updates a shared token even when another source has a different certificate identity",
           "stopping every management period retains linked fingerprints and their lifecycle evidence",
