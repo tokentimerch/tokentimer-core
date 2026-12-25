@@ -168,6 +168,9 @@ jobs:
             "package root: $pkg"
             icacls $pkg
             Get-ChildItem -LiteralPath $pkg -Recurse -Filter 'install-agent.ps1' | ForEach-Object { $_.FullName }
+            whoami /groups | Select-String 'S-1-5-32-544|Mandatory|Label'
+            icacls "$pkg\scripts\install-agent.ps1"
+            powershell.exe -NoProfile -Command "Get-Content -LiteralPath '$pkg\scripts\install-agent.ps1' -TotalCount 1; \$PSVersionTable.PSVersion.ToString()"
             "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
