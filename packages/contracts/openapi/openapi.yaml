@@ -4226,7 +4226,8 @@ paths:
       description: >-
         Any workspace member can read this feed. For a viewer, CertOps events
         omit agent, server, path and location fields from metadata, which then
-        holds topologyRedacted true.
+        holds topologyRedacted true, and the feed leaves out
+        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY.
       parameters:
         - in: query
           name: workspace_id
