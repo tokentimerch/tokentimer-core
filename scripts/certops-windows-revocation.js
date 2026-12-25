@@ -1,0 +1,427 @@
+/**
+ * Qualify revocation origin approval with an installed Windows agent.
+ * This is the Windows counterpart of scripts/certops-linux-revocation.js. It runs on a
+ * disposable GitHub-hosted Windows runner that also hosts the API, PostgreSQL and the
+ * dashboard. It creates a local CA, controlled CRL/OCSP servers, imports the leaf
+ * certificates into LocalMachine\My, installs the agent with the real installer as an
+ * administrator, and follows discovery, approval, removal and deactivation through the
+ * public API. With CERTOPS_BROWSER_URL set, Chromium reads the configuration block that
+ * is applied. It must not run on a shared machine: it installs and removes the agent.
+ *
+ * Environment:
+ *   CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST=1   required
+ *   CERTOPS_WINDOWS_PACKAGE_KIND=generic|bundled   which extracted archive is installed
+ *   CERTOPS_WINDOWS_PACKAGE_DIR=<extracted dir>    contains the installer script
+ */
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
+const { createApiFixture } = require("../tests/e2e/helpers/certops-api-fixture");
+
+const root = path.resolve(__dirname, "..");
+const packageKind = process.env.CERTOPS_WINDOWS_PACKAGE_KIND || "generic";
+assert.ok(["generic", "bundled"].includes(packageKind), "CERTOPS_WINDOWS_PACKAGE_KIND must be generic or bundled");
+const packageDir = process.env.CERTOPS_WINDOWS_PACKAGE_DIR;
+const lab = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "tt-revocation-lab").replaceAll("\\", "/");
+const installRoot = packageKind === "bundled"
+  ? path.join(process.env.ProgramFiles || "C:\\Program Files", "TokenTimerAgent")
+  : path.join(process.env.ProgramData || "C:\\ProgramData", "TokenTimerAgent");
+const configPath = path.join(installRoot, "state", "config.json");
+const helperName = "tokentimer-observed-revocation-windows-amd64.exe";
+const serviceName = "TokenTimerAgent";
+const pfxPassword = "lab-only-pfx-password";
+const reportPath = path.join(root, `qualification-results/windows-revocation-${packageKind}.json`);
+const report = { suite: "windows-revocation", package: packageKind, os: os.release(), scenarios: [], requests: {} };
+const thumbprints = [];
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { encoding: "utf8", timeout: 180000, windowsHide: true, ...options });
+  // Installer output can describe a credential location; keep it out of errors.
+  assert.equal(result.status, 0, `${path.basename(command)} ${String(args[0])} failed${options.quiet ? "" : `: ${String(result.stderr || result.stdout).slice(-600)}`}`);
+  return result.stdout;
+}
+const openssl = (...args) => run("openssl", args, { cwd: lab });
+function ps(command, options = {}) {
+  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], options);
+}
+
+function privateAddress() {
+  for (const list of Object.values(os.networkInterfaces()))
+    for (const item of list) if (item.family === "IPv4" && !item.internal) return item.address;
+  throw new Error("A non-loopback IPv4 address is required");
+}
+
+function serve(handler) {
+  const requests = [];
+  const server = http.createServer((req, res) => { requests.push(req.url); handler(req, res); });
+  return new Promise((resolve) => server.listen(0, "0.0.0.0", () => resolve({ server, requests, port: server.address().port })));
+}
+
+// Forwards to a loopback OpenSSL OCSP responder and counts every request, so that
+// zero contact before approval also covers OCSP.
+function proxy(backendPort) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    const upstream = http.request({ host: "127.0.0.1", port: backendPort, path: req.url, method: req.method, headers: req.headers }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on("error", () => res.destroy());
+    req.pipe(upstream);
+  });
+  return new Promise((resolve) => server.listen(0, "0.0.0.0", () => resolve({ server, requests, port: server.address().port })));
+}
+
+async function freePort() {
+  const { server, port } = await serve(() => {});
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+function createCa() {
+  fs.mkdirSync(path.join(lab, "certs"), { recursive: true });
+  fs.mkdirSync(path.join(lab, "private"), { recursive: true });
+  fs.mkdirSync(path.join(lab, "pfx"), { recursive: true });
+  fs.writeFileSync(path.join(lab, "index.txt"), "");
+  fs.writeFileSync(path.join(lab, "crlnumber"), "01\n");
+  fs.writeFileSync(path.join(lab, "ca.cnf"), `[ca]\ndefault_ca=lab\n[lab]\ndatabase=${lab}/index.txt\ncrlnumber=${lab}/crlnumber\ncertificate=${lab}/root.pem\nprivate_key=${lab}/private/root.key\ndefault_md=sha256\ndefault_crl_days=2\ncrl_extensions=crl\nunique_subject=no\n[crl]\nauthorityKeyIdentifier=keyid\n`);
+  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "private/root.key", "-out", "root.pem", "-days", "3", "-subj", "/CN=Revocation Lab CA",
+    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign,digitalSignature");
+}
+
+function issue(name, serial, address, revoked = false) {
+  const base = `private/${name}`;
+  fs.writeFileSync(path.join(lab, `${base}.ext`), `basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:${name}.lab.test\nauthorityKeyIdentifier=keyid\n${address ? `${address}\n` : ""}`);
+  openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", `${base}.key`, "-out", `${base}.csr`, "-subj", `/CN=${name}.lab.test`);
+  openssl("x509", "-req", "-in", `${base}.csr`, "-CA", "root.pem", "-CAkey", "private/root.key", "-set_serial", String(serial), "-days", "2", "-extfile", `${base}.ext`, "-out", `certs/${name}.pem`);
+  openssl("ca", "-config", "ca.cnf", "-valid", `certs/${name}.pem`);
+  if (revoked) openssl("ca", "-config", "ca.cnf", "-revoke", `certs/${name}.pem`);
+  // The machine store keeps the leaf with its key, as an operator's own certificates would be kept.
+  openssl("pkcs12", "-export", "-in", `certs/${name}.pem`, "-inkey", `${base}.key`, "-passout", `pass:${pfxPassword}`, "-out", `pfx/${name}.pfx`);
+  const thumbprint = ps(`Import-PfxCertificate -FilePath '${lab}/pfx/${name}.pfx' -CertStoreLocation 'Cert:\\LocalMachine\\My' -Password (ConvertTo-SecureString -String '${pfxPassword}' -AsPlainText -Force) | ForEach-Object { $_.Thumbprint }`).trim();
+  assert.match(thumbprint, /^[A-F0-9]{40}$/, "certificate import returned no thumbprint");
+  thumbprints.push(thumbprint);
+}
+
+const readConfig = () => JSON.parse(fs.readFileSync(configPath, "utf8"));
+const configAcl = () => ps(`(Get-Acl -LiteralPath '${configPath}').Sddl`).trim();
+function editConfig(change) {
+  // An operator edits the file in place: the file keeps its owner and ACL.
+  fs.writeFileSync(configPath, `${JSON.stringify(change(readConfig()), null, 2)}\n`);
+}
+const serviceStatus = () => ps(`(Get-Service -Name '${serviceName}' -ErrorAction Stop).Status`).trim();
+async function waitForStatus(status, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = serviceStatus();
+    if (last === status) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`service did not reach ${status}; last status ${last}`);
+}
+async function stopAgent() {
+  ps(`Stop-Service -Name '${serviceName}' -Force -ErrorAction Stop`);
+  await waitForStatus("Stopped");
+}
+async function startAgent() {
+  ps(`Start-Service -Name '${serviceName}' -ErrorAction Stop`);
+  await waitForStatus("Running");
+}
+async function restartAgent() {
+  await stopAgent();
+  await startAgent();
+}
+
+async function eventually(label, check, timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await check().catch((error) => error.message);
+    if (last === true) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`${label} did not happen: ${JSON.stringify(last)}`);
+}
+
+function findInstaller(dir) {
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.name.toLowerCase() === "install-agent.ps1") return full;
+    }
+  }
+  throw new Error("install-agent.ps1 was not found in the extracted package");
+}
+
+function runInstaller(args, env = {}) {
+  const installer = findInstaller(packageDir);
+  return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installer, ...args], {
+    encoding: "utf8", timeout: 600000, windowsHide: true, env: { ...process.env, ...env },
+  });
+}
+
+async function main() {
+  assert.equal(process.platform, "win32");
+  assert.equal(process.env.CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST, "1", "Only a disposable host may run this qualification");
+  assert.ok(packageDir, "CERTOPS_WINDOWS_PACKAGE_DIR is required");
+  assert.equal(spawnSync("net", ["session"], { windowsHide: true }).status, 0, "An elevated session is required");
+  assert.ok(!fs.existsSync(installRoot) && !fs.existsSync(lab), "An agent or lab already exists on this host");
+  console.log(`openssl: ${run("openssl", ["version"]).trim()}`);
+  const apiUrl = process.env.CERTOPS_CSR_API_URL || "http://localhost:4000";
+  const { planRevocationChange } = await import(pathToFileURL(path.join(root, "apps/dashboard/src/components/certops/revocationOriginsPlan.js")).href);
+  const servers = [], children = [];
+  let fixture, browser;
+  try {
+    const address = privateAddress();
+    createCa();
+    const file = (name) => (req, res) => res.end(fs.readFileSync(path.join(lab, name)));
+    const published = await serve((req, res) => file("current.crl")(req, res));
+    const stale = await serve(file("stale.crl"));
+    const blocked = await serve(file("current.crl"));
+    const redirect = await serve((req, res) => { res.writeHead(302, { location: `http://${address}:${published.port}/redirect-target.crl` }); res.end(); });
+    const oversized = await serve((req, res) => res.end(Buffer.alloc(9 * 1024 * 1024)));
+    const closed = await serve(() => {});
+    const ocspBackend = await freePort();
+    const ocsp = await proxy(ocspBackend);
+    servers.push(published, stale, blocked, redirect, oversized, ocsp);
+    await new Promise((resolve) => closed.server.close(resolve));
+    const at = ({ port }) => `http://${address}:${port}`;
+    const crl = (server) => `crlDistributionPoints=URI:${at(server)}/ca.crl`;
+
+    // name: [address extension, result once approved, revoked]
+    const cases = {
+      valid: [crl(published), "good"],
+      revoked: [crl(published), "revoked", true],
+      "ocsp-valid": [`authorityInfoAccess=OCSP;URI:${at(ocsp)}`, "good"],
+      "ocsp-revoked": [`authorityInfoAccess=OCSP;URI:${at(ocsp)}`, "revoked", true],
+      blocked: [crl(blocked), "origin_not_allowed"],
+      unreachable: [crl(closed), "responder_unreachable"],
+      stale: [crl(stale), "response_stale"],
+      redirect: [crl(redirect), "responder_redirected"],
+      oversized: [crl(oversized), "response_too_large"],
+      ldap: ["crlDistributionPoints=URI:ldap://pki.lab.test/CN=CA?certificateRevocationList", "unsupported_format"],
+      silent: [null, "no_endpoint_published"],
+    };
+    Object.entries(cases).forEach(([name, [extension, , revoked]], index) => issue(name, 100 + index, extension, revoked));
+    // Distribution points serve DER (RFC 5280, section 4.2.1.13).
+    const publish = (name, ...dates) => {
+      openssl("ca", "-config", "ca.cnf", "-gencrl", ...dates, "-out", `${name}.pem`);
+      openssl("crl", "-in", `${name}.pem`, "-outform", "DER", "-out", `${name}.crl`);
+    };
+    publish("current");
+    publish("stale", "-crl_lastupdate", "20200101000000Z", "-crl_nextupdate", "20200102000000Z");
+    children.push(spawn("openssl", ["ocsp", "-index", "index.txt", "-port", String(ocspBackend), "-rsigner", "root.pem", "-rkey", "private/root.key", "-CA", "root.pem", "-nmin", "60", "-resp_no_certs"], { cwd: lab, stdio: "ignore", windowsHide: true }));
+
+    fixture = await createApiFixture(apiUrl);
+    const base = `/api/v1/workspaces/${fixture.workspaceId}/certops`;
+    const get = async (route) => { const response = await fixture.request(`${base}${route}`); assert.equal(response.status, 200, route); return response.body; };
+    const statuses = async () => Object.fromEntries((await get("/certificate-identities?limit=50")).items
+      .map(({ commonName, name, observedRevocation }) => [String(commonName || name).replace(".lab.test", ""), observedRevocation]));
+    const summary = (value) => (value ? value.reasonCode || value.verdict : null);
+    const expectStatuses = (label, expected) => eventually(label, async () => {
+      const found = await statuses();
+      const actual = Object.fromEntries(Object.keys(expected).map((name) => [name, summary(found[name])]));
+      return JSON.stringify(actual) === JSON.stringify(expected) || actual;
+    });
+    const every = (value) => Object.fromEntries(Object.keys(cases).map((name) => [name, value]));
+    const origins = async () => { const { items } = await get("/revocation-origins"); assert.equal(items.length, 1); return items[0]; };
+    const contacts = () => servers.reduce((sum, { requests }) => sum + requests.length, 0);
+    const scenario = async (name, work) => {
+      await work();
+      report.scenarios.push({ name, status: "passed" });
+      console.log(`QUAL ${JSON.stringify({ package: packageKind, scenario: name, status: "passed" })}`);
+    };
+    const install = async () => {
+      const token = await fixture.request(`${base}/agent-bootstrap-tokens`, "POST", { name: `revocation-${report.scenarios.length}`, expiresAt: new Date(Date.now() + 600000).toISOString() });
+      assert.equal(token.status, 201);
+      const result = runInstaller(["--api-url", apiUrl, "--workspace-id", fixture.workspaceId, "--allow-insecure-local-http", "--no-trust-store"],
+        { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: token.body.plaintextToken });
+      // Installer output can describe a credential location; keep it out of errors.
+      assert.equal(result.status, 0, `installer failed with exit ${result.status}: ${String(result.stderr).slice(-600)} ${String(result.stdout).slice(-600)}`);
+    };
+    // What an operator adds for this lab; revocation settings are left alone.
+    const discover = (config) => ({ ...config, windowsDiscovery: { enabled: true, intervalMs: 3000, stores: ["My"] } });
+    // Stop, wait for the last requests of the stopping agent, count, then start with the new setting.
+    const apply = async (block, count = contacts) => {
+      await stopAgent();
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const seen = count();
+      editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...JSON.parse(block).observedRevocation } }));
+      await startAgent();
+      return seen;
+    };
+    const page = await openBrowser(fixture, (value) => { browser = value; });
+
+    await scenario("new-installation-discovers-without-contact", async () => {
+      await install();
+      assert.deepEqual(readConfig().observedRevocation, { enabled: true, allowedOrigins: [] });
+      const aclBefore = configAcl();
+      editConfig((config) => { const next = discover(config); next.observedRevocation.trustAnchorFiles = [`${lab}/root.pem`]; return next; });
+      assert.equal(configAcl(), aclBefore, "The operator edit changed config.json ACL");
+      await restartAgent();
+      await expectStatuses("Discovery", every("origins_not_configured"));
+      const agent = await origins();
+      assert.deepEqual([agent.monitoring, agent.approvedOriginCount, agent.reportsAddresses], ["not_configured", 0, true]);
+      assert.deepEqual(agent.origins.map(({ origin }) => origin).sort(), [published, stale, blocked, redirect, oversized, closed, ocsp].map(at).sort());
+      assert.ok(agent.origins.every(({ approval, certificateAuthorities }) => approval === "not_approved" && certificateAuthorities[0] === "Revocation Lab CA"));
+      assert.equal(contacts(), 0, "An address was contacted before approval");
+    });
+
+    const approved = [published, stale, redirect, oversized, closed, ocsp].map(at);
+    await scenario("approval-separates-every-outcome", async () => {
+      await apply(page
+        ? await page.prepare("valid.lab.test", async (panel) => { for (const origin of approved) await panel.toggle(origin); })
+        : planRevocationChange(await origins(), { enabled: true, selected: approved }).json);
+      await expectStatuses("Approved checks", Object.fromEntries(Object.entries(cases).map(([name, [, expected]]) => [name, expected])));
+      assert.equal(blocked.requests.length, 0, "An unapproved address was contacted");
+      assert.ok(!published.requests.some((url) => url.includes("redirect-target")), "A redirect was followed");
+      assert.ok(contacts() > 0, "An approved address was never contacted");
+      assert.deepEqual(readConfig().observedRevocation.trustAnchorFiles, [`${lab}/root.pem`]);
+      report.requests.afterApproval = { published: published.requests.length, ocsp: ocsp.requests.length, blocked: blocked.requests.length };
+      if (page) {
+        await page.shows("valid.lab.test", "Revocation checked", null);
+        await page.shows("revoked.lab.test", "Revoked", null);
+        await page.shows("unreachable.lab.test", "Revocation unknown", "Server unreachable");
+        await page.shows("blocked.lab.test", "Revocation unknown", "Address not approved");
+      }
+    });
+
+    await scenario("reinstallation-keeps-approved-origins", async () => {
+      const before = fs.readFileSync(configPath, "utf8");
+      await stopAgent();
+      // The bundled package refuses an install while its application folder exists, so
+      // the operator runs --uninstall first; the state directory is kept by design.
+      if (packageKind === "bundled") {
+        const removed = runInstaller(["--uninstall"]);
+        assert.equal(removed.status, 0, `uninstall failed: ${String(removed.stdout).slice(-600)}`);
+      }
+      await install();
+      assert.equal(fs.readFileSync(configPath, "utf8"), before);
+      await eventually("Next scan", async () => { const seen = published.requests.length; await new Promise((resolve) => setTimeout(resolve, 5000)); return published.requests.length > seen; });
+      await expectStatuses("Checks after reinstallation", { valid: "good", revoked: "revoked" });
+    });
+
+    await scenario("removal-stops-contact-and-keeps-the-revocation", async () => {
+      const keep = approved.filter((origin) => origin !== at(published));
+      const seen = await apply(page
+        ? await page.prepare("valid.lab.test", (panel) => panel.toggle(at(published)))
+        : planRevocationChange(await origins(), { enabled: true, selected: keep }).json, () => published.requests.length);
+      await expectStatuses("Removal", { valid: "origin_not_allowed", revoked: "origin_not_allowed", "ocsp-valid": "good" });
+      assert.equal(published.requests.length, seen, "A removed address was contacted");
+      const found = await statuses();
+      assert.equal(found.valid.lastVerified.verdict, "good");
+      assert.equal(found.revoked.lastVerified.verdict, "revoked");
+      if (page) await page.shows("revoked.lab.test", "Last known revoked", "Address not approved");
+    });
+
+    await scenario("deactivation-stops-every-contact", async () => {
+      const seen = await apply(page
+        ? await page.prepare("ocsp-valid.lab.test", (panel) => panel.toggleMonitoring())
+        : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).json);
+      await expectStatuses("Deactivation", every("monitoring_disabled"));
+      const agent = await origins();
+      assert.deepEqual([agent.monitoring, agent.approvedOriginCount], ["disabled", approved.length - 1]);
+      assert.equal(contacts(), seen, "An address was contacted while monitoring was disabled");
+    });
+
+    await scenario("existing-configuration-stays-disabled-and-reports-addresses", async () => {
+      await stopAgent();
+      editConfig(({ observedRevocation: _removed, ...config }) => config);
+      const before = fs.readFileSync(configPath, "utf8"), seen = contacts(), since = Date.now();
+      const removed = runInstaller(["--uninstall"]);
+      assert.equal(removed.status, 0, `uninstall failed: ${String(removed.stdout).slice(-600)}`);
+      await install();
+      assert.equal(fs.readFileSync(configPath, "utf8"), before, "The installer changed an existing configuration");
+      await eventually("Report from the existing configuration", async () => {
+        const agent = await origins();
+        return (agent.monitoring === "disabled" && agent.approvedOriginCount === 0 && agent.origins.length === 7 && Date.parse(agent.reportedAt) > since) || agent;
+      });
+      assert.equal(contacts(), seen);
+    });
+    report.browser = Boolean(page);
+    report.status = "passed";
+  } finally {
+    await browser?.close().catch(() => {});
+    if (report.status !== "passed") {
+      try { console.log(ps(`Get-Content -LiteralPath '${path.join(installRoot, "state", "agent.log")}' -Tail 40 -ErrorAction SilentlyContinue | Out-String`)); } catch { /* best effort */ }
+    }
+    try {
+      if (fs.existsSync(installRoot)) {
+        runInstaller(["--uninstall"]);
+        fs.rmSync(installRoot, { recursive: true, force: true });
+      }
+    } catch (error) { console.error("uninstall cleanup failed"); report.cleanup = "uninstall-failed"; }
+    for (const child of children) child.kill();
+    for (const { server } of servers) { server.closeAllConnections(); server.close(); }
+    for (const thumbprint of thumbprints) {
+      try { ps(`Remove-Item -LiteralPath 'Cert:\\LocalMachine\\My\\${thumbprint}' -ErrorAction SilentlyContinue`); } catch { /* best effort */ }
+    }
+    fs.rmSync(lab, { recursive: true, force: true });
+    await fixture?.cleanup();
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, `${JSON.stringify({ ...report, status: report.status || "failed" }, null, 2)}\n`);
+  }
+}
+
+// The browser follows the operator: it opens a certificate, reads its addresses,
+// changes the selection, and copies the block shown on screen.
+async function openBrowser(fixture, register) {
+  if (!process.env.CERTOPS_BROWSER_URL) return null;
+  const browser = await require("playwright").chromium.launch({ headless: true });
+  register(browser);
+  const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } });
+  page.setDefaultTimeout(30000);
+  const ui = process.env.CERTOPS_BROWSER_URL;
+  await page.goto(new URL("/login", ui).href);
+  await page.getByLabel("Email", { exact: true }).fill(fixture.email);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.password);
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await page.waitForURL((url) => !url.pathname.includes("login"));
+  let shots = 0;
+  const shot = async (name) => { if (process.env.CERTOPS_BROWSER_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.CERTOPS_BROWSER_SCREENSHOTS, `${String(++shots).padStart(2, "0")}-${name}.png`) }); };
+  async function open(name) {
+    await page.goto(new URL(`/certops/certificates?workspace=${fixture.workspaceId}`, ui).href);
+    await page.getByText(name, { exact: true }).first().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    return dialog;
+  }
+  return {
+    async prepare(name, change) {
+      const dialog = await open(name);
+      await dialog.getByRole("button", { name: "Review addresses" }).click();
+      const panel = dialog.getByTestId("revocation-origins");
+      await panel.waitFor();
+      assert.equal(await dialog.getByTestId("revocation-change").count(), 0, "A change was prepared without a choice");
+      await panel.scrollIntoViewIfNeeded();
+      await shot("addresses");
+      await change({
+        toggle: (origin) => panel.locator("label.chakra-checkbox", { hasText: origin }).click(),
+        toggleMonitoring: () => panel.locator("label.chakra-switch").click(),
+      });
+      const block = dialog.getByTestId("revocation-change").getByRole("group", { name: /Setting to apply/ });
+      await block.scrollIntoViewIfNeeded();
+      await shot("configuration");
+      return block.innerText();
+    },
+    async shows(name, badge, reason) {
+      const dialog = await open(name);
+      await dialog.getByText(badge, { exact: true }).first().waitFor({ state: "attached" });
+      if (reason) await dialog.getByText(reason, { exact: true }).waitFor();
+      await shot(`status-${name.split(".")[0]}`);
+    },
+  };
+}
+
+module.exports = { main };
+if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });

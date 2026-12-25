@@ -1,0 +1,184 @@
+name: "Trial: installed Windows agent observed revocation journey"
+# Trial qualification on a branch only. Not a release gate; no secrets; GitHub-hosted runners.
+on:
+  push:
+    branches: [test/024-1137-windows]
+permissions:
+  contents: read
+concurrency:
+  group: windows-revocation-trial-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    name: Build generic and bundled packages with a freshly built helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build both packages and print the helper digests
+        run: |
+          set -euo pipefail
+          go version
+          out="$RUNNER_TEMP/packages"
+          mkdir -p "$out/generic" "$out/bundled"
+          node packages/agent/scripts/pack-release.js --out-dir "$out/generic"
+          inputs="$RUNNER_TEMP/bundle-inputs"
+          node scripts/windows-bundle.cjs fetch --out "$inputs" --verify-node-release
+          node packages/agent/scripts/pack-release.js --windows-runtime-dir "$inputs" --windows-architecture amd64 --out-dir "$out/bundled"
+          sha256sum packages/agent/bin/tokentimer-observed-revocation-windows-amd64.exe | tee "$out/helper-fresh.sha256"
+          for kind in generic bundled; do
+            ls -la "$out/$kind"
+            tar -tzf "$out/$kind"/*.tgz | grep -E 'observed-revocation|install-agent|verify-agent' || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: revocation-packages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+          retention-days: 3
+
+  revocation:
+    name: Installed agent journey (${{ matrix.windows_server }}, ${{ matrix.package }})
+    needs: packages
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_server: [windows-2025]
+        package: [generic]
+    env:
+      NODE_ENV: test
+      CERTOPS_ENABLED: 'true'
+      CERTOPS_CSR_DISPOSABLE_STACK: '1'
+      CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST: '1'
+      CERTOPS_WINDOWS_PACKAGE_KIND: ${{ matrix.package }}
+      CERTOPS_CSR_API_URL: http://localhost:4000
+      CERTOPS_BROWSER_URL: http://localhost:5173
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: root
+      DB_NAME: tokentimer
+      PGPASSWORD: root
+      PORT: '4000'
+      APP_URL: http://localhost:5173
+      API_URL: http://localhost:4000
+      TT_DEPLOYMENT: self-hosted
+      SESSION_SECRET: test-session-secret-key
+      RECIPIENT_VERIFICATION_MODE: 'off'
+      LOGIN_RATE_LIMIT_MAX: '10000'
+      LOGIN_EMAIL_RATE_LIMIT_MAX: '10000'
+      ADMIN_EMAIL: admin@localhost.local
+      ADMIN_PASSWORD: SecureTest123!@#
+      ADMIN_NAME: Test Admin
+      CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Show the runner facts the journey depends on
+        run: |
+          "PGBIN=$env:PGBIN PGDATA=$env:PGDATA"
+          Get-Service -Name 'postgresql*' | Format-Table -AutoSize | Out-String
+          openssl version
+          Get-Command openssl | Format-List Source | Out-String
+          node -v
+          Get-ChildItem "$env:ProgramFiles\nodejs\node.exe" -ErrorAction SilentlyContinue | ForEach-Object { "machine-wide node: $($_.FullName)" }
+          "whoami: $(whoami)"
+      - run: pnpm install --frozen-lockfile
+      - name: Start the runner PostgreSQL and create the API database
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Service -Name 'postgresql-x64-17' -StartupType Manual
+          Start-Service -Name 'postgresql-x64-17'
+          $psql = Join-Path $env:PGBIN 'psql.exe'
+          & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE tokentimer'
+          if ($LASTEXITCODE -ne 0) { throw 'could not create the API database' }
+      - name: Migrate the API database and start the API
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location apps/api
+          node migrations/migrate.js
+          if ($LASTEXITCODE -ne 0) { throw 'migration failed' }
+          $api = Start-Process -FilePath node -ArgumentList 'index.js' -WorkingDirectory (Get-Location) -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP/api.log" -RedirectStandardError "$env:RUNNER_TEMP/api.err.log"
+          $api.Id | Set-Content -LiteralPath "$env:RUNNER_TEMP/api.pid"
+          Pop-Location
+          for ($i = 0; $i -lt 90; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:4000/' | Out-Null; exit 0 } catch { Start-Sleep -Seconds 2 }
+          }
+          Get-Content "$env:RUNNER_TEMP/api.err.log" -Tail 60
+          throw 'API did not answer'
+      - name: Start the dashboard
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:VITE_API_URL = 'http://localhost:4000'
+          $dash = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'pnpm', '--filter', '@tokentimer/dashboard', 'dev', '--host', '127.0.0.1' `
+            -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/dashboard.log" -RedirectStandardError "$env:RUNNER_TEMP/dashboard.err.log"
+          $dash.Id | Set-Content -LiteralPath "$env:RUNNER_TEMP/dashboard.pid"
+          for ($i = 0; $i -lt 90; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:5173/' | Out-Null; exit 0 } catch { Start-Sleep -Seconds 2 }
+          }
+          Get-Content "$env:RUNNER_TEMP/dashboard.err.log" -Tail 60
+          throw 'dashboard did not answer'
+      - name: Install Chromium for the operator journey
+        run: pnpm exec playwright install chromium
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: revocation-packages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/revocation-packages
+      - name: Extract the candidate package and qualify the installed agent
+        env:
+          CERTOPS_WINDOWS_PACKAGE_DIR: ${{ runner.temp }}/package-under-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
+            Where-Object { $_.FullName -match [regex]::Escape($env:CERTOPS_WINDOWS_PACKAGE_KIND) } | Select-Object -First 1
+          if (-not $archive) { throw "no $env:CERTOPS_WINDOWS_PACKAGE_KIND archive was downloaded" }
+          New-Item -ItemType Directory -Path $env:CERTOPS_WINDOWS_PACKAGE_DIR | Out-Null
+          tar -xzf $archive.FullName -C $env:CERTOPS_WINDOWS_PACKAGE_DIR
+          if ($LASTEXITCODE) { throw 'archive extraction failed' }
+          "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
+          node scripts/certops-windows-revocation.js
+          if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
+      - name: Stop the API, dashboard and runner PostgreSQL
+        if: always()
+        run: |
+          foreach ($file in 'api.pid', 'dashboard.pid') {
+            $path = Join-Path $env:RUNNER_TEMP $file
+            if (Test-Path -LiteralPath $path) { Stop-Process -Id (Get-Content -LiteralPath $path) -Force -ErrorAction SilentlyContinue }
+          }
+          Stop-Service -Name 'postgresql-x64-17' -Force -ErrorAction SilentlyContinue
+      - name: Preserve sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-revocation-${{ matrix.windows_server }}-${{ matrix.package }}-attempt-${{ github.run_attempt }}
+          path: qualification-results/windows-revocation-*.json
+          if-no-files-found: warn
+          retention-days: 3
