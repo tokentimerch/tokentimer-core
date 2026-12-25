@@ -144,6 +144,7 @@ async function qualifyCliSecondRename({ pool, workspaceId, agentId, repoRoot, in
     }).catch(error => errors.push(error));
     await gate.finish({ requiredScenarios }).catch(error => errors.push(error));
   }
+  if (primary || errors.length) { fs.mkdirSync("qualification-results", { recursive: true }); fs.appendFileSync("qualification-results/debug-diagnostic.txt", "RENAME " + require("node:util").inspect({ primary, errors }, { depth: 6 }) + "\n"); }
   if (primary || errors.length) throw new AggregateError([...(primary ? [primary] : []), ...errors], "Actual installer CLI second-rename qualification failed");
   return gate.report;
 }

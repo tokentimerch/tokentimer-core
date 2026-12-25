@@ -78,6 +78,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
   for (const key of Object.keys(environment)) if (key.toLowerCase() === "psmodulepath") delete environment[key];
   const run = (program, args, additions = {}) => {
     const result = spawnSync(program, args, { encoding: "utf8", timeout: 180000, windowsHide: true, maxBuffer: 131072, env: { ...environment, ...additions } });
+    if (result.error || result.status !== 0) { fs.mkdirSync("qualification-results", { recursive: true }); fs.appendFileSync("qualification-results/debug-diagnostic.txt", `${new Date().toISOString()} ${path.basename(program)} ${path.basename(String(args.at(-1))).slice(0, 60)}: status ${result.status}, ${result.error?.code}\n${String(result.stdout).slice(-4000)}\n${String(result.stderr).slice(-4000)}\n`); }
     assert.ifError(result.error); assert.equal(result.status, 0, "Owned native operation failed"); return result.stdout.trim();
   };
   const ps = script => run(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$ErrorActionPreference='Stop';" + script, "utf16le").toString("base64")]);
@@ -189,6 +190,7 @@ async function qualifyFixedRoot({ pool, baseUrl, workspaceId, createBootstrap, r
     }).catch(error => errors.push(error));
     await gate.finish({ requiredScenarios }).catch(error => errors.push(error));
   }
+  if (primary || errors.length) { fs.mkdirSync("qualification-results", { recursive: true }); fs.appendFileSync("qualification-results/debug-diagnostic.txt", "LIFECYCLE " + require("node:util").inspect({ primary, errors }, { depth: 6 }) + "\n"); }
   if (primary || errors.length) throw new AggregateError([...(primary ? [primary] : []), ...errors], "Canonical root qualification or owned cleanup failed");
   return gate.report;
 }

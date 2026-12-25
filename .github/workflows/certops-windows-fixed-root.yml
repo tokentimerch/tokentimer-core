@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   canonical-root:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref != ''
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -128,6 +128,13 @@ jobs:
             node scripts/certops-windows-fixed-root-cleanup.js
             if ($LASTEXITCODE) { throw 'Canonical owned cleanup failed; inspect ownership on disposable host' }
           }
+      - name: Temporary diagnostic
+        if: always()
+        run: |
+          if (Test-Path qualification-results/debug-diagnostic.txt) { Get-Content qualification-results/debug-diagnostic.txt }
+          Get-ChildItem 'C:\Program Files\certops-fixed-root-*' -Recurse -Filter '*-private.log' -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content -LiteralPath $_.FullName }
+          Get-ChildItem 'C:\ProgramData\TokenTimerAgent' -Force -ErrorAction SilentlyContinue | Out-String
+          exit 0
       - name: Stop isolated PostgreSQL
         if: always()
         run: |
