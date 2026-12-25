@@ -61,10 +61,12 @@ export function startAutoSyncRequestListener({
           if (result.status === "rejected") throw result.reason;
         }
       } catch (error) {
-        // The run keeps its lease until it expires; the scheduled pass then
-        // supersedes it, exactly as for an interrupted scheduled run.
+        // A run without a recorded result keeps its lease until it expires; the
+        // scheduled pass then supersedes it, as for an interrupted scheduled run.
         log.error("Requested auto-sync run stopped unexpectedly", {
           runId: config.runId,
+          workspace_id: config.workspace_id,
+          provider: config.provider,
           error: errorText(error),
         });
       }

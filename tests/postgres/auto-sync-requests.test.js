@@ -89,6 +89,10 @@ async function closeWorkerConnections() {
       WHERE datname = current_database() AND application_name = $1`,
     [WORKER_APPLICATION_NAME])).rowCount;
 }
+const waitingWorker = async () => (await pool.query(
+  `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+    AND application_name = $1 AND wait_event_type = 'Lock'`,
+  [WORKER_APPLICATION_NAME])).rowCount > 0;
 const runScheduledPass = () => startWorker(["src/auto-sync-worker.js"]).exited;
 
 async function until(what, check, timeoutMs = 20_000) {
@@ -332,6 +336,54 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     assert.equal(worker.child.exitCode, null);
   });
 
+  // Locking the row makes the worker wait inside the transaction that records the result.
+  async function closeConnectionWhileRecording(config, release) {
+    const lock = await pool.connect();
+    try {
+      await lock.query("BEGIN");
+      await lock.query("SELECT 1 FROM auto_sync_configs WHERE id = $1 FOR KEY SHARE", [config.id]);
+      release();
+      await until("the worker to wait for the row", waitingWorker);
+      await closeWorkerConnections();
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+    }
+  }
+
+  it("fails the scheduled job when PostgreSQL closes the connection that records the result", async () => {
+    provider.state.status = 401;
+    const config = await configuration({ due: true });
+    const release = hold();
+    const job = startWorker(["src/auto-sync-worker.js"]);
+    const { run_id: runId } = await runOf(config, 1, "running");
+    await closeConnectionWhileRecording(config, release);
+    assert.equal(await job.exited, 1);
+    assert.match(job.output, new RegExp(
+      `Auto-sync run stopped unexpectedly .*"provider":"gitlab","runId":"${runId}".*"workspace_id":"${workspaceId}"`));
+    assert.doesNotMatch(job.output, /Auto-sync worker finished/);
+  });
+
+  // A provider failure and a replaced run are normal ends: a CronJob must not report them.
+  for (const [end, status, setUp] of [
+    ["the provider refuses the credential", "failed", () => { provider.state.status = 401; }],
+    ["the configuration changes during the run", "superseded", (config) =>
+      call("PUT", config, "", { body: { scan_params: { maxItems: 5 } } })],
+  ]) {
+    it(`ends the scheduled job normally when ${end}`, async () => {
+      const config = await configuration({ due: true });
+      const release = hold();
+      const job = startWorker(["src/auto-sync-worker.js"]);
+      await runOf(config, 1, "running");
+      await setUp(config);
+      release();
+      assert.equal(await job.exited, 0);
+      assert.equal((await history(config))[0].status, status);
+      assert.match(job.output, /Auto-sync worker finished/);
+      assert.doesNotMatch(job.output, /stopped unexpectedly/);
+    });
+  }
+
   it("keeps the worker when PostgreSQL closes a connection inside a transaction", async () => {
     provider.state.status = 401;
     const config = await configuration();
@@ -340,21 +392,7 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     const release = hold();
     await requestRun(config);
     await runOf(config, 1, "running");
-    // Locking the row makes the worker wait inside the transaction that records the failure.
-    const lock = await pool.connect();
-    try {
-      await lock.query("BEGIN");
-      await lock.query("SELECT 1 FROM auto_sync_configs WHERE id = $1 FOR KEY SHARE", [config.id]);
-      release();
-      await until("the worker to wait for the row", async () => (await pool.query(
-        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-          AND application_name = $1 AND wait_event_type = 'Lock'`,
-        [WORKER_APPLICATION_NAME])).rowCount > 0);
-      await closeWorkerConnections();
-    } finally {
-      await lock.query("ROLLBACK");
-      lock.release();
-    }
+    await closeConnectionWhileRecording(config, release);
     await worker.ready(2);
     provider.state.status = 200;
     assert.equal((await requestRun(config)).body.state, "queued", "the lease still protects the interrupted run");

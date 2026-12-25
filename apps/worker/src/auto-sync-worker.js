@@ -218,12 +218,30 @@ async function runAutoSync() {
     return;
   }
   logger.info(`Processing ${configs.length} auto-sync configs`);
-  await executeAutoSyncRuns(configs);
+  const results = await executeAutoSyncRuns(configs);
 
-  logger.info("Auto-sync worker finished");
   await pushMetrics("auto-sync").catch((e) =>
     logger.warn("Failed to push metrics", { error: e.message }),
   );
+
+  // A provider failure or a replaced run ends normally. A rejection means that
+  // PostgreSQL failed while the worker recorded the result, or just before it
+  // sent the incident email. The scheduled job must report both.
+  let stopped = 0;
+  for (const [index, { status, reason }] of results.entries()) {
+    if (status !== "rejected") continue;
+    stopped += 1;
+    logger.error("Auto-sync run stopped unexpectedly", {
+      runId: configs[index].runId,
+      workspace_id: configs[index].workspace_id,
+      provider: configs[index].provider,
+      error: reason?.message || reason?.code,
+    });
+  }
+  if (stopped > 0) {
+    throw new Error(`${stopped} auto-sync run(s) stopped unexpectedly`);
+  }
+  logger.info("Auto-sync worker finished");
 }
 
 // Executes configurations that are already claimed, whatever triggered them.
