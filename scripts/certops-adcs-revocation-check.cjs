@@ -185,4 +185,4 @@ function setDoubleEscaping(value) {
   fs.writeFileSync(path.join(outDir, "results.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ pass1DefaultFiltering: report.pass1DefaultFiltering.records.map((r) => ({ name: r.name, verdict: r.approved.verdict, reason: r.approved.reason, requests: r.approved.requests })) }));
   console.log(`RESULTS ${JSON.stringify(report)}`);
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+})().catch((error) => { console.error(error); console.log(`::error::${String(error.message).slice(0, 1800).replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A")}`); process.exitCode = 1; });

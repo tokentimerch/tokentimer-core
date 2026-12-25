@@ -39,7 +39,9 @@ jobs:
           } finally { Pop-Location }
       - name: Provision standalone AD CS, IIS CDP and revocations
         shell: pwsh
-        run: ./scripts/certops-adcs-revocation-lab.ps1 -Mode Provision
+        run: |
+          try { ./scripts/certops-adcs-revocation-lab.ps1 -Mode Provision }
+          catch { "::error::$($_.Exception.Message -replace '\r?\n', '%0A') at $($_.ScriptStackTrace -replace '\r?\n', ' < ')"; throw }
       - name: Check every certificate through the agent helper
         run: node scripts/certops-adcs-revocation-check.cjs
       - name: Remove owned lab resources
