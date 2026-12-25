@@ -7,7 +7,9 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
+// Asynchronous: a blocked event loop lets this script's own API connections expire.
+const run = require("node:util").promisify(execFile);
 
 const root = path.resolve(process.env.ROOT || ".");
 const { MODE, GITLAB_URL, GITLAB_TOKEN, BASELINE } = process.env;
@@ -150,10 +152,10 @@ async function main() {
   record("a revoked credential fails the same way for both triggers", `${bad.error_text} | ${kept} assets kept`);
 
   // GitLab stopped, then started again.
-  execFileSync("docker", ["stop", "-t", "30", "gitlab"], { stdio: "ignore" });
+  await run("docker", ["stop", "-t", "30", "gitlab"]);
   const down = (await request(asked)).run;
   assert.equal(down.status, "failed"); assert.deepEqual(await assets(asked), after);
-  execFileSync("docker", ["start", "gitlab"], { stdio: "ignore" });
+  await run("docker", ["start", "gitlab"]);
   await until("GitLab to answer", async () => {
     try { await gitlab("GET", "/version"); await gitlab("GET", "/projects"); return true; } catch { await sleep(3000); return false; }
   }, 600_000);
