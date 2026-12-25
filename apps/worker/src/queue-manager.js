@@ -7,6 +7,7 @@ import {
   gRunnerUp,
   pushMetrics,
 } from "./metrics.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger, runWorkerJob } from "./logger.js";
 import {
   computeDaysLeft,
@@ -163,7 +164,7 @@ const shutdown = async (signal) => {
       JSON.stringify({
         level: "ERROR",
         message: "queue-manager-shutdown-error",
-        error: err.message,
+        ...failureMetadata(err),
       }),
     );
   }
@@ -562,13 +563,13 @@ async function discoverAlerts({ closePool = true } = {}) {
       gRunnerUp.labels("queue-manager").set(1);
     });
   } catch (_err) {
-    logger.warn("DB operation failed", { error: _err.message });
+    logger.warn("DB operation failed", failureMetadata(_err));
   }
 
   try {
     await pushMetrics("queue-manager");
   } catch (_err) {
-    logger.warn("DB operation failed", { error: _err.message });
+    logger.warn("DB operation failed", failureMetadata(_err));
   }
 
   // Only close pool for one-shot execution. Long-running runners keep it open.
@@ -580,7 +581,7 @@ async function discoverAlerts({ closePool = true } = {}) {
         JSON.stringify({
           level: "ERROR",
           message: "queue-manager-pool-end-error",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
@@ -603,7 +604,7 @@ if (isNodeEntrypoint(import.meta.url)) {
         JSON.stringify({
           level: "ERROR",
           message: "queue-discovery-error-cleanup-failed",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }

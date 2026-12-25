@@ -122,7 +122,7 @@ async function getDbSmtpConfig() {
     _dbSmtpCacheTime = now;
     return null;
   } catch (e) {
-    logger.warn("Failed to read SMTP config from DB:", e.message);
+    logger.warn("Failed to read SMTP config from DB", failureMetadata(e));
     return null;
   }
 }
@@ -456,7 +456,7 @@ function getLogoBuffer() {
         return buffer;
       }
     } catch (_err) {
-      logger.warn("File operation failed", { error: _err.message });
+      logger.warn("File operation failed", failureMetadata(_err));
     }
   }
 
@@ -936,7 +936,7 @@ export async function sendEmailNotification({
         if (dbErr?.code === OUTBOUND_POLICY_DENIED && !last) {
           return { success: false, code: OUTBOUND_POLICY_DENIED, error: "SMTP destination is blocked by the outbound policy" };
         }
-        logger.warn("DB SMTP fallback failed:", dbErr.message);
+        logger.warn("DB SMTP fallback failed", failureMetadata(dbErr));
       }
     }
 

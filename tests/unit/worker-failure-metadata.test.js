@@ -3,6 +3,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
@@ -45,6 +46,29 @@ describe("worker failure metadata", () => {
     it(`names a ${name} failure without its message`, async () => {
       const metadata = await describeFailure(errorWith(properties));
       assert.deepEqual(metadata, { errorType: "Error", ...expected });
+    });
+  }
+
+  for (const file of [
+    "delivery-worker.js",
+    "queue-manager.js",
+    "endpoint-check-worker.js",
+    "weekly-digest.js",
+    "weekly-digest-runner.js",
+    "notify/email.js",
+    "notify/whatsapp.js",
+    "shared/opNotifications.js",
+  ]) {
+    it(`${file} logs no raw error message or URL`, () => {
+      const code = readFileSync(
+        path.resolve(__dirname, "../../apps/worker/src", file),
+        "utf8",
+      );
+      const calls = code.match(/logger\.(?:info|warn|error)\([\s\S]*?\);/g);
+      assert.ok(calls.length > 0);
+      for (const call of calls) {
+        assert.doesNotMatch(call, /\.(?:message|stack)\b|\burl\b/);
+      }
     });
   }
 

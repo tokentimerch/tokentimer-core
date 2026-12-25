@@ -1515,7 +1515,7 @@ const shutdown = async (signal) => {
       JSON.stringify({
         level: "ERROR",
         message: "delivery-worker-shutdown-error",
-        error: err.message,
+        ...failureMetadata(err),
       }),
     );
   }
@@ -1934,7 +1934,7 @@ async function deliverAlerts({
           } catch (dmErr) {
             logger.warn(
               "Failed to check alert_after_failures for endpoint alert",
-              { error: dmErr.message },
+              failureMetadata(dmErr),
             );
             // Proceed with delivery anyway if the check fails
           }
@@ -1981,7 +1981,7 @@ async function deliverAlerts({
             continue;
           }
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
 
         // Process each channel from current eligible groups, not the
@@ -3858,7 +3858,7 @@ async function deliverAlerts({
   try {
     await withClient(raiseTerminalPlanLimitedIncidents);
   } catch (err) {
-    logger.warn("Plan-limited incident sweep failed", { error: err.message });
+    logger.warn("Plan-limited incident sweep failed", failureMetadata(err));
   }
 
   // Reconcile stale bell incidents even when no ordinary queue row was claimed.
@@ -3871,7 +3871,7 @@ async function deliverAlerts({
       await withClient(reconcileStaleDeliveryIncidents);
     } catch (err) {
       logger.warn("Delivery incident reconciliation failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3889,7 +3889,7 @@ async function deliverAlerts({
       );
     } catch (err) {
       logger.warn("Operational incident email retry sweep failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3944,7 +3944,7 @@ async function deliverAlerts({
         try {
           gMonthlyChannelUsage.labels(String(r.channel)).set(r.c || 0);
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
       }
 
@@ -3974,7 +3974,7 @@ async function deliverAlerts({
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-pool-end-error",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
@@ -4009,7 +4009,7 @@ if (isNodeEntrypoint(import.meta.url)) {
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-error-cleanup-failed",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }

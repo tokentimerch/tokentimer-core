@@ -762,7 +762,7 @@ function persistEndpointCertificateResult(
               defaultCgId = String(cgRes.rows[0].default_contact_group_id);
             }
           } catch (_err) {
-            logger.warn("DB operation failed", { error: _err.message });
+            logger.warn("DB operation failed", failureMetadata(_err));
           }
 
           const tokenId = await adoptOrCreateMonitorToken(client, {
@@ -782,8 +782,9 @@ function persistEndpointCertificateResult(
           await client.query("ROLLBACK TO SAVEPOINT endpoint_token");
           await client.query("RELEASE SAVEPOINT endpoint_token");
           logger.warn("Failed to auto-create token for endpoint", {
-            url,
-            error: tokenErr.message,
+            monitorId: id,
+            workspaceId: workspace_id,
+            ...failureMetadata(tokenErr),
           });
         }
       }
@@ -833,8 +834,7 @@ function persistEndpointCertificateResult(
           logger.warn("CertOps monitor bridge failed", {
             workspaceId: workspace_id,
             domainMonitorId: id,
-            code: bridgeErr.code || null,
-            error: bridgeErr.message,
+            ...failureMetadata(bridgeErr),
           });
         }
       }

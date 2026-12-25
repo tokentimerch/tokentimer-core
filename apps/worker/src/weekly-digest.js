@@ -1202,7 +1202,7 @@ async function deliverWeeklyDigests() {
     gWeeklyDigestLastRun.set(Date.now() / 1000);
     gWeeklyDigestLastRunSuccess.set(success ? 1 : 0);
   } catch (_err) {
-    logger.warn("DB operation failed", { error: _err.message });
+    logger.warn("DB operation failed", failureMetadata(_err));
   }
 
   try {
@@ -1220,7 +1220,7 @@ async function deliverWeeklyDigests() {
   try {
     await pushMetrics("weekly-digest");
   } catch (err) {
-    logger.error("Failed to push metrics", { error: err.message });
+    logger.error("Failed to push metrics", failureMetadata(err));
   }
 
   logger.info(
