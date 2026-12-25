@@ -5,11 +5,11 @@ import { normalizeAssignedGroupIds } from "./contactGroups.js";
 export const CONTACT_GROUP_WARNING_TYPE = "contact_group_unreachable";
 
 const REASON_TEXT = {
-  no_recipient: "It has no contact or webhook that can receive alerts.",
+  no_recipient: "has no contact or webhook that can receive alerts.",
   whatsapp_unavailable:
-    "It has only WhatsApp contacts, and WhatsApp is not configured.",
+    "has only WhatsApp contacts, and WhatsApp is not configured.",
   recipients_not_confirmed:
-    "None of its contacts can receive alerts: they have not confirmed their address, or they declined alerts.",
+    "has only contacts who have not confirmed their address or who declined alerts.",
 };
 
 /**
@@ -103,14 +103,15 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
       if (reason === "email_disabled") continue;
       const dedupeKey = `${CONTACT_GROUP_WARNING_TYPE}:${groupId}`;
       open.push(`${workspaceId} ${dedupeKey}`);
-      let effect = "nobody is alerted.";
+      // First in the message: the notification list shows two lines.
+      let effect = "Nobody is alerted.";
       if (defaultId && !groups.has(defaultId)) {
-        effect = `its alerts go to the default contact group, ${nameOf(defaultId)}.`;
+        effect = `Alerts go to the default contact group, ${nameOf(defaultId)}.`;
       } else if (!defaultId) {
-        effect = "nobody is alerted: the workspace has no default contact group.";
+        effect = "Nobody is alerted: the workspace has no default contact group.";
       } else if (groupId !== defaultId) {
         effect =
-          "nobody is alerted: the default contact group cannot receive alerts either.";
+          "Nobody is alerted: the default contact group cannot receive alerts either.";
       }
       await raiseOperationalNotification(client, {
         workspaceId,
@@ -119,7 +120,7 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         severity: "warning",
         dedupeKey,
         title: `Contact group cannot receive alerts: ${nameOf(groupId)}`,
-        message: `${REASON_TEXT[reason]} If an asset or agent has no other working group, ${effect}`,
+        message: `${effect} ${nameOf(groupId)} ${REASON_TEXT[reason]} Assets and agents with another working group use that group.`,
         metadata: { contact_group_id: groupId, reason },
       });
     }

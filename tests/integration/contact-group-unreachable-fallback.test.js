@@ -505,7 +505,7 @@ describe("Contact groups that cannot alert anybody", function () {
       "contact_group_unreachable:team",
     ]);
     open.forEach((warning) =>
-      expect(warning.message).to.include("nobody is alerted"),
+      expect(warning.message).to.include("Nobody is alerted"),
     );
     // Later runs change nothing: no retry loop, no new warning.
     const settled = await activity(s);
@@ -567,7 +567,7 @@ describe("Contact groups that cannot alert anybody", function () {
     await queue();
     let open = await warnings(s);
     expect(open).to.have.length(1);
-    expect(open[0].message).to.include("alerts go to the default contact group, Everyone");
+    expect(open[0].message).to.match(/^Alerts go to the default contact group, Everyone\./);
 
     // The saved default was deleted: nobody can take over.
     await TestUtils.execQuery(
@@ -660,6 +660,21 @@ describe("Contact groups that cannot alert anybody", function () {
     );
     await run("src/weekly-digest-runner.js");
     expect(mailedTo(s)).to.not.include("quietdefault");
+  });
+
+  it("sends nothing and says why when only email could be used and it is off", async () => {
+    const s = await scenario("emailoffall", {
+      team: { emails: ["mutedteam"] },
+      fallback: { emails: ["muteddefault"] },
+      emailOff: true,
+    });
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal([]);
+    expect(await warnings(s)).to.deep.equal([]);
+    const state = await eligibility(s);
+    expect(state.status).to.equal("suppressed");
+    expect(state.unreachable_contact_group.reason).to.equal("email_disabled");
   });
 
   it("sends endpoint alerts and the weekly digest to the default group too", async () => {

@@ -26,6 +26,28 @@ function renderNotifications(notifications, unreadCount) {
 }
 
 describe('DashboardShell notification indicator', () => {
+  it('says where the alerts of an unreachable contact group go', () => {
+    renderNotifications(
+      [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          category: 'delivery',
+          type: 'contact_group_unreachable',
+          persisted: true,
+          isRead: false,
+          text: 'Contact group cannot receive alerts: Web team',
+          message: 'Alerts go to the default contact group, Operations.',
+          href: '/control-center',
+        },
+      ],
+      1
+    );
+    fireEvent.click(screen.getByLabelText('Notifications'));
+    expect(
+      screen.getByText('Alerts go to the default contact group, Operations.')
+    ).toBeInTheDocument();
+  });
+
   it('shows the persisted auto-sync error and Manage auto-sync action', () => {
     renderNotifications(
       [
