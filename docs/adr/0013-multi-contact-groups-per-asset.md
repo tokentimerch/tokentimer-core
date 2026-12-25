@@ -401,8 +401,10 @@ group tables.
    workspace with an address for the channel, and no existing webhook. An
    empty result keeps the workspace default, so that an abandoned group
    does not leave every new certificate without an alert. Alerting
-   switches such as `email_alerts_enabled` are an operator's choice and do
-   not count as a missing recipient. After the copy, the thresholds and
+   switches such as `email_alerts_enabled` are an operator's choice, and a
+   delivery problem such as an unconfirmed contact or a missing WhatsApp
+   provider can be fixed later. Neither counts as a missing recipient: the
+   alert is blocked with a warning. After the copy, the thresholds and
    digest settings of the copied groups apply, and a group that loses its
    last recipient later is not replaced, as for any other token. Reusing a
    token never changes its membership: rediscovery, rotation, a second

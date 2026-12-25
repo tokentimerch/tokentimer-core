@@ -105,6 +105,7 @@ The settings of these groups then apply to the certificate:
 
 - **Thresholds:** a group's own thresholds replace those of the workspace. For example, a group with only a 3-day threshold gets no alert at 7 days, even when the workspace alerts at 7 days.
 - **Weekly digest:** the certificate appears only in the digest of these groups. If none of them receives a digest, it appears in none.
+- **Blocked alerts:** a group is used even when its alerts cannot be sent, for example when WhatsApp is not configured, or when [recipient verification](../../recipient-verification.md) is enforced and no contact has confirmed. The alert is then blocked with a warning, and the workspace default does not take over. Check that each group can receive alerts before you assign it.
 
 The groups are copied once, when the certificate is added:
 
