@@ -546,7 +546,10 @@ export function ConfigStep({ ctx }) {
     template: saved.template || 'WebServer',
     dnsScopes: saved.dnsScopes || '',
     directories: saved.directories || '/etc/ssl/certs',
-    revocationOrigins: saved.revocationOrigins || '',
+    // An approval is for one agent. Once this step has to be done again, the
+    // operator approves the addresses again instead of inheriting them.
+    revocationOrigins:
+      (saved.configReviewed === true && saved.revocationOrigins) || '',
   });
   const [error, setError] = useState('');
   // Errors appear only after the operator has typed in, or left, a field.

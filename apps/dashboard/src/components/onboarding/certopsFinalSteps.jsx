@@ -26,6 +26,7 @@ import {
   effectiveInfrastructure,
   pickGoalAgent,
   reportedCertificates,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import {
   buildVaultConfigs,
@@ -104,11 +105,15 @@ function DiscoveredCertificateStep({ ctx }) {
   });
   // The agent reports on its own schedule: read again until one arrives.
   useSummaryPolling(ctx.refresh, total === 0, WAIT_POLL_MS);
-  const chosenWireId = saved.chosenAgentId
-    ? (ctx.summary?.certops?.agents?.items || []).find(
-        a => a.id === saved.chosenAgentId
-      )?.wireAgentId
-    : undefined;
+  // The agent of this setup only: another agent of the workspace, such as the
+  // one of an earlier setup, approves its own addresses.
+  const setupAgent = pickGoalAgent(
+    ctx.summary?.certops?.agents?.items,
+    saved.objective,
+    infra,
+    saved.chosenAgentId,
+    windowsDestinationFor(saved)
+  );
   // Only what the summary really carries: the agent's last check-in, or the
   // controller's last report. Nothing is inferred.
   const discoveryEvents =
@@ -188,14 +193,22 @@ function DiscoveredCertificateStep({ ctx }) {
             events={discoveryEvents}
           />
         ) : null}
-        {total > 0 && saved.infrastructure !== 'kubernetes' ? (
+        {total > 0 && setupAgent?.wireAgentId ? (
           <DetailsSection
             summary='Check these certificates for revocation (optional)'
             testId='onboarding-revocation'
           >
+            <Text fontSize='sm' mb={3}>
+              Agent:{' '}
+              <strong>
+                {setupAgent.name ||
+                  setupAgent.hostname ||
+                  setupAgent.wireAgentId}
+              </strong>
+            </Text>
             <RevocationOriginsPanel
               workspaceId={ctx.workspaceId}
-              agentId={chosenWireId}
+              agentId={setupAgent.wireAgentId}
             />
           </DetailsSection>
         ) : null}

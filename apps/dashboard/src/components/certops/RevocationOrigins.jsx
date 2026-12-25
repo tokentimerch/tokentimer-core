@@ -415,8 +415,8 @@ export function RevocationOriginsPanel({
       ) : null}
       {!state.error && !agent ? (
         <Text fontSize='sm'>
-          No agent has reported revocation information yet. The addresses appear
-          after the next certificate scan.
+          {agentId ? 'This agent has not' : 'No agent has'} reported revocation
+          information yet. The addresses appear after the next certificate scan.
         </Text>
       ) : null}
       {agents.length > 1 ? (
