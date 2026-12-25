@@ -116,7 +116,7 @@ async function makeAgent(fx, { name, platform = "linux", version = "0.24.0" }) {
       `ttagent_${crypto.randomBytes(8).toString("hex")}`, crypto.createHash("sha256").update(agentId).digest("hex")],
   )).rows[0];
   const principal = bindAuthenticatedCredential({ id: row.id, workspaceId: fx.workspaceId, agentId, hostname: `${agentId}.lab.test` }, agentId);
-  return { agentId, name, platform, principal, sequence: 0 };
+  return { id: row.id, agentId, name, platform, principal, sequence: 0 };
 }
 
 async function observe(fx, agent, cert, metadata) {
@@ -278,6 +278,8 @@ async function main() {
     // ----- Seed workspace 2: scale, hostile strings, error states -----
     const w2 = await workspaceWithRoles();
     fixtures.push(w2.fx);
+    const w3 = await workspaceWithRoles();
+    fixtures.push(w3.fx);
     const many = C("many40");
     const a9 = await makeAgent(w2.fx, { name: "Lab many" });
     await observe(w2.fx, a9, many, report("not_configured", { addresses: Array.from({ length: 8 }, (_, i) => endpoint({ host: `pki-many${i}-${tag()}.example` })), total: 40 }));
@@ -312,13 +314,16 @@ async function main() {
       JSON.stringify({ u: `http://user:${secret}@${credHost}/ca.crl`, o: `http://user:${secret}@${credHost}`, k: "crl", s: "leaf", c: "Example Issuing CA", a: "not_approved", r: "origin_not_allowed" }),
     ] }));
 
-    // Unlisted approval: the agent approves two addresses but reports one of them.
-    const b5Cert = C("unlisted");
-    const b5Agent = await makeAgent(w1.fx, { name: "Lab unlisted approval" });
+    // A third workspace: an unlisted approval, and two live agents for the onboarding guide.
+    const b5Cert = makeCert(`unlisted-${tag()}`);
+    const b5Agent = await makeAgent(w3.fx, { name: "Lab unlisted approval" });
     const b5Host = `pki-unlisted-${tag()}.example`;
-    hosts.b5 = b5Host;
-    await observe(w1.fx, b5Agent, b5Cert, agentMetadata("good", { approvedOriginCount: 2, endpointCount: 1,
+    await observe(w3.fx, b5Agent, b5Cert, agentMetadata("good", { approvedOriginCount: 2, endpointCount: 1,
       endpoints: [diagEndpoint({ host: b5Host, approval: "approved", outcome: "answered" })] }));
+    const chosenAgent = await makeAgent(w3.fx, { name: "Lab chosen agent" });
+    const chosenHost = `pki-chosen-${tag()}.example`;
+    await observe(w3.fx, chosenAgent, makeCert(`chosen-${tag()}`), agentMetadata("not_configured", { endpoints: [diagEndpoint({ host: chosenHost })] }));
+    await w3.fx.pool.query("UPDATE certops_agents SET last_seen_at=NOW() WHERE workspace_id=$1", [w3.fx.workspaceId]);
 
     // Users: every session below belongs to one of these accounts.
     const w1Manager = await signedIn(browser, w1.manager);
@@ -327,8 +332,9 @@ async function main() {
     const w1Other = await signedIn(browser, { email: other.email, password: other.password });
     sessions.push(w1Manager, w1Viewer, w1Admin, w1Other);
     const w2Manager = await signedIn(browser, w2.manager);
-    sessions.push(w2Manager);
-    const w1Ws = { fx: w1.fx }, w2Ws = { fx: w2.fx };
+    const w3Manager = await signedIn(browser, w3.manager);
+    sessions.push(w2Manager, w3Manager);
+    const w1Ws = { fx: w1.fx }, w2Ws = { fx: w2.fx }, w3Ws = { fx: w3.fx };
     const otherUrl = `${API}/api/v1/workspaces/${w1.fx.workspaceId}/certops/revocation-origins`;
 
     // ----- A: viewer -----
@@ -627,7 +633,7 @@ async function main() {
     });
     // ----- B5: unlisted approval wording and label -----
     await scenario("B5-unlisted-approval", "Unlisted approval: warning, 'then add the addresses you keep', label to complete config.json", async () => {
-      const dialog = await openCertificate(w1Manager.page, w1Ws, b5Cert.cn);
+      const dialog = await openCertificate(w3Manager.page, w3Ws, b5Cert.cn);
       const panel = await panelFor(dialog);
       await panel.locator("label.chakra-checkbox", { hasText: `http://${b5Host}` }).click();
       const block = dialog.getByTestId("revocation-change");
@@ -638,21 +644,27 @@ async function main() {
       assert.ok(text.includes("Setting to complete in config.json"), "label 'Setting to complete in config.json' missing");
       const json = extractJson(text).observedRevocation;
       assert.deepEqual(json, { enabled: true, allowedOrigins: [] });
-      await shot(w1Manager.page, "unlisted-approval");
+      await shot(w3Manager.page, "unlisted-approval");
       return { warning: "Keep 1 other approved address", label: "Setting to complete in config.json", json };
     });
 
     // ----- F: onboarding configuration step, reached by clicking through the real wizard -----
-    const draftUrl = `/api/v1/workspaces/${w1.fx.workspaceId}/onboarding/mega`;
-    await scenario("F0-seed-draft", "Saved onboarding draft for the certops observe goal (written by the page's API)", async () => {
-      const current = await w1.fx.request(draftUrl);
-      assert.equal(current.status, 200, "read onboarding draft");
-      const put = await w1.fx.request(draftUrl, "PUT", {
-        intent: { goal: "certops_observe" },
-        progress: { certops: { objective: "observe", infrastructure: "linux", names: "web.lab.test", zone: "lab.test", directories: "/etc/ssl/certs", executionAcknowledged: true } },
-        expectedRevision: current.body.session.revision,
-      });
-      assert.equal(put.status, 200, `save draft: ${put.status}`);
+    // The draft belongs to one user, so each session saves its own through the same API as the page.
+    const saveDraft = async (session, fx, progress = {}) => {
+      const status = await session.page.evaluate(async ({ url, api, certops }) => {
+        const options = { credentials: "include" };
+        const { csrfToken } = await (await fetch(`${api}/api/csrf-token`, options)).json();
+        const current = await (await fetch(url, options)).json();
+        const saved = await fetch(url, { ...options, method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
+          body: JSON.stringify({ intent: { goal: "certops_observe" }, progress: { certops }, expectedRevision: current.session.revision }) });
+        return saved.status;
+      }, { api: API, url: `${API}/api/v1/workspaces/${fx.workspaceId}/onboarding/mega`,
+        certops: { objective: "observe", infrastructure: "linux", directories: "/etc/ssl/certs", executionAcknowledged: true, ...progress } });
+      assert.equal(status, 200, `save draft: ${status}`);
+    };
+    await scenario("F0-seed-draft", "Saved onboarding draft of the manager and of the admin (written by the page's API)", async () => {
+      await saveDraft(w1Manager, w1.fx);
+      await saveDraft(w1Admin, w1.fx);
       return { goal: "certops_observe" };
     });
 
@@ -739,25 +751,34 @@ async function main() {
       }
     });
 
-    await scenario("F3-first-certificate-panel", "First-certificate step: panel lists the chosen agent's addresses and prepares the change", async () => {
-      const page = w1Manager.page;
-      await page.goto(new URL(`/onboarding?workspace=${w1.fx.workspaceId}`, UI).href);
-      const step = page.getByRole("button", { name: /See your first certificate/ }).first();
-      if (!(await step.count())) throw new Error("no rail entry for the first-certificate step");
-      const label = await step.getAttribute("aria-label");
-      await step.click({ timeout: 5000 }).catch((error) => { throw new Error(`first-certificate step not clickable (rail label: ${label}): ${error.message.slice(0, 200)}`); });
+    await scenario("F3-first-certificate-panel", "First-certificate step: only the chosen agent's addresses, and the prepared change", async () => {
+      const page = w3Manager.page;
+      await saveDraft(w3Manager, w3.fx, { configReviewed: true, chosenAgentId: chosenAgent.id, chosenAgentConfirmed: chosenAgent.id });
+      await page.goto(new URL(`/onboarding?workspace=${w3.fx.workspaceId}`, UI).href);
+      const steps = page.getByRole("list", { name: "Setup steps" });
+      await steps.waitFor();
+      const step = steps.getByRole("button", { name: /See your first certificate/ });
+      await step.waitFor({ timeout: 15000 }).catch(async () => { throw new Error(`first-certificate step not reachable: ${(await steps.innerText()).replaceAll("\n", " | ")}`); });
+      await step.click();
       const details = page.getByTestId("onboarding-revocation");
       await details.waitFor({ timeout: 15000 });
-      await details.locator("summary").click();
-      await page.getByTestId("revocation-origins").waitFor();
-      const listed = await page.getByTestId("revocation-origins").locator("label.chakra-checkbox").count();
-      assert.ok(listed >= 1, "first-certificate panel lists no addresses");
+      await details.getByText("Check these certificates for revocation (optional)", { exact: true }).click();
+      const panel = page.getByTestId("revocation-origins");
+      await panel.waitFor();
+      const text = await panel.innerText();
+      assert.ok(text.includes(`http://${chosenHost}`), "The chosen agent's address is missing");
+      assert.ok(!text.includes(b5Host), "Another agent's address is shown for the chosen agent");
+      await panel.locator("label.chakra-checkbox", { hasText: chosenHost }).click();
+      const json = extractJson(await page.getByTestId("revocation-change").innerText()).observedRevocation;
+      assert.deepEqual(json, { enabled: true, allowedOrigins: [`http://${chosenHost}`] });
       await shot(page, "first-certificate-panel");
-      return { rail: label, listed };
+      return { listed: [chosenHost], otherAgentHidden: true, json };
     });
 
     await scenario("A5-viewer-onboarding", "Viewer in onboarding: as far as the page goes, no revocation addresses returned", async () => {
       const page = w1Viewer.page;
+      // With the same draft as a manager, the page has a reason to open the configuration step.
+      const draft = await saveDraft(w1Viewer, w1.fx).then(() => "saved", (error) => error.message);
       await page.goto(new URL(`/onboarding?workspace=${w1.fx.workspaceId}`, UI).href);
       await page.waitForTimeout(3000);
       const configButton = page.getByRole("button", { name: /Prepare the agent configuration/ }).first();
@@ -773,11 +794,11 @@ async function main() {
       const leaks = leakedNeedles(w1Viewer.log, html, Object.values(hosts));
       assert.deepEqual(leaks, [], "Viewer saw a responder address in onboarding");
       await shot(page, "viewer-onboarding-wizard");
-      return { configReachable: reachable, offeredGroupShown: groupShown, revocationRequests, leaks: 0, page: (await pageText(page)).slice(0, 240) };
+      return { draft, configReachable: reachable, offeredGroupShown: groupShown, revocationRequests, leaks: 0, page: (await pageText(page)).slice(0, 240) };
     });
 
     await scenario("F4-no-revocation-writes", "No write request to a revocation route during onboarding", async () => {
-      const writes = [...w1Manager.log.writes, ...w1Admin.log.writes].filter((w) => /revocation/.test(w));
+      const writes = [...w1Manager.log.writes, ...w1Admin.log.writes, ...w3Manager.log.writes].filter((w) => /revocation/.test(w));
       assert.deepEqual(writes, [], `revocation write requests: ${JSON.stringify(writes)}`);
       return { revocationWrites: 0 };
     });
