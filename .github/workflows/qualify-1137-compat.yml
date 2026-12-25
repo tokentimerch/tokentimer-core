@@ -1,0 +1,93 @@
+name: Qualify revocation compatibility (trial)
+
+# Trial qualification for the guided revocation checks change. Runs on the
+# trial branch only; it is not part of the product CI.
+on:
+  push:
+    branches: [test/024-1137-compat]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qualify-1137-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  b-published-0230-protocol:
+    name: B - PR agent payloads against the published 0.23.0 protocol and normalizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Print the published 0.23.0 inputs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/v0230"
+          git show v0.23.0:packages/contracts/certops/agent-protocol.schema.json > "$RUNNER_TEMP/v0230/agent-protocol.schema.json"
+          git show v0.23.0:apps/api/services/certops/observedRevocation.js > "$RUNNER_TEMP/v0230/observedRevocation.js"
+          sha256sum "$RUNNER_TEMP/v0230/"*
+          git rev-parse --short v0.23.0
+      - name: Run the compatibility scenarios
+        run: |
+          set -o pipefail
+          node scripts/qualify-1137-revocation-compat.js \
+            "$RUNNER_TEMP/v0230/agent-protocol.schema.json" \
+            "$RUNNER_TEMP/v0230/observedRevocation.js" | tee "$RUNNER_TEMP/b.log"
+
+  e-main-tests-on-pr-code:
+    name: E - unmodified origin/main tests against the PR code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
+          cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Restore the origin/main test files that the PR modified
+        run: |
+          set -euo pipefail
+          git diff --name-status origin/main...HEAD -- '*test*' | awk '$1=="M"{print $2}' > "$RUNNER_TEMP/modified-tests.txt"
+          git diff --name-status origin/main...HEAD -- '*test*' | awk '$1=="D"{print "DELETED " $2}'
+          cat "$RUNNER_TEMP/modified-tests.txt"
+          # Only the files that exist on main are restored; the PR-added files stay.
+          xargs -a "$RUNNER_TEMP/modified-tests.txt" git checkout origin/main --
+          git status --short
+      - name: Agent helper and observation tests (main versions)
+        run: |
+          set -o pipefail
+          cd packages/agent && node --test src/revocation/helper.test.js src/revocation/observation.test.js 2>&1 | tail -40
+      - name: Go helper tests (main versions plus PR-added files)
+        working-directory: packages/agent/reference/observed-revocation
+        run: |
+          set -o pipefail
+          go test ./... 2>&1 | tail -80
+      - name: Dashboard unit tests (main versions)
+        run: |
+          set -o pipefail
+          pnpm --filter @tokentimer/dashboard exec vitest run tests/unit/CertificateIdentityDetailModal.test.jsx tests/unit/onboardingWaitPolling.test.jsx 2>&1 | tail -60
+      - name: API unit tests (main versions)
+        run: |
+          set -o pipefail
+          pnpm exec mocha tests/unit/certops-viewer-visibility.test.js tests/unit/certops-routes-hardening.test.js --exit --timeout 60000 2>&1 | tail -80
