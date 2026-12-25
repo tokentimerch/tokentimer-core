@@ -9,7 +9,7 @@ EV="$W/evidence"
 INSTALL="$W/install/deploy/compose"
 ENVF="$INSTALL/.env"
 PROJECT=tt1166-compose
-API=http://127.0.0.1:4000
+API=http://localhost:4000
 BASE_TAG=0.23.0
 CAND_TAG=candidate
 REG=127.0.0.1:5000
@@ -79,7 +79,8 @@ setenv CERTOPS_SIGNING_ENCRYPTION_KEY "$(openssl rand -hex 32)"
 setenv CERTOPS_REGISTRATION_ENCRYPTION_KEY "$(openssl rand -hex 32)"
 setenv ADMIN_EMAIL "$ADMIN_EMAIL"
 setenv ADMIN_PASSWORD "$ADMIN_PASSWORD"
-setenv APP_URL "http://localhost:8080"
+setenv APP_URL "http://localhost:4000"
+setenv SESSION_COOKIE_SECURE_LOCALHOST_OVERRIDE "true"
 setenv WORKER_AUTO_SYNC_CRON "*/1 * * * *"
 
 log "pulling $BASE_TAG images from the registry"
