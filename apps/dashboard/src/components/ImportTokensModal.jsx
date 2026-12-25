@@ -1256,6 +1256,31 @@ function ImportTokensModalContent({
   const [savingAutoSync, setSavingAutoSync] = React.useState(false);
   const [runningAutoSyncNow, setRunningAutoSyncNow] = React.useState(false);
   const [autoSyncProgress, setAutoSyncProgress] = React.useState(null);
+  const shownAutoSyncProgress =
+    runningAutoSyncNow &&
+    autoSyncConfig?.id &&
+    autoSyncProgress?.configId === autoSyncConfig.id
+      ? autoSyncProgress
+      : null;
+  const autoSyncMessageRef = React.useRef(null);
+  const autoSyncActionsRef = React.useRef(null);
+  const autoSyncMessageHeightRef = React.useRef(0);
+  // The message grows above the buttons: scroll by the same height so that they
+  // stay under the pointer.
+  React.useLayoutEffect(() => {
+    const message = autoSyncMessageRef.current;
+    const actions = autoSyncActionsRef.current;
+    const height =
+      message && actions ? actions.offsetTop - message.offsetTop : 0;
+    const added = height - autoSyncMessageHeightRef.current;
+    autoSyncMessageHeightRef.current = height;
+    const body = actions?.closest('.chakra-modal__body');
+    if (added <= 0 || !body) return;
+    const actionsTop = actions.getBoundingClientRect().top - added;
+    if (actionsTop < body.getBoundingClientRect().bottom) {
+      body.scrollTop += added;
+    }
+  }, [shownAutoSyncProgress]);
   const autoSyncPollCancelRef = React.useRef(false);
   const autoSyncPollTargetRef = React.useRef(null);
   const autoSyncPollTokenRef = React.useRef(null);
@@ -2041,7 +2066,7 @@ function ImportTokensModalContent({
         showWarning(run.error || 'Auto-sync completed with issues');
       } else if (outcome === 'superseded') {
         showWarning(
-          'A newer run replaced this sync because its settings changed or the worker stopped. Check Recent runs.'
+          'This sync did not finish: its settings changed or the worker stopped. Its replacement appears in Recent runs when it starts.'
         );
       } else {
         showWarning(run.error || 'Auto-sync failed');
@@ -3331,27 +3356,9 @@ function ImportTokensModalContent({
                         maxLength={255}
                       />
                     </FormControl>
-                    {runningAutoSyncNow &&
-                    autoSyncProgress?.configId === autoSyncConfig.id ? (
-                      <Alert
-                        status={autoSyncProgress.delayed ? 'warning' : 'info'}
-                        role='status'
-                        borderRadius='md'
-                      >
-                        <AlertIcon />
-                        <Box fontSize='sm'>
-                          <Text fontWeight='semibold'>
-                            {autoSyncProgressText(autoSyncProgress)}
-                          </Text>
-                          {autoSyncProgress.run ? (
-                            <Text mt={1} overflowWrap='anywhere'>
-                              Run ID: {autoSyncProgress.run.run_id}
-                            </Text>
-                          ) : null}
-                        </Box>
-                      </Alert>
-                    ) : autoSyncConfig.last_sync_status === 'failed' ||
-                      autoSyncConfig.last_sync_status === 'partial' ? (
+                    {!shownAutoSyncProgress &&
+                    (autoSyncConfig.last_sync_status === 'failed' ||
+                      autoSyncConfig.last_sync_status === 'partial') ? (
                       <Alert
                         status={
                           autoSyncConfig.last_sync_status === 'failed'
@@ -4155,8 +4162,30 @@ function ImportTokensModalContent({
                 </Box>
               ) : null}
 
+              {/* Next to the button: the status above is out of view from here. */}
+              {autoSyncManageMode && !isViewer && shownAutoSyncProgress ? (
+                <Alert
+                  ref={autoSyncMessageRef}
+                  status={shownAutoSyncProgress.delayed ? 'warning' : 'info'}
+                  role='status'
+                  borderRadius='md'
+                >
+                  <AlertIcon />
+                  <Box fontSize='sm'>
+                    <Text fontWeight='semibold'>
+                      {autoSyncProgressText(shownAutoSyncProgress)}
+                    </Text>
+                    {shownAutoSyncProgress.run ? (
+                      <Text mt={1} overflowWrap='anywhere'>
+                        Run ID: {shownAutoSyncProgress.run.run_id}
+                      </Text>
+                    ) : null}
+                  </Box>
+                </Alert>
+              ) : null}
               {autoSyncManageMode && !isViewer ? (
                 <Flex
+                  ref={autoSyncActionsRef}
                   direction={{ base: 'column', md: 'row' }}
                   gap={3}
                   pt={2}

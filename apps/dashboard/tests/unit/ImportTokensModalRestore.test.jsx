@@ -369,8 +369,22 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
         autoSyncConfigId: config.id,
       })
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+    const syncNow = await screen.findByRole('button', { name: 'Sync now' });
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+      .mockImplementation(function offsetTop() {
+        return this.getAttribute('role') === 'status' ? 100 : 170;
+      });
+    fireEvent.click(syncNow);
     expect(await screen.findByText('Starting sync…')).toBeVisible();
+    // The message must not push the buttons away from the pointer.
+    expect(syncNow.closest('.chakra-modal__body').scrollTop).toBe(70);
+    layout.mockRestore();
+    // The form is long: the state must be next to the button just clicked.
+    expect(
+      screen.getByText('Starting sync…').closest('[role="status"]')
+        .nextElementSibling
+    ).toContainElement(screen.getByRole('button', { name: /Syncing/ }));
     expect(apiClient.post).toHaveBeenCalledWith(
       '/api/v1/workspaces/ws-1/auto-sync/as-gitlab-1/run'
     );
