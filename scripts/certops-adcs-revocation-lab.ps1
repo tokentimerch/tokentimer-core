@@ -209,7 +209,8 @@ if ($Mode -eq 'Provision') {
   Push-Location $otherDir
   try {
     Native $openssl @('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'other.key', '-out', 'other.pem', '-subj', '/CN=Other Lab CA', '-days', '2') | Out-Null
-    Set-Content -LiteralPath 'other-index.txt' -Value '' -Encoding ascii
+    # openssl rejects an index with a stray blank line, so write a zero-byte file.
+    [IO.File]::WriteAllBytes((Join-Path $otherDir 'other-index.txt'), [byte[]]@())
     Set-Content -LiteralPath 'other-crlnumber.txt' -Value '1000' -Encoding ascii
     $cnf = @('[ ca ]', 'default_ca = CA_default', '[ CA_default ]', 'database = other-index.txt', 'crlnumber = other-crlnumber.txt',
       'default_md = sha256', 'default_crl_days = 1', 'certificate = other.pem', 'private_key = other.key')
