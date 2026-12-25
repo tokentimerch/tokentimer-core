@@ -813,9 +813,7 @@ describe('AgentFleetPanel', () => {
     fireEvent.click(
       await screen.findByRole('menuitem', { name: 'Edit alerting' })
     );
-    expect(
-      await screen.findByText(/Downtime alert settings for/)
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/^Alert settings for/)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(getAlertSettingsMock).toHaveBeenCalledWith('ws-1');
@@ -908,7 +906,7 @@ describe('AgentFleetPanel', () => {
     fireEvent.click(
       await screen.findByRole('menuitem', { name: 'Edit alerting' })
     );
-    await screen.findByText(/Downtime alert settings for/);
+    await screen.findByText(/^Alert settings for/);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(

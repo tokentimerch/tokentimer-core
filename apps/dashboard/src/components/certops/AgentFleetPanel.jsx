@@ -542,7 +542,7 @@ function EditAlertingModal({ isOpen, onClose, agent, onSaved }) {
         <ModalHeader {...headerProps}>
           <DashboardModalTitle>Edit alerting</DashboardModalTitle>
           <DashboardModalDescription>
-            {agentLabel ? `Downtime alert settings for ${agentLabel}.` : ''}
+            {agentLabel ? `Alert settings for ${agentLabel}.` : ''}
           </DashboardModalDescription>
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} />
