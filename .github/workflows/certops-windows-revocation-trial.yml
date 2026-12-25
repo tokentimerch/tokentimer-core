@@ -163,8 +163,8 @@ jobs:
             if ($LASTEXITCODE) { throw 'protected package root could not be prepared' }
             tar -xzf $archive.FullName -C $pkg --strip-components=1
             if ($LASTEXITCODE) { throw 'archive extraction failed' }
-            icacls $pkg /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
-            icacls $pkg /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
+            # Children inherit the protected root; /T would also write folder-inheritance flags onto files.
+            icacls $pkg /setowner '*S-1-5-32-544' /T /Q | Out-Null
             "package root: $pkg"
             icacls $pkg
             Get-ChildItem -LiteralPath $pkg -Recurse -Filter 'install-agent.ps1' | ForEach-Object { $_.FullName }
