@@ -60,6 +60,14 @@ jobs:
             CERTOPS_SIGNING_ENCRYPTION_KEY="$CERTOPS_SIGNING_ENCRYPTION_KEY" \
             CERTOPS_REGISTRATION_ENCRYPTION_KEY="$CERTOPS_REGISTRATION_ENCRYPTION_KEY" \
             "$candidate_node" scripts/certops-linux-systemd.js
+      - name: Show how the installed service journey went
+        if: always()
+        run: |
+          for file in linux-systemd-writepath linux-systemd-reapply linux-installed-file-discovery; do
+            if [ -f "qualification-results/$file.json" ]; then echo "== $file"; sudo cat "qualification-results/$file.json"; echo; fi
+          done
+          echo "== systemd messages about the agent unit, without the agent output"
+          sudo journalctl --no-pager -o short-precise _PID=1 UNIT=tokentimer-agent.service
       - name: Independently clean only receipt-owned host resources
         id: owned-host-cleanup
         if: always()

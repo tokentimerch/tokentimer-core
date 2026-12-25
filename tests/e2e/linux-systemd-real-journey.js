@@ -357,12 +357,12 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       });
       require("../../scripts/certops-linux-published-package").verifyTree(`${ROOT}/app`, vaultCleanup.fileInventory, { installed: true });
     } else {
+      const waitStartWindow = () => installedDiscovery.waitForStartWindow({ serviceProperty, checkProcess: async () => {
+        const pid = await identity(false);
+        return { pid, birth: processBirth(pid) };
+      } });
       const waitPublishedWindow = async () => {
-        if (!published) return;
-        await installedDiscovery.waitForStartWindow({ serviceProperty, checkProcess: async () => {
-          const pid = await identity(false);
-          return { pid, birth: processBirth(pid) };
-        } });
+        if (published) await waitStartWindow();
       };
       const beforeRestart = await lastSeen();
       fs.chmodSync(writeFixture.allowed,0o777);fs.chmodSync(writeFixture.denied,0o777);
@@ -394,7 +394,12 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       await waitFor(async () => Date.parse(await lastSeen()) > Date.parse(seenBeforeCrash), "recovered service authenticates again");
       assert.equal(digest(credential), originalCredential);
       if(published) await require("./helpers/linux-systemd-published-upgrade").qualifyPublishedUpgrade({published,pool,workspaceId,userId,agentId,baseUrl,repoRoot,nodeBinary,writeFixture,command,waitFor,mainPid,identity,lastSeen,createBootstrap,uid,gid,waitPublishedWindow});
-      else await require("./helpers/linux-systemd-reapply").qualifyReapply({pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid});
+      else {
+        // Installation, restart, crash recovery and reapplication start the service
+        // six times. With quick heartbeats, systemd refuses the sixth within 10 seconds.
+        await waitStartWindow();
+        await require("./helpers/linux-systemd-reapply").qualifyReapply({pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid});
+      }
       await installedDiscovery.qualifyInstalledDiscovery({pool,workspaceId,agentId,agentRowId,baseUrl,repoRoot,writeFixture,uid,gid,command,waitFor,mainPid,identity,serviceProperty,registerResource:resource=>discoveryResources.push(resource)});
       installedDiscovery.assertCompletion(ownershipPlan,process.env.RUNNER_TEMP);
       const { retireAgent } = require("../../apps/api/services/certops/agentRegistry");
