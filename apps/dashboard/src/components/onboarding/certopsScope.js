@@ -318,10 +318,19 @@ export function chooseInfrastructure(
 }
 
 /**
- * The session change to store for a pick. Another setup also reopens what sits
- * outside `certops`: who gets alerted and the final check were confirmed for
- * the previous one, and a finished guide is under way again.
+ * The session change for work on another setup or certificate. Who gets alerted
+ * and the final check were confirmed for the previous one, and a finished guide
+ * is under way again.
  */
+export function reopenGuide(progress) {
+  const { recipientsConfirmedFor: _confirmed, ...kept } = progress;
+  return {
+    progress: { ...kept, skipped: [], verified: false },
+    status: 'in_progress',
+  };
+}
+
+/** The session change to store for a pick on the platform and agent step. */
 export function chooseSetup(
   session,
   objective,
@@ -341,14 +350,9 @@ export function chooseSetup(
       options
     ),
   };
-  if (!changesSetup(before, infrastructure, agentId, options.destination)) {
-    return { progress: next };
-  }
-  delete next.recipientsConfirmedFor;
-  return {
-    progress: { ...next, skipped: [], verified: false },
-    status: 'in_progress',
-  };
+  return changesSetup(before, infrastructure, agentId, options.destination)
+    ? reopenGuide(next)
+    : { progress: next };
 }
 
 /**

@@ -1,4 +1,5 @@
 import { buildVaultConfigs, SENSITIVE_PATTERN } from './certopsConfig.js';
+import { sharedDestinationFor } from './certopsMatrix.js';
 
 export const MATERIAL_PROVIDERS = {
   'vault-kv2': {
@@ -107,12 +108,114 @@ export function materialSetupPatch(saved, next) {
           materialIisRollout: null,
           materialIisBinding: null,
           materialWindowsStoreBinding: null,
+          materialInstalledBefore: null,
         }
       : {}),
     materialSetup: next,
     groupId: next.groupId,
     chosenDistributionId: '',
     chosenDistributionConfirmed: '',
+  };
+}
+// What belongs to one distribution. The names and local paths stay proposed.
+const DISTRIBUTION_KEYS = [
+  'materialSetup',
+  'materialPublicationRequest',
+  'materialVerification',
+  'materialIisRollout',
+  'materialIisBinding',
+  'materialWindowsStoreBinding',
+  'materialInstalledBefore',
+  'groupId',
+  'chosenDistributionId',
+  'chosenDistributionConfirmed',
+  'vaultIssuerAgentId',
+  'vaultPublishJobId',
+  'vaultPublishRequestKey',
+  'vaultConsumers',
+  'vaultConsumerAgentId',
+  'vaultBindingId',
+  'vaultMaterialVersionId',
+  'vaultRolloutJobId',
+  'vaultRolloutRequestKey',
+  'vaultDryRunJobIds',
+];
+
+/** Saved progress without the previous distribution, which stays in the workspace. */
+export function withoutDistribution(saved) {
+  const next = { ...saved };
+  for (const key of DISTRIBUTION_KEYS) delete next[key];
+  return next;
+}
+
+/**
+ * Whether picking this agent (null for a new one) leaves the agent that issued
+ * the saved distribution. A publication sent without an answer must be resolved
+ * first: its request key is what prevents a second order.
+ */
+export function changesIssuer(saved, agentId) {
+  const issuer = saved.materialSetup?.issuerAgentId || saved.vaultIssuerAgentId;
+  const changed = Boolean(
+    issuer && (agentId ? agentId !== issuer : saved.chosenAgentId)
+  );
+  if (changed && saved.vaultPublishRequestKey && !saved.vaultPublishJobId)
+    throw new Error(
+      'Finish the publication you started in Configure material store before choosing another issuing agent.'
+    );
+  return changed;
+}
+
+const completedAt = group =>
+  Date.parse(group?.lastCompletedAt || group?.lastVerifiedAt || '');
+const isCompleted = group =>
+  group?.completed === true || group?.verified === true;
+
+/**
+ * Remembers an installation that was finished before the operator chose where
+ * to install next, so that it does not finish the step for the new servers.
+ */
+export function installedBefore(summary, groupId, destination) {
+  const group = summary?.certops?.distribution?.items?.find(
+    g => g.id === groupId
+  );
+  if (!isCompleted(group)) return null;
+  const at = completedAt(group);
+  return {
+    groupId,
+    completedAt: Number.isNaN(at) ? null : new Date(at).toISOString(),
+    ...(destination ? { destination } : {}),
+  };
+}
+
+/** Only installations older than the operator's last choice are finished. */
+export function onlyInstalledBefore(summary, saved) {
+  const group = selectedMaterialGroup(summary, saved);
+  const before = saved.materialInstalledBefore;
+  return (
+    isCompleted(group) &&
+    before?.groupId === group.id &&
+    !(completedAt(group) > Date.parse(before.completedAt || ''))
+  );
+}
+
+/** The value to store when the destination of a shared certificate changes. */
+export function destinationPatch(summary, saved, destination) {
+  const current = sharedDestinationFor(saved);
+  const patch = { materialDestination: destination };
+  if (destination === current) return patch;
+  if (onlyInstalledBefore(summary, saved)) {
+    // Back to the destination that was finished: nothing was left undone.
+    return saved.materialInstalledBefore.destination === destination
+      ? { ...patch, materialInstalledBefore: null }
+      : patch;
+  }
+  return {
+    ...patch,
+    materialInstalledBefore: installedBefore(
+      summary,
+      materialSetup(saved).groupId,
+      current
+    ),
   };
 }
 export function agentRequirements(
@@ -204,10 +307,10 @@ export function materialStoreSatisfied(summary, saved, now = Date.now()) {
   );
 }
 export function materialConsumersSatisfied(summary, saved) {
-  const group = selectedMaterialGroup(summary, saved);
   return (
     materialStoreSatisfied(summary, saved) &&
-    (group?.completed === true || group?.verified === true)
+    isCompleted(selectedMaterialGroup(summary, saved)) &&
+    !onlyInstalledBefore(summary, saved)
   );
 }
 

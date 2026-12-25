@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Box,
   Checkbox,
   FormControl,
   FormLabel,
@@ -43,7 +44,9 @@ import {
   featureReady,
   materialAgents,
   materialConfigs,
+  destinationPatch,
   materialSetup,
+  onlyInstalledBefore,
   materialStoreSatisfied,
   selectedMaterialGroup,
   materialProvider,
@@ -726,7 +729,10 @@ function MaterialConsumerForm({ ctx }) {
               // IIS is not a destination the setup can keep: it is gated.
               if (value === 'win32') return;
               try {
-                await saveCertops(ctx, { materialDestination: value });
+                await saveCertops(
+                  ctx,
+                  destinationPatch(ctx.summary, saved, value)
+                );
               } catch (err) {
                 setError(materialActionError(err));
               }
@@ -741,6 +747,36 @@ function MaterialConsumerForm({ ctx }) {
             </option>
           </Select>
         </FormControl>
+        {ready && onlyInstalledBefore(ctx.summary, saved) && (
+          <StatusPanel
+            status='info'
+            title='Already installed on earlier servers'
+          >
+            Authorize and install on a new server below. If you do not need
+            another server, use the ones already installed.
+            <Box mt={2}>
+              <DashboardActionButton
+                size='sm'
+                variant='outline'
+                onClick={async () => {
+                  try {
+                    // The final card describes the servers that were kept.
+                    const kept = saved.materialInstalledBefore.destination;
+                    await saveCertops(ctx, {
+                      materialInstalledBefore: null,
+                      ...(kept ? { materialDestination: kept } : {}),
+                    });
+                    if (kept) setDestination(kept);
+                  } catch (err) {
+                    setError(materialActionError(err));
+                  }
+                }}
+              >
+                Use the servers already installed
+              </DashboardActionButton>
+            </Box>
+          </StatusPanel>
+        )}
         {!consumers.length && (
           <StatusPanel status='warning'>
             No {platform === 'linux' ? 'Linux' : 'Windows'} consumer agents are

@@ -3,7 +3,12 @@ import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import {
+  installerOptionsFor,
+  installerOptionsKey,
+} from '../../src/components/onboarding/certopsConfig.js';
 import { chooseSetup } from '../../src/components/onboarding/certopsScope.js';
+import { saveSetup } from '../../src/components/onboarding/certopsSetupSteps.jsx';
 import { planJourney } from '../../src/components/onboarding/journeyPlanner.js';
 import { progressForGoalChange } from '../../src/components/onboarding/sessionTransitions.js';
 import { realAgent } from './helpers/realAgentPayload.js';
@@ -424,4 +429,127 @@ describe('another agent on the same system', () => {
       progress: session.progress,
     });
   });
+});
+
+describe('another certificate on the same agent', () => {
+  it('reopens the steps after the configuration and the end of the guide', async () => {
+    server.session = {
+      ...structuredClone(finishedObserve),
+      intent: { goal: 'certops_automate' },
+      progress: {
+        verified: true,
+        recipientsConfirmedFor: 'certops_automate',
+        certops: {
+          objective: 'automate',
+          infrastructure: 'linux',
+          names: 'www.example.com',
+          zone: 'example.com',
+          dnsProvider: 'cloudflare',
+          certPath: '/etc/ssl/tokentimer/www.pem',
+          caEndpoint: 'https://acme-staging-v02.api.letsencrypt.org/directory',
+          reloadService: '',
+          installerKey: installerOptionsKey(
+            installerOptionsFor({
+              objective: 'automate',
+              certPath: '/etc/ssl/tokentimer/www.pem',
+            })
+          ),
+          configReviewed: true,
+          dryRunJobId: 'd1',
+          issueJobId: 'i1',
+        },
+      },
+    };
+    server.summary = summary(
+      [
+        {
+          ...agent('web-01', 200),
+          commandProfiles: ['certbot'],
+          supportedOperations: ['discover', 'issue', 'reload'],
+        },
+      ],
+      {
+        dryRun: { id: 'd1', status: 'dry_run_complete', agentId: 'web-01' },
+        issueJob: {
+          id: 'i1',
+          status: 'succeeded',
+          mode: 'real',
+          agentId: 'web-01',
+        },
+      }
+    );
+    server.summary.certops.agents.executionEnabled = true;
+    mount();
+    await pressFirst(/^Prepare the agent configuration, review$/);
+    fireEvent.change(await screen.findByLabelText(/^Names/), {
+      target: { value: 'shop.example.com' },
+    });
+    await pressFirst('I saved this file');
+    await waitFor(() =>
+      expect(server.session.progress.certops.names).toBe('shop.example.com')
+    );
+    expect(server.resets).toBe(0);
+    expect(server.session.status).toBe('in_progress');
+    expect(server.session.progress).toMatchObject({
+      skipped: [],
+      verified: false,
+      certops: { dryRunJobId: null, issueJobId: null, issueAttempt: 2 },
+    });
+    expect(server.session.progress).not.toHaveProperty(
+      'recipientsConfirmedFor'
+    );
+    await waitFor(() =>
+      expect(Object.values(badges())).toEqual([
+        'Done',
+        'Done',
+        'Done',
+        'Done',
+        'Now',
+        'Next',
+        'Next',
+        'Next',
+      ])
+    );
+  });
+});
+
+describe('another setup after a finished journey', () => {
+  const ctxWith = journeyFinished => ({
+    journeyFinished,
+    session: { intent: { goal: 'certops_automate' }, progress: { a: 1 } },
+    controller: { update: vi.fn(), restart: vi.fn() },
+  });
+  const change = () => ({ progress: { a: 2 }, status: 'in_progress' });
+
+  it('is a new session that keeps the goal and the saved values', async () => {
+    const ctx = ctxWith(true);
+    await saveSetup(ctx, change, true);
+    expect(ctx.controller.update).not.toHaveBeenCalled();
+    expect(ctx.controller.restart.mock.calls[0][0]()).toEqual({
+      intent: { goal: 'certops_automate' },
+      ...change(),
+    });
+  });
+
+  it('leaves the finished journey as it is when the choice is refused', async () => {
+    const ctx = ctxWith(true);
+    const refuse = () => {
+      throw new Error('Review the previous jobs');
+    };
+    await expect(saveSetup(ctx, refuse, true)).rejects.toThrow('Review');
+    expect(ctx.controller.restart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])(
+    'only updates the session otherwise (finished: %s, another: %s)',
+    async (finished, another) => {
+      const ctx = ctxWith(finished);
+      await saveSetup(ctx, change, another);
+      expect(ctx.controller.update).toHaveBeenCalledWith(change);
+      expect(ctx.controller.restart).not.toHaveBeenCalled();
+    }
+  );
 });

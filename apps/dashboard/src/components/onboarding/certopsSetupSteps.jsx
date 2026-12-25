@@ -28,13 +28,16 @@ import { CopyBlock, ErrorText } from './blocks.jsx';
 import { GOALS } from './modules.js';
 import { ADCS_DRY_RUN_NOTE, buildAdcsConfig } from './adcsModel.js';
 import {
+  changesSetup,
   changesWindowsSetup,
   chooseSetup,
   windowsJobRefs,
   windowsSetupWorkSettled,
   mergeCertops,
+  reopenGuide,
   scopeCertops,
 } from './certopsScope.js';
+import { confirmConfig, replacedOrder } from './certopsOrderChange.js';
 import { pickHint, pickKey, pickMarked } from './guidedSetupStatus.js';
 import {
   CANDIDATE_NOTE_ID,
@@ -49,7 +52,12 @@ import {
   sharedDestinationFor,
   windowsDestinationFor,
 } from './certopsMatrix.js';
-import { featureReady } from './materialSetupModel.js';
+import {
+  changesIssuer,
+  destinationPatch,
+  featureReady,
+  withoutDistribution,
+} from './materialSetupModel.js';
 import ExistingAgentPick, { fittingAgents } from './ExistingAgentPick.jsx';
 import {
   DNS_PROVIDERS,
@@ -189,7 +197,26 @@ export function certopsProgress(ctx) {
   return scopeCertops(ctx.session.progress?.certops, certopsObjectiveFor(ctx));
 }
 
-export async function saveCertops(ctx, patch, { refresh = true } = {}) {
+/**
+ * Saves the change made by `choose(session)`. When it describes `another` setup
+ * and the guide was finished, that is a new journey with its own start date, so
+ * nothing the first server did counts for it. The goal and the typed values
+ * stay. The change is decided before the restart: a refused choice must leave
+ * the finished journey as it is.
+ */
+export async function saveSetup(ctx, choose, another) {
+  // Decided inside the write, so a retry after a conflict sees the latest copy.
+  if (!ctx.journeyFinished || !another) return ctx.controller.update(choose);
+  const { intent } = ctx.session;
+  const change = choose(ctx.session);
+  return ctx.controller.restart(() => ({ intent, ...change }));
+}
+
+export async function saveCertops(
+  ctx,
+  patch,
+  { refresh = true, startsOver = () => false } = {}
+) {
   const objective = certopsObjectiveFor(ctx);
   const result = await ctx.controller.update(session => {
     const before = session.progress?.certops;
@@ -201,16 +228,13 @@ export async function saveCertops(ctx, patch, { refresh = true } = {}) {
         'The setup goal changed. Reopen the previous goal to resume its work.'
       );
     }
-    const changes =
-      typeof patch === 'function'
-        ? patch(scopeCertops(before, objective))
-        : patch;
-    return {
-      progress: {
-        ...session.progress,
-        certops: mergeCertops(before, objective, changes),
-      },
+    const saved = scopeCertops(before, objective);
+    const changes = typeof patch === 'function' ? patch(saved) : patch;
+    const progress = {
+      ...session.progress,
+      certops: mergeCertops(before, objective, changes),
     };
+    return startsOver(saved) ? reopenGuide(progress) : { progress };
   });
   if (refresh) await ctx.refresh();
   return result;
@@ -321,18 +345,33 @@ export function ObjectiveStep({ ctx }) {
           return;
         }
       }
-      // Decided inside the write so a retry after a conflict sees the latest
-      // platform, and the previous platform's step marks do not carry over.
-      await ctx.controller.update(session => {
+      const picked = hasDestination ? destination : undefined;
+      const choose = session => {
         const change = chooseSetup(session, objective, infra, nextAgentId, {
-          destination: hasDestination ? destination : undefined,
+          destination: picked,
           reviewedJobIds: reviewed ? jobRefs : [],
         });
-        if (sharing) {
-          change.progress.certops.materialDestination = sharedDestination;
-        }
+        if (!sharing) return change;
+        // Another issuing agent, or another place to install, is new work: the
+        // distribution finished before must not mark its steps done.
+        const before = scopeCertops(session.progress?.certops, objective);
+        const next = change.progress.certops;
+        change.progress.certops = changesIssuer(before, nextAgentId)
+          ? {
+              ...withoutDistribution(next),
+              materialDestination: sharedDestination,
+            }
+          : {
+              ...next,
+              ...destinationPatch(ctx.summary, before, sharedDestination),
+            };
         return change;
-      });
+      };
+      await saveSetup(
+        ctx,
+        choose,
+        changesSetup(saved, infra, nextAgentId, picked)
+      );
       await ctx.refresh();
       // Reviewing this step from the list: go back to the live step, which
       // the new platform may have moved.
@@ -626,7 +665,7 @@ export function ConfigStep({ ctx }) {
     : '';
   const confirm = async () => {
     try {
-      await saveCertops(ctx, {
+      const values = {
         names: form.names,
         zone: form.zone,
         dnsProvider: form.dnsProvider,
@@ -645,8 +684,16 @@ export function ConfigStep({ ctx }) {
         dnsScopes: form.dnsScopes,
         directories: form.directories,
         revocationOrigins: form.revocationOrigins,
-        configReviewed: true,
-      });
+      };
+      const certops = ctx.summary?.certops;
+      await saveCertops(
+        ctx,
+        current => confirmConfig(current, values, certops),
+        {
+          startsOver: current =>
+            replacedOrder(current, values, certops) === 'finished',
+        }
+      );
     } catch (e) {
       setError(e.message);
     }

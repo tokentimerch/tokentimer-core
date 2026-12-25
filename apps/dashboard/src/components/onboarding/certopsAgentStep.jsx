@@ -48,6 +48,7 @@ import {
   certopsObjectiveFor,
   certopsProgress,
   saveCertops,
+  saveSetup,
 } from './certopsSetupSteps.jsx';
 import { chooseSetup } from './certopsScope.js';
 import { createBootstrapToken } from '../certops/certopsAgentsApi.js';
@@ -389,7 +390,17 @@ export function AgentStep({ ctx }) {
         actions={
           <PrimaryButton
             isDisabled={!values}
-            onClick={() => saveCertops(ctx, { clusterId })}
+            onClick={() =>
+              saveCertops(
+                ctx,
+                { clusterId },
+                {
+                  startsOver: current =>
+                    Boolean(current.clusterId) &&
+                    current.clusterId !== clusterId,
+                }
+              )
+            }
           >
             I installed it
           </PrimaryButton>
@@ -606,13 +617,16 @@ export function AgentStep({ ctx }) {
   const installNewInstead = async () => {
     setError('');
     try {
-      await ctx.controller.update(session =>
-        chooseSetup(
-          session,
-          saved.objective,
-          saved.infrastructure || infra,
-          null
-        )
+      await saveSetup(
+        ctx,
+        session =>
+          chooseSetup(
+            session,
+            saved.objective,
+            saved.infrastructure || infra,
+            null
+          ),
+        true
       );
       await ctx.refresh();
     } catch (e) {

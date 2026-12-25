@@ -46,7 +46,7 @@ import {
   vaultPublishIdempotencyKey,
 } from './certopsConfig.js';
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
-import { chooseDistribution } from './certopsScope.js';
+import { chooseDistribution, reopenGuide } from './certopsScope.js';
 import { scopeDistribution } from './distributionModel.js';
 import ExistingDistributionPick, {
   reusableDistributions,
@@ -454,12 +454,12 @@ export function VaultStep({ ctx }) {
   const saveDistributionChoice = async id => {
     setChoiceError('');
     try {
-      await ctx.controller.update(session => ({
-        progress: {
+      await ctx.controller.update(session =>
+        reopenGuide({
           ...session.progress,
           certops: chooseDistribution(session.progress?.certops, 'vault', id),
-        },
-      }));
+        })
+      );
       await refresh();
     } catch (e) {
       setChoiceError(e.message || 'Could not save your choice.');

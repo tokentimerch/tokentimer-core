@@ -213,12 +213,11 @@ export default function IssueStep({ ctx }) {
   const [priorJobId, setPriorJobId] = useState(null);
   const priorStoreJob = storeOrder && !enrollment && priorJobId === job?.id;
   // The same request returned an order placed before this guide session.
-  const priorIisJob =
-    windows &&
+  const priorOrder =
     !storeOnly &&
     job?.existedBeforeSession === true &&
     issueView(job).done === true;
-  const priorJob = priorStoreJob || priorIisJob;
+  const priorJob = priorStoreJob || priorOrder;
   const view = priorJob
     ? { tone: 'orange', label: 'Review existing job', active: false }
     : storeOrder
@@ -480,7 +479,7 @@ export default function IssueStep({ ctx }) {
               I reviewed the job log, request again
             </DashboardActionButton>
           </>
-        ) : priorIisJob ? (
+        ) : priorOrder ? (
           <DashboardActionButton variant='outline' onClick={askAgain}>
             I reviewed the job, request again
           </DashboardActionButton>

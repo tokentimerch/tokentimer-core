@@ -10,6 +10,7 @@ import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import { WAIT_POLL_MS, useSummaryPolling } from './useSummaryPolling.js';
 import {
   chooseIssuer,
+  reopenGuide,
   restoreWindowsIssueRequest,
   stashWindowsIssueRequest,
 } from './certopsScope.js';
@@ -363,12 +364,12 @@ export default function AdcsStep({ ctx }) {
   const saveIssuerChoice = async id => {
     setChoiceError('');
     try {
-      await ctx.controller.update(session => ({
-        progress: {
+      await ctx.controller.update(session =>
+        reopenGuide({
           ...session.progress,
           certops: chooseIssuer(session.progress?.certops, 'adcs', id),
-        },
-      }));
+        })
+      );
       await ctx.refresh();
     } catch (e) {
       setChoiceError(e.message || 'Could not save your choice.');
