@@ -253,6 +253,9 @@ function runInstaller(args, env = {}) {
   });
 }
 
+// The screen shows the setting as it is pasted after the first brace of the file.
+const settingOf = (block) => JSON.parse(`{${block.trim().replace(/,$/, "")}}`).observedRevocation;
+
 async function main() {
   assert.equal(process.platform, "win32");
   assert.equal(process.env.CERTOPS_WINDOWS_REVOCATION_DISPOSABLE_HOST, "1", "Only a disposable host may run this qualification");
@@ -343,7 +346,7 @@ async function main() {
       await stopAgent();
       await new Promise((resolve) => setTimeout(resolve, 2000));
       const seen = count();
-      editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...JSON.parse(block).observedRevocation } }));
+      editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...settingOf(block) } }));
       await startAgent();
       return seen;
     };
@@ -381,7 +384,7 @@ async function main() {
     await scenario("approval-separates-every-outcome", async () => {
       await apply(page
         ? await page.prepare("valid.lab.test", async (panel) => { for (const origin of approved) await panel.toggle(origin); })
-        : planRevocationChange(await origins(), { enabled: true, selected: approved }).json);
+        : planRevocationChange(await origins(), { enabled: true, selected: approved }).setting);
       await expectStatuses("Approved checks", Object.fromEntries(Object.entries(cases).map(([name, [, expected]]) => [name, expected])));
       assert.equal(blocked.requests.length, 0, "An unapproved address was contacted");
       assert.ok(!published.requests.some((url) => url.includes("redirect-target")), "A redirect was followed");
@@ -394,6 +397,41 @@ async function main() {
         await page.shows("unreachable.lab.test", "Revocation unknown", "Server unreachable");
         await page.shows("blocked.lab.test", "Revocation unknown", "Address not approved");
       }
+    });
+
+    // The operator runs the commands of the screen, with one fault in the file. Their paths are
+    // those of the published package, which uses the Node.js of the host.
+    if (packageKind === "generic") await scenario("file-fault-is-visible-and-repaired", async () => {
+      const screen = await page.commands("blocked.lab.test", at(blocked));
+      assert.ok(screen.text.includes(configPath), "The screen names another file");
+      const operator = (command) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], { encoding: "utf8", timeout: 120000, windowsHide: true, env: psEnv() });
+      const show = (label, command) => { const { status, stdout, stderr } = operator(command); console.log(`--- ${label} (exit ${status}): ${command}\n${stdout}${stderr}`); return stdout; };
+      const before = fs.readFileSync(configPath, "utf8"), acl = configAcl(), backup = `${configPath}.bak`;
+      show("copy", screen.copy);
+      assert.equal(fs.readFileSync(backup, "utf8"), before);
+      const backupAcl = ps(`(Get-Acl -LiteralPath '${backup}').Sddl`).trim();
+      console.log(`ACL config ${acl} copy ${backupAcl}`);
+      assert.doesNotMatch(backupAcl, /;;;(WD|BU|AU|IU)\)/, "The copy is open to other accounts");
+      // The first comma of the file is forgotten.
+      fs.writeFileSync(configPath, before.replace(",", ""));
+      show("restart with a fault", screen.restart);
+      const faulty = show("check with a fault", screen.check);
+      assert.match(faulty, /Stopped/);
+      assert.match(faulty, /fatal error.*failed to parse.*config\.json/);
+      await new Promise((resolve) => setTimeout(resolve, 12000));
+      assert.match(show("same fault, checked later", screen.check), /fatal error.*failed to parse/);
+      fs.copyFileSync(configPath, `${lab}/faulty.json`);
+      show("put the copy back", `Copy-Item ${backup} ${configPath}`);
+      assert.equal(fs.readFileSync(configPath, "utf8"), before);
+      assert.equal(configAcl(), acl, "Putting the copy back changed the ACL");
+      const reportedAt = (await origins()).reportedAt;
+      show("restart after the repair", screen.restart);
+      const restarted = Date.now();
+      await eventually("Report after the repair", async () => (await origins()).reportedAt !== reportedAt);
+      console.log(`MEASURED restart to new report: ${((Date.now() - restarted) / 1000).toFixed(1)} s, ${Object.keys(cases).length} certificates`);
+      assert.match(show("check after the repair", screen.check), /Running/);
+      await freshChecks("Checks after the repair");
+      fs.rmSync(backup);
     });
 
     await scenario("reinstallation-keeps-approved-origins", async () => {
@@ -505,7 +543,7 @@ async function main() {
       const keep = approved.filter((origin) => origin !== at(published));
       const seen = await apply(page
         ? await page.prepare("valid.lab.test", (panel) => panel.toggle(at(published)))
-        : planRevocationChange(await origins(), { enabled: true, selected: keep }).json, () => published.requests.length);
+        : planRevocationChange(await origins(), { enabled: true, selected: keep }).setting, () => published.requests.length);
       await expectStatuses("Removal", { valid: "origin_not_allowed", revoked: "origin_not_allowed", "ocsp-valid": "good" });
       assert.equal(published.requests.length, seen, "A removed address was contacted");
       const found = await statuses();
@@ -517,7 +555,7 @@ async function main() {
     await scenario("deactivation-stops-every-contact", async () => {
       const seen = await apply(page
         ? await page.prepare("ocsp-valid.lab.test", (panel) => panel.toggleMonitoring())
-        : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).json);
+        : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).setting);
       await expectStatuses("Deactivation", every("monitoring_disabled"));
       const agent = await origins();
       assert.deepEqual([agent.monitoring, agent.approvedOriginCount], ["disabled", approved.length - 1]);
@@ -608,6 +646,16 @@ async function openBrowser(fixture, register) {
       await block.scrollIntoViewIfNeeded();
       await shot("configuration");
       return block.innerText();
+    },
+    // What the screen tells the operator to run, for a change that approves one more address.
+    async commands(name, origin) {
+      const dialog = await open(name);
+      await dialog.getByRole("button", { name: "Review addresses" }).click();
+      await dialog.getByTestId("revocation-origins").locator("label.chakra-checkbox", { hasText: origin }).click();
+      const change = dialog.getByTestId("revocation-change");
+      const read = async (label) => (await change.getByRole("group", { name: label }).innerText()).trim();
+      await shot("commands");
+      return { text: await change.innerText(), copy: await read(/^Copy the file/), restart: await read(/^Restart/), check: await read(/^Check the agent/) };
     },
     async shows(name, badge, reason) {
       const dialog = await open(name);
