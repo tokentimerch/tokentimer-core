@@ -16,16 +16,21 @@ const state = JSON.parse(fs.readFileSync(path.join(outDir, "state.json"), "utf8"
 const helperPath = resolveHelperPath();
 assert.ok(helperPath && fs.existsSync(helperPath), `Helper build is missing: ${helperPath}`);
 const appcmd = path.join(process.env.windir || "C:\\Windows", "System32", "inetsrv", "appcmd.exe");
-const logRoot = state.logDir;
+const logRoots = [state.logDir, state.ocspLogDir];
 const caPem = new X509Certificate(Buffer.from(state.caDerBase64, "base64")).toString();
 const cases = state.certs.map((entry) => {
   const cert = new X509Certificate(Buffer.from(entry.derBase64, "base64"));
   return { ...entry, pem: cert.toString(), fingerprint: cert.fingerprint256.replace(/:/g, "").toLowerCase() };
 });
 
-// Flush IIS buffered logs first, then read every W3C line of the site. Only CDP paths are kept.
+// Flush IIS buffered logs first, then read every W3C line of the two sites, in one list per site.
+const servedPaths = ["/cdp/", "/wrong/", "/stale/", "/missing/", "/ocsp"];
 function readRequests() {
   execFileSync("netsh", ["http", "flush", "logbuffer"], { stdio: "ignore" });
+  return logRoots.map((logRoot) => (fs.existsSync(logRoot) ? readSite(logRoot) : []));
+}
+
+function readSite(logRoot) {
   const entries = [];
   const files = fs.readdirSync(logRoot).filter((name) => /^u_ex.*\.log$/i.test(name)).sort();
   for (const name of files) {
@@ -36,7 +41,7 @@ function readRequests() {
       const values = line.split(" ");
       const row = Object.fromEntries(fields.map((field, index) => [field, values[index]]));
       const stem = row["cs-uri-stem"];
-      if (stem && (stem.startsWith("/cdp/") || stem.startsWith("/wrong/"))) {
+      if (stem && servedPaths.some((prefix) => stem.toLowerCase().startsWith(prefix))) {
         entries.push({ stem, status: row["sc-status"], substatus: row["sc-substatus"] });
       }
     }
@@ -44,13 +49,13 @@ function readRequests() {
   return entries;
 }
 
-async function observe(entry, allowedOrigins) {
-  const before = readRequests().length;
+async function observe(entry, allowedOrigins, roots = [caPem]) {
+  const before = readRequests().map((site) => site.length);
   const result = await checkObservedCertificate({
     helperPath, certificatePem: entry.pem, fingerprintSha256: entry.fingerprint,
-    roots: [caPem], intermediates: [], allowedOrigins, timeoutMs: 65000,
+    roots, intermediates: [], allowedOrigins, timeoutMs: 65000,
   });
-  const hits = readRequests().slice(before);
+  const hits = readRequests().flatMap((site, index) => site.slice(before[index]));
   return { result, hits };
 }
 
@@ -77,6 +82,13 @@ const expectations = {
   "reason-5-cessationOfOperation": { verdict: "revoked", reason: null, http: ["crl", "delta_crl"] },
   "reason-6-certificateHold": { verdict: "revoked", reason: null, http: ["crl", "delta_crl"] },
   "ldap-only": { verdict: "unknown", reason: "unsupported_format", http: [] },
+  "stale-crl": { verdict: "unknown", reason: "response_stale", http: ["crl"], outcome: "response_stale" },
+  "unreachable-crl": { verdict: "unknown", reason: "responder_unreachable", http: ["crl"], outcome: "responder_unreachable", served: false },
+  "missing-crl": { verdict: "unknown", reason: "responder_http_error", http: ["crl"], outcome: "responder_http_error" },
+  "ocsp-good": { verdict: "good", reason: null, http: ["ocsp"] },
+  "ocsp-revoked": { verdict: "revoked", reason: null, http: ["ocsp"] },
+  "ocsp-and-crl": { verdict: "good", reason: null, http: ["ocsp"] },
+  "revoked-in-delta-only": { verdict: "revoked", reason: null, http: ["crl", "delta_crl"] },
   "wrong-ca": { verdict: "unknown", reason: null, http: ["crl"], outcome: "response_invalid" },
 };
 
@@ -132,15 +144,26 @@ async function pass2Verify() {
       // The approved origin must be exactly the origin the agent reports for this address.
       assert.equal(new URL(endpoint.url).origin, endpoint.origin, `${entry.name}: ${kind} origin differs from its URL origin`);
     }
-    if (expected.http.length) {
+    if (expected.served === false) {
+      assert.equal(approved.hits.length, 0, `${entry.name}: a closed port answered`);
+    } else if (expected.http.length) {
       assert.ok(approved.hits.length >= expected.http.length, `${entry.name}: expected requests after approval, got ${a.requests}`);
       if (expected.http.includes("delta_crl")) assert.ok(a.requests.some((r) => /\+\.crl|%2B\.crl/i.test(r)), `${entry.name}: no delta request`);
-      if (expected.http.includes("crl")) assert.ok(a.requests.some((r) => /\/(cdp|wrong)\/[^/+]+\.crl /.test(r)), `${entry.name}: no base request`);
+      if (expected.http.includes("ocsp")) assert.ok(a.requests.some((r) => /^\/ocsp\S* 200\./i.test(r)), `${entry.name}: no answered OCSP request`);
+      if (expected.http.includes("crl")) assert.ok(a.requests.some((r) => /\/(cdp|wrong|stale|missing)\/[^/+]+\.crl /.test(r)), `${entry.name}: no base request`);
     } else {
       assert.equal(approved.hits.length, 0, `${entry.name}: a request for a certificate without HTTP addresses`);
     }
     records.push({ name: entry.name, beforeApproval: b, approved: a, originApproved: origins, negativeControl: `http://${state.ip}:8080` });
     console.log(JSON.stringify({ scenario: entry.name, verdict: a.verdict, chainStatus: a.chainStatus, reason: a.reason, origins, requests: a.requests, beforeApprovalRequests: b.requests.length }));
+  }
+  // Control: the same certificate and answers must not pass when another CA is the trusted root.
+  for (const name of ["good", "reason-1-keyCompromise", "ocsp-good"]) {
+    const entry = cases.find((item) => item.name === name);
+    const origins = records.find((item) => item.name === name).originApproved;
+    const { verdict, reason, chainStatus } = summarize(await observe(entry, origins, [state.otherCaPem]));
+    assert.equal(verdict, "unknown", `${name}: verified under a root that did not issue it`);
+    console.log(JSON.stringify({ scenario: `${name}-under-another-root`, verdict, chainStatus, reason }));
   }
   return records;
 }
@@ -155,6 +178,8 @@ function setDoubleEscaping(value) {
 
 (async () => {
   const report = { caName: state.caName, ip: state.ip, probes: state.probes, crlFiles: state.crlFiles, ocsp: state.ocsp };
+  const missing = Object.keys(expectations).filter((name) => !cases.some((entry) => entry.name === name));
+  assert.deepEqual(missing, [], "Certificates are missing from the lab");
   report.pass1DefaultFiltering = { requestFiltering: setDoubleEscaping("false"), records: await pass1Record() };
   report.pass2DoubleEscapingOnCdp = { requestFiltering: setDoubleEscaping("true"), records: await pass2Verify() };
   fs.writeFileSync(path.join(outDir, "results.json"), JSON.stringify(report, null, 2));

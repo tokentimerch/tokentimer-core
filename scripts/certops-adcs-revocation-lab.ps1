@@ -1,8 +1,8 @@
 # Trial qualification for the observed-revocation agent path (PR 1137).
 # Provision: a standalone AD CS root on a disposable GitHub-hosted Windows runner, HTTP CDP and AIA
 # served by IIS on a private IPv4 address, base and delta CRLs, certificates for every AD CS
-# revocation reason, an unhold, a LDAP-only and a LDAP-then-HTTP certificate, and a CRL signed by a
-# different CA. Cleanup: removes only what the state file records as owned.
+# revocation reason, an unhold, a LDAP-only and a LDAP-then-HTTP certificate, a CRL signed by a
+# different CA, an expired CRL, unreachable addresses and the Windows Online Responder. Cleanup: removes only what the state file records as owned.
 # This is a single-tier hierarchy (StandaloneRootCA); no enterprise, template or domain behaviour is covered.
 param(
   [Parameter(Mandatory)][ValidateSet('Provision', 'Cleanup')][string]$Mode,
@@ -42,7 +42,7 @@ function Set-Publication([string[]]$Crl, [string[]]$Aia) {
   Restart-Service -Name CertSvc
 }
 
-function Issue-Certificate([string]$Name, [string]$Phase, [string]$Config) {
+function Request-Certificate([string]$Name, [string]$Config, [string[]]$Extensions) {
   $dir = Join-Path $Out 'certificates'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $inf = Join-Path $dir "$Name.inf"
@@ -53,9 +53,9 @@ function Issue-Certificate([string]$Name, [string]$Phase, [string]$Config) {
     '[Version]', 'Signature="$Windows NT$"', '[NewRequest]',
     "Subject=`"CN=$dns`"", 'KeyLength=2048', 'KeyAlgorithm=RSA',
     'ProviderName="Microsoft Software Key Storage Provider"', 'MachineKeySet=TRUE', 'Exportable=FALSE',
-    'RequestType=PKCS10', 'KeyUsage=0xa0',
+    'RequestType=PKCS10', $(if ($Name -eq 'ocsp-signer') { 'KeyUsage=0x80' } else { 'KeyUsage=0xa0' }),
     "KeyContainer=CertOpsRevocation-$Name-$([Guid]::NewGuid().ToString('N'))",
-    '[Extensions]', '2.5.29.17="{text}"', "_continue_=`"dns=$dns`"", '2.5.29.37="{text}1.3.6.1.5.5.7.3.1"')
+    '[Extensions]') + $Extensions
   Set-Content -LiteralPath $inf -Value $lines -Encoding ascii
   Native certreq @('-new', '-q', $inf, $csr) | Out-Null
   $request = New-Object -ComObject CertificateAuthority.Request
@@ -64,6 +64,12 @@ function Issue-Certificate([string]$Name, [string]$Phase, [string]$Config) {
   if ($disposition -ne 5 -or $requestId -le 0) { throw "Expected a pending request for ${Name}: disposition=$disposition request=$requestId" }
   Native certutil @('-config', $Config, '-resubmit', "$requestId") | Out-Null
   Native certreq @('-retrieve', '-q', '-config', $Config, "$requestId", $cer) | Out-Null
+  return $cer
+}
+
+function Issue-Certificate([string]$Name, [string]$Phase, [string]$Config) {
+  $dns = "$Name.lab.invalid"
+  $cer = Request-Certificate -Name $Name -Config $Config -Extensions @('2.5.29.17="{text}"', "_continue_=`"dns=$dns`"", '2.5.29.37="{text}1.3.6.1.5.5.7.3.1"')
   $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
   $dump = Native certutil @('-dump', $cer)
   $serial = [regex]::Match($dump, 'Serial Number:\s*([0-9a-fA-F]+)').Groups[1].Value
@@ -107,12 +113,12 @@ if ($Mode -eq 'Provision') {
   $script:state = [ordered]@{
     scope = 'adcs-revocation-trial'; candidateSha = $env:GITHUB_SHA; image = $env:ImageVersion
     ip = $ip; caName = $caName; siteName = $siteName; www = $www; siteId = $null; logDir = $null
-    caDerBase64 = $null; certs = @(); probes = [ordered]@{}; crlFiles = @(); ocsp = $null
+    caDerBase64 = $null; otherCaPem = $null; ocspLogDir = $null; certs = @(); probes = [ordered]@{}; crlFiles = @(); ocsp = $null
     owned = [ordered]@{ lab = $false; webRole = $false; adcsRole = $false; ca = $false; site = $false; defaultSiteStopped = $false; onlineRole = $false }
     cleanup = 'pending'; cleanupErrors = @()
   }
   $script:state.owned.lab = $true
-  New-Item -ItemType Directory -Path $Lab, $www, (Join-Path $www 'cdp'), (Join-Path $www 'wrong') | Out-Null
+  New-Item -ItemType Directory -Path $Lab, $www, (Join-Path $www 'cdp'), (Join-Path $www 'wrong'), (Join-Path $www 'stale') | Out-Null
   Save-State
 
   $script:state.owned.webRole = -not (Get-WindowsFeature Web-Server).Installed
@@ -199,7 +205,88 @@ if ($Mode -eq 'Provision') {
   # Phase D: a CDP that is served from a directory we overwrite with a CRL from another CA.
   Set-Publication -Crl @("54:http://$ip/wrong/%3%8%9.crl", "65:$www\wrong\%3%8%9.crl") -Aia $aia
   Issue-Certificate -Name 'wrong-ca' -Phase 'D' -Config $config
+
+  # Phase E: an expired CRL signed by this CA, a refused connection and a missing file.
+  Set-Publication -Crl @("54:http://$ip/stale/%3%8%9.crl", $localCrl) -Aia $aia
+  Issue-Certificate -Name 'stale-crl' -Phase 'E' -Config $config
+  Set-Publication -Crl @("54:http://${ip}:8099/closed/%3%8%9.crl", $localCrl) -Aia $aia
+  Issue-Certificate -Name 'unreachable-crl' -Phase 'E' -Config $config
+  Set-Publication -Crl @("54:http://$ip/missing/%3%8%9.crl", $localCrl) -Aia $aia
+  Issue-Certificate -Name 'missing-crl' -Phase 'E' -Config $config
+  $caThumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new($caCer).Thumbprint
+  Native certutil @('-silent', '-f', '-cert', $caThumbprint, '-sign', $base, (Join-Path $www "stale\$caName.crl"), 'now-10:00+05:00') | Out-Null
+  Native certutil @('-dump', (Join-Path $www "stale\$caName.crl")) | Set-Content -LiteralPath (Join-Path $Out 'crl-stale.txt') -Encoding utf8
+
+  # Phase F: the Windows Online Responder, with a signing certificate issued by this CA.
+  $ocspRole = Install-WindowsFeature ADCS-Online-Cert -IncludeManagementTools
+  $script:state.owned.onlineRole = [bool]$ocspRole.Success
+  Save-State
+  if (-not $ocspRole.Success -or $ocspRole.RestartNeeded -ne 'No') { throw 'Online Responder installation requires a reboot or failed' }
+  Install-AdcsOnlineResponder -Force | Out-Null
+  # The responder web proxy lives in the default site. A separate port keeps its requests countable.
+  New-WebBinding -Name 'Default Web Site' -Protocol http -IPAddress $ip -Port 8085
+  Get-WebBinding -Name 'Default Web Site' -Port 80 | Remove-WebBinding
+  Start-Website -Name 'Default Web Site'
+  $script:state.ocspLogDir = Join-Path ([Environment]::ExpandEnvironmentVariables('%SystemDrive%')) "inetpub\logs\LogFiles\W3SVC$((Get-Website -Name 'Default Web Site').Id)"
+  Native certutil @('-setreg', 'policy\EditFlags', '+EDITF_ENABLEOCSPREVNOCHECK') | Out-Null
+  $ocspAia = $aia + "32:http://${ip}:8085/ocsp"
   Set-Publication -Crl @($httpCrl, $localCrl) -Aia $aia
+  $signerFile = Request-Certificate -Name 'ocsp-signer' -Config $config -Extensions @('2.5.29.37="{text}1.3.6.1.5.5.7.3.9"', '1.3.6.1.5.5.7.48.1.5=Empty')
+  Native certreq @('-accept', '-q', '-machine', $signerFile) | Out-Null
+  $signerThumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new($signerFile).Thumbprint
+  $signer = Get-Item -LiteralPath "Cert:\LocalMachine\My\$signerThumbprint"
+  $signerDump = Native certutil @('-dump', $signerFile)
+  $signerDump | Set-Content -LiteralPath (Join-Path $Out 'ocsp-signer.txt') -Encoding utf8
+  # Only the responder's service account may read its signing key.
+  $keyName = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($signer).Key.UniqueName
+  $keyFile = Join-Path $env:ProgramData "Microsoft\Crypto\Keys\$keyName"
+  if (-not (Test-Path -LiteralPath $keyFile)) { throw 'The OCSP signing key file was not found' }
+  Native icacls @($keyFile, '/grant', '*S-1-5-20:R') | Out-Null
+
+  Set-Publication -Crl @($localCrl) -Aia $ocspAia
+  foreach ($name in 'ocsp-good', 'ocsp-revoked') { Issue-Certificate -Name $name -Phase 'F' -Config $config }
+  Set-Publication -Crl @($httpCrl, $localCrl) -Aia $ocspAia
+  Issue-Certificate -Name 'ocsp-and-crl' -Phase 'F' -Config $config
+  Set-Publication -Crl @($httpCrl, $localCrl) -Aia $aia
+  Issue-Certificate -Name 'revoked-in-delta-only' -Phase 'G' -Config $config
+  Native certutil @('-config', $config, '-revoke', (Get-Serial 'ocsp-revoked'), '1') | Out-Null
+  Native certutil @('-config', $config, '-crl') | Out-Null
+  # Phase G: revoked after the base CRL, published in the delta CRL alone.
+  Native certutil @('-config', $config, '-revoke', (Get-Serial 'revoked-in-delta-only'), '1') | Out-Null
+  Native certutil @('-config', $config, '-crl', 'delta') | Out-Null
+  $deltaSerial = Get-Serial 'revoked-in-delta-only'
+  $baseText = Native certutil @('-dump', $base); $deltaText = Native certutil @('-dump', $delta)
+  if ($baseText -match $deltaSerial -or $deltaText -notmatch $deltaSerial) { throw 'The delta-only revocation is not in the delta CRL alone' }
+
+  $admin = New-Object -ComObject 'CertAdm.OCSPAdmin'
+  [void]$admin.GetConfiguration($env:COMPUTERNAME, $false)
+  $entry = $admin.OCSPCAConfigurationCollection.CreateCAConfiguration('certops-lab', [byte[]][Convert]::FromBase64String($script:state.caDerBase64))
+  # Silent, signer issued by the CA, signer assigned by hand, responder identified by its key.
+  $entry.SigningFlags = [int]0x69
+  $entry.SigningCertificate = [byte[]]$signer.RawData
+  $entry.HashAlgorithm = 'SHA256'
+  $entry.ProviderCLSID = '{4956d17f-88fd-4198-b287-1e6e65883b19}'
+  $properties = [Array]::CreateInstance([object], 1, 2)
+  $properties[0, 0] = 'BaseCrlUrls'
+  $properties[0, 1] = [string[]]@("http://$ip/cdp/$caName.crl")
+  $entry.ProviderProperties = $properties
+  [void]$admin.SetConfiguration($env:COMPUTERNAME, $false)
+  Restart-Service -Name OCSPSvc -Force
+  $code = $null
+  foreach ($attempt in 1..20) {
+    Start-Sleep -Seconds 3
+    $check = New-Object -ComObject 'CertAdm.OCSPAdmin'
+    [void]$check.GetConfiguration($env:COMPUTERNAME, $false)
+    if ($check.OCSPCAConfigurationCollection.Count -ne 1) { continue }
+    $code = [int]$check.OCSPCAConfigurationCollection.Item(0).ErrorCode
+    if ($code -eq 0) { break }
+  }
+  $script:state.ocsp = [ordered]@{ url = "http://${ip}:8085/ocsp"; errorCode = $code; noCheck = [bool]($signerDump -match '1\.3\.6\.1\.5\.5\.7\.48\.1\.5') }
+  Save-State
+  if ($code -ne 0) {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-OnlineResponder*' } -MaxEvents 10 -ErrorAction SilentlyContinue | Format-List TimeCreated, Id, Message | Out-String | Write-Host
+    throw "The Online Responder reports error $code"
+  }
 
   $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
   if (-not $openssl) { $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe' }
@@ -220,11 +307,7 @@ if ($Mode -eq 'Provision') {
     Copy-Item -LiteralPath 'other.crl' -Destination (Join-Path $www "wrong\$caName.crl") -Force
   } finally { Pop-Location }
 
-  try {
-    $ocsp = Install-WindowsFeature ADCS-Online-Cert -IncludeManagementTools
-    $script:state.owned.onlineRole = [bool]$ocsp.Success
-    $script:state.ocsp = [ordered]@{ success = [bool]$ocsp.Success; restartNeeded = [string]$ocsp.RestartNeeded; exitCode = [string]$ocsp.ExitCode; configured = $false; note = 'Responder role installed only; no revocation configuration or OCSP signing certificate in this trial' }
-  } catch { $script:state.ocsp = [ordered]@{ success = $false; error = $_.Exception.Message; configured = $false } }
+  $script:state.otherCaPem = Get-Content -LiteralPath (Join-Path $otherDir 'other.pem') -Raw
   $script:state.certs = @($script:state.certs)
   Save-State
   Write-Host "Provisioned $($script:state.certs.Count) certificates for $caName on $ip"
@@ -236,9 +319,9 @@ if ($Mode -eq 'Cleanup') {
   $owned = $script:state.owned
   $actions = @(
     { if ($owned.site) { Import-Module WebAdministration; if (Get-Website -Name $script:state.siteName -ErrorAction SilentlyContinue) { Remove-Website -Name $script:state.siteName } } },
-    { if ($owned.defaultSiteStopped) { Import-Module WebAdministration; Start-Website -Name 'Default Web Site' } },
     { if ($owned.ca) { Uninstall-AdcsCertificationAuthority -Force | Out-Null } },
     { Remove-OwnedCaCertificates -CaName $script:state.caName },
+    { if ($owned.onlineRole) { Uninstall-AdcsOnlineResponder -Force | Out-Null } },
     { if ($owned.onlineRole) { $removed = Uninstall-WindowsFeature ADCS-Online-Cert; if (-not $removed.Success) { throw 'Online Responder removal failed' } } },
     { if ($owned.adcsRole) { $removed = Uninstall-WindowsFeature ADCS-Cert-Authority; if (-not $removed.Success) { throw 'AD CS removal failed' } } },
     { if ($owned.webRole) { $removed = Uninstall-WindowsFeature Web-Server; if (-not $removed.Success) { throw 'IIS removal failed' } } },
