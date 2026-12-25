@@ -106,6 +106,8 @@ WS_RESP="$(post /api/v1/workspaces '{"name":"Trial workspace"}')"
 echo "$WS_RESP" | tee "$EV/workspace-$BASE_TAG.txt"
 WS="$(echo "$WS_RESP" | sed '$d' | jq -r '.id // .workspace.id')"
 log "workspace $WS"
+# A fresh install needs operator activation before a second configuration.
+post /api/v1/admin/auto-sync/activation '{"workers_drained":true,"worker_image_verified":true}' | tee "$EV/activation-$BASE_TAG.txt"
 
 cfg() { # name token scan_params-json cleanup
   post "/api/v1/workspaces/$WS/auto-sync" "$(jq -n \
@@ -118,12 +120,11 @@ cfg daily good-token '{}' false | tee "$EV/config-daily-$BASE_TAG.txt"
 CFG_DAILY="$(sed '$d' "$EV/config-daily-$BASE_TAG.txt" | jq -r '.id // .config.id')"
 cfg disabled good-token '{}' false | tee "$EV/config-disabled-$BASE_TAG.txt"
 CFG_DISABLED="$(sed '$d' "$EV/config-disabled-$BASE_TAG.txt" | jq -r '.id // .config.id')"
-cfg filtered good-token '{"filterRules":[{"field":"name","mode":"exclude","match":"exact","value":"skip-me"}]}' true | tee "$EV/config-filtered-$BASE_TAG.txt"
+cfg filtered good-token '{"filterRules":[{"field":"name","action":"exclude","match":"exact","value":"skip-me"}]}' true | tee "$EV/config-filtered-$BASE_TAG.txt"
 cfg failing bad-token '{}' false | tee "$EV/config-failing-$BASE_TAG.txt"
 CFG_FAILING="$(sed '$d' "$EV/config-failing-$BASE_TAG.txt" | jq -r '.id // .config.id')"
 
-step "3. Activation and first runs on $BASE_TAG"
-post /api/v1/admin/auto-sync/activation '{"workers_drained":true,"worker_image_verified":true}' | tee "$EV/activation-$BASE_TAG.txt"
+step "3. First run on $BASE_TAG"
 psql_q "UPDATE auto_sync_configs SET enabled = FALSE WHERE id = '$CFG_DISABLED'" >/dev/null
 post "/api/v1/workspaces/$WS/auto-sync/$CFG_DAILY/run" '{}' | tee "$EV/run-daily-$BASE_TAG.txt"
 log "waiting for the first run of the daily configuration"
