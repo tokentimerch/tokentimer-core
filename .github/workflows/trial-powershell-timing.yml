@@ -1,0 +1,38 @@
+name: "Trial: PowerShell observation time (PR 1137)"
+on:
+  push:
+    branches: [test/024-1137-timing]
+permissions:
+  contents: read
+jobs:
+  timing:
+    name: powershell-timing (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/certops-node-setup
+      - name: Expose shipped Git OpenSSL
+        shell: pwsh
+        run: "'C:\\Program Files\\Git\\usr\\bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8"
+      - name: Run the real suite with timed PowerShell calls
+        shell: bash
+        run: |
+          export TT_POWERSHELL_TIMING="$(cygpath -m "$RUNNER_TEMP")/powershell-timing.jsonl"
+          echo "TT_POWERSHELL_TIMING=$TT_POWERSHELL_TIMING" >> "$GITHUB_ENV"
+          NODE_OPTIONS="--require $(cygpath -m "$GITHUB_WORKSPACE")/.github/trial/powershell-timing.cjs" pnpm run test:certops:qualification > suite.log 2>&1 || echo "suite exit $?"
+          grep -E "^ℹ (tests|pass|fail|skipped)|^✖|Windows observation loss drains|encoding variants preserve|killing the lock owner after" suite.log || true
+      - name: Report the measured times
+        shell: bash
+        run: |
+          node -e '
+            const rows = require("fs").readFileSync(process.env.TT_POWERSHELL_TIMING, "utf8").trim().split("\n").map(JSON.parse);
+            const show = (label, list) => { const ms = list.map((r) => r.ms).sort((a, b) => a - b); if (ms.length) console.log("TIMING", label, "calls", ms.length, "median", ms[ms.length >> 1], "p95", ms[Math.floor(ms.length * 0.95)], "max", ms[ms.length - 1], "over-limit", list.filter((r) => r.error).length); };
+            for (const limit of [...new Set(rows.map((r) => r.limit))].sort((a, b) => a - b)) show(`limit ${limit} process-observation`, rows.filter((r) => r.limit === limit && r.process));
+            for (const r of rows.filter((x) => x.test === "certops-store-observation-loss.test.js")) console.log("TIMING loss-test", JSON.stringify(r));'
