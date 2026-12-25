@@ -99,7 +99,12 @@ A workspace manager or admin chooses them:
 - For a new agent, under **Contact groups** in **Agents → Deploy an agent**.
 - For a registered agent, in **Agents → Edit alerting**. This works with downtime alerts on or off.
 
-The agent's downtime alerts use the same groups. Without a group, or when all its groups were deleted, new certificates use the workspace default.
+The agent's downtime alerts use the same groups. Without a group, or when none of its groups has a contact or webhook left, new certificates use the workspace default.
+
+The settings of these groups then apply to the certificate:
+
+- **Thresholds:** a group's own thresholds replace those of the workspace. For example, a group with only a 3-day threshold gets no alert at 7 days, even when the workspace alerts at 7 days.
+- **Weekly digest:** the certificate appears only in the digest of these groups. If none of them receives a digest, it appears in none.
 
 The groups are copied once, when the certificate is added:
 
@@ -108,6 +113,8 @@ The groups are copied once, when the certificate is added:
 - When several agents find the same certificate, the groups of the first one stay.
 
 To change a certificate already in the inventory, open it and edit its **Contact groups**.
+
+The agent's groups do not apply to manual imports, provider sync, endpoint monitors, cert-manager or certificates that TokenTimer issues through an agent. These use the groups chosen there, or the workspace default.
 
 ## Related
 

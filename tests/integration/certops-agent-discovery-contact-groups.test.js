@@ -43,11 +43,13 @@ describe("Contact groups of agent-discovered certificates on real PostgreSQL", f
   async function workspace({ groups = ["alpha", "beta", "fallback"], limit = 100 } = {}) {
     const id = (await db.query(`INSERT INTO workspaces(id,name,plan,created_by,certops_managed_identity_limit)
       VALUES(gen_random_uuid(),'Discovery groups','oss',$1,$2) RETURNING id`, [userId, limit])).rows[0].id;
-    await db.query(`INSERT INTO workspace_settings(workspace_id,contact_groups,default_contact_group_id)
-      VALUES($1,$2::jsonb,'fallback')
+    // Every group can alert somebody unless a test says otherwise.
+    await db.query(`INSERT INTO workspace_settings(workspace_id,contact_groups,default_contact_group_id,webhook_urls)
+      VALUES($1,$2::jsonb,'fallback',$3::jsonb)
       ON CONFLICT (workspace_id) DO UPDATE SET contact_groups=EXCLUDED.contact_groups,
-        default_contact_group_id=EXCLUDED.default_contact_group_id`,
-    [id, JSON.stringify(groups.map((group) => ({ id: group, name: group })))]);
+        default_contact_group_id=EXCLUDED.default_contact_group_id, webhook_urls=EXCLUDED.webhook_urls`,
+    [id, JSON.stringify(groups.map((group) => ({ id: group, name: group, webhook_names: ["On call"] }))),
+      JSON.stringify([{ name: "On call", kind: "generic", url: "https://hooks.example.test/on-call" }])]);
     return id;
   }
   async function assignAgent(principal, ids) {
@@ -127,6 +129,40 @@ describe("Contact groups of agent-discovered certificates on real PostgreSQL", f
     const workspaceId = await workspace();
     await send(await agent(workspaceId, ["aaa-deleted", "beta"]), observation("/etc/ssl/mixed.pem"));
     assert.deepEqual(await groupsOf(workspaceId), [{ groups: ["beta"], legacy: "beta" }]);
+  });
+
+  it("leaves out the groups that have no recipient left", async () => {
+    const workspaceId = await workspace(), other = await workspace();
+    const contact = async (owner, name, { email, phone } = {}) => (await db.query(`INSERT INTO workspace_contacts
+        (workspace_id,first_name,last_name,phone_e164,details) VALUES($1,$2,'On call',$3,$4::jsonb) RETURNING id`,
+    [owner, name, phone || null, JSON.stringify(email ? { email } : {})])).rows[0].id;
+    const reachable = await contact(workspaceId, "Reachable", { email: "reachable@example.test" });
+    const phone = await contact(workspaceId, "Phone", { phone: "+41790000000" });
+    const noAddress = await contact(workspaceId, "No address");
+    const foreign = await contact(other, "Foreign", { email: "foreign@example.test" });
+    const cases = [
+      ["email", { email_contact_ids: [reachable] }, true],
+      ["one-of-two", { email_contact_ids: [randomUUID(), reachable] }, true],
+      ["whatsapp", { whatsapp_contact_ids: [phone] }, true],
+      ["webhook", { webhook_names: [" On call "] }, true],
+      ["legacy-webhook", { webhook_name: "On call" }, true],
+      ["nothing", {}, false],
+      ["emptied", { email_contact_ids: [], whatsapp_contact_ids: [], webhook_names: [] }, false],
+      ["deleted-contact", { email_contact_ids: [randomUUID()] }, false],
+      ["invalid-contact", { email_contact_ids: ["not-a-uuid"] }, false],
+      ["no-address", { email_contact_ids: [noAddress], whatsapp_contact_ids: [noAddress] }, false],
+      ["email-without-phone", { whatsapp_contact_ids: [reachable] }, false],
+      ["other-workspace", { email_contact_ids: [foreign] }, false],
+      ["deleted-webhook", { webhook_names: ["Removed"] }, false],
+    ];
+    await db.query("UPDATE workspace_settings SET contact_groups=$2::jsonb WHERE workspace_id=$1",
+      [workspaceId, JSON.stringify([...cases.map(([id, recipients]) => ({ id, name: id, ...recipients })), { id: "fallback" }])]);
+    for (const [id, , kept] of cases) {
+      const before = (await routing(workspaceId)).length;
+      await send(await agent(workspaceId, [id]), observation(`/etc/ssl/${id}.pem`));
+      const added = (await routing(workspaceId)).slice(before);
+      assert.deepEqual(added.map(({ groups }) => groups), [kept ? [id] : []], id);
+    }
   });
 
   it("never uses a group that exists only in another workspace", async () => {
