@@ -62,14 +62,14 @@ describe("Revocation origins on real PostgreSQL", function () {
     return (await db.query(`INSERT INTO workspaces(id,name,plan,created_by,certops_managed_identity_limit)
       VALUES(gen_random_uuid(),'Revocation origins test','oss',$1,$2) RETURNING id`, [userId, limit])).rows[0].id;
   }
-  async function agent(workspaceId) {
-    const agentId = `revocation-${randomUUID()}`;
+  async function agent(workspaceId, agentId = `revocation-${randomUUID()}`) {
+    const secret = `${workspaceId}/${agentId}`;
     const row = (await db.query(`INSERT INTO certops_agents(workspace_id,agent_id,agent_version,protocol_version,credential_prefix,credential_hash)
       VALUES($1,$2,'test','1.0.0',$3,$4) RETURNING id`,
     [workspaceId, agentId, `ttagent_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
-      createHash("sha256").update(agentId).digest("hex")])).rows[0];
+      createHash("sha256").update(secret).digest("hex")])).rows[0];
     let sequence = 0;
-    const principal = bindAuthenticatedCredential({ id: row.id, workspaceId, agentId, hostname: "revocation.example.test" }, agentId);
+    const principal = bindAuthenticatedCredential({ id: row.id, workspaceId, agentId, hostname: "revocation.example.test" }, secret);
     return { agentId, send: (metadata, filePath = "/etc/ssl/site.pem") => persistAgentDiscoveryEvidenceBatch({ dbPool: db, agent: principal, envelope: { sequence: ++sequence }, evidenceItems: [{
       evidenceId: randomUUID(), eventType: "certificate.observed", observedAt: new Date().toISOString(), fingerprintSha256: fingerprint,
       metadata: [["filePath", filePath], ["certificatePem", pem], ["subject", certificate.subject], ["issuer", certificate.issuer],
@@ -182,6 +182,42 @@ describe("Revocation origins on real PostgreSQL", function () {
     const { items: [item] } = await origins(workspaceId, fingerprint);
     assert.equal(item.approvedOriginCount, 0);
     assert.deepEqual(item.origins.map(({ origin, approval }) => [origin, approval]), [[renewed, "not_approved"]]);
+  });
+
+  // A limit of 5 stores a certificate instance and 0 only a slot row. The later
+  // report would win if the workspace were not part of the selection.
+  for (const [label, limits] of [["a slot row", [5, 0]], ["an instance", [0, 5]]]) {
+    it(`keeps two workspaces apart when their agents share an identifier, later report in ${label}`, async () => {
+      const [first, second] = [await workspace(limits[0]), await workspace(limits[1])], other = "http://other.internal.example";
+      const one = await agent(first), two = await agent(second, one.agentId);
+      await one.send(report("not_configured"));
+      await two.send(report("unknown", { reason: "responder_unreachable", origins: 3, addresses: [address({ u: `${other}/ca.crl`, o: other, a: "approved", r: "responder_unreachable" })] }));
+      for (const [workspaceId, origin, count] of [[first, ORIGIN, 0], [second, other, 3]]) {
+        const { items } = await origins(workspaceId, fingerprint);
+        assert.deepEqual(items.map((item) => [item.approvedOriginCount, item.origins.map((entry) => entry.origin), item.certificateEndpoints.map((entry) => entry.origin)]), [[count, [origin], [origin]]]);
+      }
+    });
+  }
+
+  it("drops the approval of a replaced file when the allowlist keeps its size", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId), renewed = "http://new.internal.example";
+    await send(report("good", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }), "/etc/ssl/old.pem");
+    await send(report("good", { origins: 1, addresses: [address({ u: `${renewed}/ca.crl`, o: renewed, a: "approved", r: "answered" })] }), "/etc/ssl/new.pem");
+    const { items: [item] } = await origins(workspaceId, fingerprint);
+    assert.deepEqual(item.origins.map(({ origin, approval }) => [origin, approval]), [[renewed, "approved"]]);
+  });
+
+  it("drops the approvals of a certificate store that is no longer scanned", async () => {
+    const workspaceId = await workspace(5), { send } = await agent(workspaceId), renewed = "http://new.internal.example";
+    await send(report("good", { origins: 2, addresses: [address({ a: "approved", r: "answered" })] }), "/etc/ssl/old.pem");
+    await db.query("UPDATE certificate_instances SET source='agent_windows' WHERE workspace_id=$1", [workspaceId]);
+    await db.query("UPDATE certops_slot_observations SET source='agent_windows' WHERE workspace_id=$1", [workspaceId]);
+    const read = async () => (await origins(workspaceId, fingerprint)).items[0].origins.map(({ origin, approval }) => [origin, approval]);
+    // The same allowlist size keeps the result of a source that had nothing new to report.
+    await send(report("good", { origins: 2, addresses: [address({ u: `${renewed}/ca.crl`, o: renewed, a: "approved", r: "answered" })] }), "/etc/ssl/new.pem");
+    assert.deepEqual(await read(), [[ORIGIN, "approved"], [renewed, "approved"]]);
+    await send(report("good", { origins: 1, addresses: [address({ u: `${renewed}/ca.crl`, o: renewed, a: "approved", r: "answered" })] }), "/etc/ssl/new.pem");
+    assert.deepEqual(await read(), [[renewed, "approved"]]);
   });
 
   it("never describes a certificate with an approval from a past scan", async () => {
