@@ -149,7 +149,7 @@ async function main() {
   pass(`0.23.0 agent registered with groups [${INITIAL_GROUPS.join(", ")}] and downtime alerts on`);
 
   const names = { preDefault: `pre-default-${suffix}.example.test`, preOperator: `pre-operator-${suffix}.example.test`, lateSeven: `late-seven-${suffix}.example.test`,
-    lateLong: `late-long-${suffix}.example.test`, postSeven: `post-seven-${suffix}.example.test`, rollback: `rollback-${suffix}.example.test` };
+    lateLong: `late-long-${suffix}.example.test`, postSeven: `post-seven-${suffix}.example.test`, newAgent: `new-agent-${suffix}.example.test`, rollback: `rollback-${suffix}.example.test` };
   const tokenFor = async (name) => {
     const { rows } = await TestUtils.execQuery("SELECT id FROM tokens WHERE workspace_id=$1 AND name LIKE $2", [workspaceId, `%${name}%`]);
     assert.ok(rows.length <= 1, `${name}: ${rows.length} tokens`);
@@ -223,10 +223,18 @@ async function main() {
 
   // Upgrade the agent package (the same 0.23.0 version number in this candidate).
   const stateBefore = sha256("/opt/tokentimer-agent/state/config.json");
-  const out = installAgent(NEW_PACKAGE, workspaceId, null);
+  // Documented for a host that is already enrolled: the value is not used.
+  const out = installAgent(NEW_PACKAGE, workspaceId, "ttboot_unused");
   note(`candidate installer output tail: ${out.split(/\r?\n/).filter(Boolean).slice(-3).join(" | ")}`);
   assert.equal(sha256("/opt/tokentimer-agent/state/config.json"), stateBefore);
   pass("candidate agent installer keeps the agent state and configuration");
+  createCertificate(names.newAgent, 7);
+  await until("certificate found by the updated agent", () => tokenFor(names.newAgent));
+  await runWorkers("candidate");
+  assert.deepEqual((await tokenFor(names.newAgent)).contact_group_ids, expectedGroups);
+  assert.deepEqual(await mailRecipients(names.newAgent), emails(expectedMailIds));
+  assert.equal((await TestUtils.execQuery("SELECT count(*)::int AS n FROM certops_agents WHERE workspace_id=$1", [workspaceId])).rows[0].n, 1);
+  pass("the updated agent keeps its registration, and a new certificate takes its groups and alerts them");
 
   // Rollback: the 0.23.0 API image on the migrated database.
   stopCandidateApi();
