@@ -52,6 +52,8 @@ connection scopes and server controls. Imports keep existing records; updates ex
 **Job approval**. Inspect job evidence to confirm completion; retry a lost
 submission with the same `requestId` and reconcile `unknown_effect` before retrying.
 
+Workspace managers and admins can follow an assistant in the **Audit** page by its connection ID. Reads are recorded by tool, once per hour, without arguments or results. The local adapter's start is not visible to the server; its first read is. See [assistant audit events](https://github.com/tokentimerch/tokentimer-core/blob/main/docs/audit-events.md#operator-interface).
+
 For Codex stdio clients requiring the legacy handshake, set
 `TOKENTIMER_MCP_LEGACY=serve`. Register the printed command, arguments and
 environment with `codex mcp add`; Codex uses TOML rather than the generic JSON.
