@@ -12,7 +12,7 @@ jobs:
   gitlab:
     name: Auto-sync against a real GitLab CE server
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:17-alpine
@@ -51,10 +51,12 @@ jobs:
       - name: Wait for GitLab and create synthetic objects
         run: |
           set -euo pipefail
-          for _ in $(seq 120); do
-            [[ "$(docker inspect -f '{{.State.Health.Status}}' gitlab)" == healthy ]] && break; sleep 5
+          # The container reports healthy before its database is ready.
+          for _ in $(seq 150); do
+            docker logs gitlab 2>&1 | grep -q 'gitlab Reconfigured!' \
+              && docker exec gitlab curl -fsS 'http://localhost/-/readiness?all=1' && break; sleep 5
           done
-          docker inspect -f '{{.State.Health.Status}}' gitlab
+          docker exec gitlab curl -fsS 'http://localhost/-/readiness?all=1' > /dev/null
           GITLAB_TOKEN="glpat-$(openssl rand -hex 10)"
           echo "::add-mask::$GITLAB_TOKEN"
           echo "GITLAB_TOKEN=$GITLAB_TOKEN" >> "$GITHUB_ENV"
