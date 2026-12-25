@@ -1,6 +1,11 @@
 name: "CertOps / Real Linux installer and systemd qualification"
 on:
   workflow_dispatch:
+    inputs:
+      memory_outage_minutes:
+        description: Length of the simulated control-plane outage, in minutes
+        required: false
+        default: '30'
 permissions:
   contents: read
 jobs:
@@ -102,3 +107,45 @@ jobs:
             qualification-results/linux-installed-file-discovery.json
             qualification-results/linux-revocation.json
           if-no-files-found: error
+
+  agent-memory-limit:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        scenario: [renewal, backlog, stops]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/certops-node-setup
+      - name: Install Certbot and the Pebble test CA
+        if: matrix.scenario == 'renewal'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq certbot
+          sudo GOBIN=/usr/local/bin "$(command -v go)" install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0
+          sudo GOBIN=/usr/local/bin "$(command -v go)" install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+      - name: Check the memory limit of the installed service
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          sudo CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 \
+            "$(command -v node)" packages/agent/scripts/host/memory-limit-service.js "$SCENARIO"
+
+  agent-memory-outage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/certops-node-setup
+      - name: Simulate a prolonged control-plane outage
+        env:
+          MINUTES: ${{ inputs.memory_outage_minutes }}
+        run: node packages/agent/scripts/host/outage-memory.js --minutes "$MINUTES" --max-rss-mib 384

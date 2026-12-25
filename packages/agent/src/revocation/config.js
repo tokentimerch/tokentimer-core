@@ -5,6 +5,7 @@ const path = require("node:path");
 const { X509Certificate } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
+const { LOAD_SYSTEM_MODULES } = require("../platform");
 const execFileAsync = promisify(execFile);
 
 function validateObservedRevocation(value) {
@@ -67,7 +68,7 @@ async function freshSystemRoots({ run = execFileAsync, executable = process.exec
 }
 
 async function freshWindowsIntermediates({ run = execFileAsync } = {}) {
-  const script = "$ErrorActionPreference='Stop'; $out=@{}; foreach($name in @('Root','CA','Disallowed')) { $out[$name]=@(Get-ChildItem -Path ('Cert:\\LocalMachine\\'+$name) | ForEach-Object { @{ Thumbprint=$_.Thumbprint; RawData=[int[]]$_.RawData } }) }; $out | ConvertTo-Json -Compress -Depth 5";
+  const script = LOAD_SYSTEM_MODULES + "$ErrorActionPreference='Stop'; $out=@{}; foreach($name in @('Root','CA','Disallowed')) { $out[$name]=@(Get-ChildItem -Path ('Cert:\\LocalMachine\\'+$name) | ForEach-Object { @{ Thumbprint=$_.Thumbprint; RawData=[int[]]$_.RawData } }) }; $out | ConvertTo-Json -Compress -Depth 5";
   const env = { ...process.env }; for (const key of Object.keys(env)) if (key.toLowerCase() === "psmodulepath") delete env[key];
   let result;
   const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");

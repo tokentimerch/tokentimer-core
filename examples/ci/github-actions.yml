@@ -51,7 +51,7 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           TOKENTIMER_URL: ${{ vars.TOKENTIMER_URL }}
           TOKENTIMER_WORKSPACE_ID: ${{ vars.TOKENTIMER_WORKSPACE_ID }}
-          TOKENTIMER_OPERATOR_CREDENTIAL: ${{ secrets.TOKENTIMER_OPERATOR_CREDENTIAL }}
+          TOKENTIMER_AUTOMATION_TOKEN: ${{ secrets.TOKENTIMER_AUTOMATION_TOKEN }}
           TOKENTIMER_IDENTITY_ID: ${{ inputs.identity_id }}
           TOKENTIMER_PLAN_ID: ${{ inputs.plan_id }}
           TOKENTIMER_PLAN_HASH: ${{ inputs.plan_hash }}
