@@ -246,6 +246,7 @@ async function main() {
     const scenario = async (name, work) => {
       await work();
       report.scenarios.push({ name, status: "passed" });
+      console.log("requests", JSON.stringify(Object.fromEntries(Object.entries({ published, stale, blocked, redirect, oversized, ocsp }).map(([key, { requests }]) => [key, requests.length]))));
       console.log(`QUAL ${JSON.stringify({ package: packageKind, scenario: name, status: "passed" })}`);
     };
     const install = async () => {
@@ -271,6 +272,11 @@ async function main() {
 
     await scenario("new-installation-discovers-without-contact", async () => {
       await install();
+      const digest = (file) => require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      const installed = digest(path.join(installRoot, "app", "bin", helperName));
+      assert.equal(installed, process.env.CERTOPS_FRESH_HELPER_SHA256, "The installed helper is not the one built from these sources");
+      const signature = ps(`(Get-AuthenticodeSignature -LiteralPath '${path.join(installRoot, "app", "bin", helperName)}').Status`).trim();
+      console.log(`installed helper: sha256 ${installed}, Authenticode ${signature}, service ${serviceStatus()}`);
       assert.deepEqual(readConfig().observedRevocation, { enabled: true, allowedOrigins: [] });
       const aclBefore = configAcl();
       editConfig((config) => { const next = discover(config); next.observedRevocation.trustAnchorFiles = [`${lab}/root.pem`]; return next; });
@@ -318,6 +324,22 @@ async function main() {
       await expectStatuses("Checks after reinstallation", { valid: "good", revoked: "revoked" });
     });
 
+    await scenario("missing-helper-is-explained-and-keeps-the-last-result", async () => {
+      const helper = path.join(installRoot, "app", "bin", helperName), aside = `${helper}.aside`;
+      await stopAgent();
+      fs.renameSync(helper, aside);
+      await startAgent();
+      await expectStatuses("Missing helper", { valid: "verification_failed", revoked: "verification_failed" });
+      const found = await statuses();
+      assert.equal(found.revoked.lastVerified.verdict, "revoked");
+      assert.equal((await origins()).reportsAddresses, false);
+      if (page) await page.shows("revoked.lab.test", "Last known revoked", "Check could not run");
+      await stopAgent();
+      fs.renameSync(aside, helper);
+      await startAgent();
+      await expectStatuses("Restored helper", { valid: "good", revoked: "revoked" });
+    });
+
     await scenario("removal-stops-contact-and-keeps-the-revocation", async () => {
       const keep = approved.filter((origin) => origin !== at(published));
       const seen = await apply(page
@@ -360,7 +382,11 @@ async function main() {
   } finally {
     await browser?.close().catch(() => {});
     if (report.status !== "passed") {
-      try { console.log(ps(`Get-Content -LiteralPath '${path.join(installRoot, "state", "agent.log")}' -Tail 40 -ErrorAction SilentlyContinue | Out-String`)); } catch { /* best effort */ }
+      for (const name of ["host.log", "agent.log"]) {
+        const log = path.join(installRoot, "state", name);
+        if (fs.existsSync(log)) console.log(`--- ${name}\n${fs.readFileSync(log, "utf8").split("\n").slice(-40).join("\n")}`);
+      }
+      console.log("requests", JSON.stringify(servers.map(({ requests }) => requests.length)));
     }
     try {
       if (fs.existsSync(installRoot)) {
@@ -416,7 +442,7 @@ async function openBrowser(fixture, register) {
         toggle: (origin) => panel.locator("label.chakra-checkbox", { hasText: origin }).click(),
         toggleMonitoring: () => panel.locator("label.chakra-switch").click(),
       });
-      const block = dialog.getByTestId("revocation-change").getByRole("group", { name: /Setting to apply/ });
+      const block = dialog.getByTestId("revocation-change").getByRole("group", { name: /Setting to (apply|complete)/ });
       await block.scrollIntoViewIfNeeded();
       await shot("configuration");
       return block.innerText();

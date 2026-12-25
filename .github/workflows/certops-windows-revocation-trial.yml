@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        windows_server: [windows-2025]
+        windows_server: [windows-2022, windows-2025]
         package: [generic]
     env:
       NODE_ENV: test
@@ -114,8 +114,9 @@ jobs:
       - name: Start the runner PostgreSQL and create the API database
         run: |
           $ErrorActionPreference = 'Stop'
-          Set-Service -Name 'postgresql-x64-17' -StartupType Manual
-          Start-Service -Name 'postgresql-x64-17'
+          $service = (Get-Service -Name 'postgresql*' | Select-Object -First 1).Name
+          Set-Service -Name $service -StartupType Manual
+          Start-Service -Name $service
           $psql = Join-Path $env:PGBIN 'psql.exe'
           & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE tokentimer'
           if ($LASTEXITCODE -ne 0) { throw 'could not create the API database' }
@@ -167,10 +168,9 @@ jobs:
             icacls $pkg /setowner '*S-1-5-32-544' /T /Q | Out-Null
             "package root: $pkg"
             icacls $pkg
-            Get-ChildItem -LiteralPath $pkg -Recurse -Filter 'install-agent.ps1' | ForEach-Object { $_.FullName }
-            whoami /groups | Select-String 'S-1-5-32-544|Mandatory|Label'
             icacls "$pkg\scripts\install-agent.ps1"
-            powershell.exe -NoProfile -Command "Get-Content -LiteralPath '$pkg\scripts\install-agent.ps1' -TotalCount 1; \$PSVersionTable.PSVersion.ToString()"
+            $env:CERTOPS_FRESH_HELPER_SHA256 = (Get-Content -LiteralPath (Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter 'helper-fresh.sha256').FullName).Split(' ')[0]
+            "helper built from these sources: $env:CERTOPS_FRESH_HELPER_SHA256"
             "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
             node scripts/certops-windows-revocation.js
             if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
@@ -186,7 +186,7 @@ jobs:
             $path = Join-Path $env:RUNNER_TEMP $file
             if (Test-Path -LiteralPath $path) { Stop-Process -Id (Get-Content -LiteralPath $path) -Force -ErrorAction SilentlyContinue }
           }
-          Stop-Service -Name 'postgresql-x64-17' -Force -ErrorAction SilentlyContinue
+          Get-Service -Name 'postgresql*' | Stop-Service -Force -ErrorAction SilentlyContinue
       - name: Preserve sanitized qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
