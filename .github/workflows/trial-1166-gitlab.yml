@@ -1,0 +1,79 @@
+name: Trial 1166 GitLab CE
+
+# Disposable trial: runs only on the trial branch, never on pull requests.
+on:
+  push:
+    branches: [trial/1166-gitlab]
+
+permissions:
+  contents: read
+
+jobs:
+  gitlab:
+    name: Auto-sync against a real GitLab CE server
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: tokentimer, POSTGRES_PASSWORD: local-test-only, POSTGRES_DB: trial_candidate }
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -U tokentimer" --health-interval 5s --health-retries 20
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_USER: tokentimer
+      DB_PASSWORD: local-test-only
+      INTEGRATION_ALLOW_PRIVATE_IPS: "true"
+      GITLAB_URL: http://127.0.0.1:8929
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3f03347fda2aac33f14035ca6e6f643a9c9c0346
+          path: main-src
+      - name: Start GitLab CE
+        run: |
+          set -euo pipefail
+          docker run -d --name gitlab -p 127.0.0.1:8929:80 --shm-size 256m \
+            -e GITLAB_OMNIBUS_CONFIG="external_url 'http://localhost'; prometheus_monitoring['enable'] = false; puma['worker_processes'] = 2; sidekiq['concurrency'] = 5; gitlab_rails['usage_ping_enabled'] = false" \
+            gitlab/gitlab-ce:19.7.0-ce.0@sha256:ee679d1bf127f7494bf39b8028193b4fab2dc71705856c19fc6f78ef94fc3716
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.28.8"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: pnpm install --frozen-lockfile --filter '@tokentimer/api...' --filter '@tokentimer/worker...'
+      - run: pnpm install --frozen-lockfile --filter '@tokentimer/api...' --filter '@tokentimer/worker...'
+        working-directory: main-src
+      - name: Wait for GitLab and create synthetic objects
+        run: |
+          set -euo pipefail
+          for _ in $(seq 120); do
+            [[ "$(docker inspect -f '{{.State.Health.Status}}' gitlab)" == healthy ]] && break; sleep 5
+          done
+          docker inspect -f '{{.State.Health.Status}}' gitlab
+          GITLAB_TOKEN="glpat-$(openssl rand -hex 10)"
+          echo "::add-mask::$GITLAB_TOKEN"
+          echo "GITLAB_TOKEN=$GITLAB_TOKEN" >> "$GITHUB_ENV"
+          export GITLAB_TOKEN
+          docker exec -e T="$GITLAB_TOKEN" gitlab gitlab-rails runner \
+            "t = User.find(1).personal_access_tokens.build(name: 'Inventory reader', scopes: ['api'], expires_at: 120.days.from_now); t.set_token(ENV['T']); t.save!"
+          bash trial/1166-gitlab/seed.sh
+      - name: Scheduled run on main
+        env: { DB_NAME: trial_main, MODE: baseline, ROOT: main-src }
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U tokentimer trial_main
+          (cd main-src && node apps/api/migrations/migrate.js | tail -1)
+          BASELINE="$RUNNER_TEMP/main.json" node trial/1166-gitlab/run.cjs > "$RUNNER_TEMP/main.log" 2>&1 || { tail -60 "$RUNNER_TEMP/main.log"; exit 1; }
+          grep -E "RESULT|GitLab version" "$RUNNER_TEMP/main.log"
+      - name: Scheduled and requested runs on the candidate
+        env: { DB_NAME: trial_candidate, MODE: candidate, ROOT: . }
+        run: |
+          set -euo pipefail
+          node apps/api/migrations/migrate.js | tail -1
+          BASELINE="$RUNNER_TEMP/main.json" node trial/1166-gitlab/run.cjs > "$RUNNER_TEMP/candidate.log" 2>&1 || { grep RESULT "$RUNNER_TEMP/candidate.log"; tail -60 "$RUNNER_TEMP/candidate.log"; exit 1; }
+          grep -E "RESULT|GitLab version" "$RUNNER_TEMP/candidate.log"
