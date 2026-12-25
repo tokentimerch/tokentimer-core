@@ -40,7 +40,14 @@ const IMPACT_URL =
   '/api/v1/workspaces/workspace-1/contact-groups/removal-impact';
 const lost = {
   groups: [
-    { id: 'web', name: 'Web team', is_default: false, assets: 3, agents: 1 },
+    {
+      id: 'web',
+      name: 'Web team',
+      is_default: false,
+      assets: 3,
+      agents: 1,
+      distributions: 0,
+    },
   ],
   default_group: { id: 'ops', name: 'Operations' },
 };
@@ -164,9 +171,15 @@ describe('Contact groups that a removal leaves without recipients', () => {
       is_default: true,
       assets: 1,
       agents: 0,
+      distributions: 0,
     };
     expect(removalImpactText(group, null)).toBe(
       'Default contact group Operations will no longer reach anybody. 1 asset depends on it. Nobody will receive their alerts.'
+    );
+    expect(
+      removalImpactText({ ...group, agents: 2, distributions: 1 }, null)
+    ).toContain(
+      '1 asset, 2 agents and 1 certificate distribution depend on it.'
     );
     expect(removalImpactText({ ...group, assets: 0 }, null)).toBe(
       'Default contact group Operations will no longer reach anybody. Nothing depends on it now.'

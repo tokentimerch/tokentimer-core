@@ -44,7 +44,7 @@ describe('AlertStateDisplay', () => {
     expect(panel.getByText('Blocked')).toBeInTheDocument();
     expect(
       panel.getByText(
-        'Contact group Web team has no contact or webhook left. Nobody can be alerted.'
+        'Contact group Web team has no contact or webhook that can receive alerts. Nobody can be alerted.'
       )
     ).toBeInTheDocument();
     expect(contactGroupWarning({ status: 'blocked' })).toBe(
@@ -71,7 +71,7 @@ describe('AlertStateDisplay', () => {
     });
     expect(
       screen.getByText(
-        'Contact group Web team has no contact who confirmed their address. Alerts go to the default group, Operations.'
+        'Contact group Web team has only contacts who have not confirmed their address or who declined alerts. Alerts go to the default group, Operations.'
       )
     ).toBeInTheDocument();
   });

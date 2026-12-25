@@ -13,6 +13,37 @@ const REASON_TEXT = {
 };
 
 /**
+ * Agents and certificate distributions that send alerts. Same shape as the asset
+ * rows, so that a warning also covers a group that only these use.
+ */
+export async function loadOtherAlertSources(client) {
+  const { rows } = await client.query(
+    `SELECT ws.workspace_id, ws.contact_groups, ws.default_contact_group_id,
+            ws.webhook_urls, ws.email_alerts_enabled AS ws_email_alerts_enabled,
+            source.assigned_ids
+       FROM (
+         SELECT a.workspace_id,
+                ARRAY(SELECT g.contact_group_id
+                        FROM certops_agent_contact_groups g
+                       WHERE g.agent_id = a.id
+                         AND g.workspace_id = a.workspace_id) AS assigned_ids
+           FROM certops_agents a
+          WHERE a.status <> 'retired' AND a.downtime_alerts_enabled
+         UNION
+         SELECT p.workspace_id,
+                ARRAY(SELECT jsonb_array_elements_text(
+                               p.policy->'alerts'->'contactGroupIds'))
+           FROM certops_distribution_policies p
+           JOIN certops_distribution_groups d
+             ON d.id = p.group_id AND d.workspace_id = p.workspace_id
+          WHERE d.state = 'active' AND p.policy->'alerts'->'enabled' = 'true'
+       ) source
+       JOIN workspace_settings ws ON ws.workspace_id = source.workspace_id`,
+  );
+  return rows;
+}
+
+/**
  * Groups in use that cannot alert anybody now, by workspace id. Rows carry the
  * workspace settings and the assigned group ids of one asset each.
  */
@@ -61,12 +92,12 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
   const open = [];
   for (const [workspaceId, groups] of unreachable) {
     const row = settings.get(workspaceId);
-    const nameOf = (id) =>
-      String(
-        (row.contact_groups || []).find((group) => String(group?.id) === id)
-          ?.name || id,
-      );
-    const defaultId = String(row.default_contact_group_id || "");
+    const groupOf = (id) =>
+      (row.contact_groups || []).find((group) => String(group?.id) === id);
+    const nameOf = (id) => String(groupOf(id)?.name || id);
+    // A default that no longer exists is no default.
+    const savedDefault = String(row.default_contact_group_id || "");
+    const defaultId = groupOf(savedDefault) ? savedDefault : "";
     for (const [groupId, reason] of groups) {
       // Email alerts are off because somebody chose it: nothing to repair.
       if (reason === "email_disabled") continue;
@@ -75,6 +106,8 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
       let effect = "nobody is alerted.";
       if (defaultId && !groups.has(defaultId)) {
         effect = `its alerts go to the default contact group, ${nameOf(defaultId)}.`;
+      } else if (!defaultId) {
+        effect = "nobody is alerted: the workspace has no default contact group.";
       } else if (groupId !== defaultId) {
         effect =
           "nobody is alerted: the default contact group cannot receive alerts either.";
@@ -86,7 +119,7 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         severity: "warning",
         dedupeKey,
         title: `Contact group cannot receive alerts: ${nameOf(groupId)}`,
-        message: `${REASON_TEXT[reason]} If an asset has no other working group, ${effect}`,
+        message: `${REASON_TEXT[reason]} If an asset or agent has no other working group, ${effect}`,
         metadata: { contact_group_id: groupId, reason },
       });
     }

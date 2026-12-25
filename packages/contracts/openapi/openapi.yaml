@@ -6305,8 +6305,8 @@ paths:
       operationId: getContactGroupRemovalImpact
       description: >-
         Lists the contact groups that could no longer alert anybody without the
-        contact or webhook, with the assets and agents that have no other working
-        group. Read-only. Requires workspace admin or manager role. Provide
+        contact or webhook, with the assets, agents and certificate distributions
+        that have no other working group. Read-only. Requires workspace admin or manager role. Provide
         exactly one of contact_id and webhook_name.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
@@ -6333,7 +6333,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, name, is_default, assets, agents]
+                      required: [id, name, is_default, assets, agents, distributions]
                       properties:
                         id:
                           type: string
@@ -6344,6 +6344,8 @@ paths:
                         assets:
                           type: integer
                         agents:
+                          type: integer
+                        distributions:
                           type: integer
                   default_group:
                     type: object

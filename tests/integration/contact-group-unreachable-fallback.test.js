@@ -4,7 +4,7 @@
 // receiver. Nothing leaves this computer.
 const http = require("node:http");
 const net = require("node:net");
-const { randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const { expect, request, TestEnvironment, TestUtils } = require("./setup");
 
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
@@ -242,7 +242,14 @@ describe("Contact groups that cannot alert anybody", function () {
       .expect(200);
     expect(impact.body).to.deep.equal({
       groups: [
-        { id: "team", name: "Web team", is_default: false, assets: 1, agents: 0 },
+        {
+          id: "team",
+          name: "Web team",
+          is_default: false,
+          assets: 1,
+          agents: 0,
+          distributions: 0,
+        },
       ],
       default_group: { id: "default", name: "Everyone" },
     });
@@ -418,6 +425,65 @@ describe("Contact groups that cannot alert anybody", function () {
     });
   });
 
+  it("warns about a group that only an agent uses", async () => {
+    const s = await scenario("agentonly", {
+      team: { emails: ["operator"] },
+      fallback: { emails: ["office"] },
+    });
+    const operator = s.groups[0].email_contact_ids[0];
+    await TestUtils.execQuery("DELETE FROM tokens WHERE id = $1", [s.tokenId]);
+    const credential = randomBytes(32).toString("hex");
+    const agent = await TestUtils.execQuery(
+      `INSERT INTO certops_agents
+         (workspace_id, agent_id, agent_version, protocol_version,
+          credential_prefix, credential_hash, downtime_alerts_enabled)
+       VALUES ($1, $2, '1.0.0', '1.0.0', $3, $4, TRUE) RETURNING id`,
+      [
+        s.workspaceId,
+        `agent-${randomUUID()}`,
+        `ttagent_${credential.slice(0, 16)}`,
+        credential,
+      ],
+    );
+    await TestUtils.execQuery(
+      `INSERT INTO certops_agent_contact_groups (workspace_id, agent_id, contact_group_id)
+       VALUES ($1, $2, 'team')`,
+      [s.workspaceId, agent.rows[0].id],
+    );
+    const impact = await as(
+      "get",
+      `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`,
+    )
+      .query({ contact_id: operator })
+      .expect(200);
+    expect(impact.body.groups).to.have.length(1);
+    expect(impact.body.groups[0]).to.include({ id: "team", assets: 0, agents: 1 });
+
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await queue();
+    let open = await warnings(s);
+    expect(open).to.have.length(1);
+    expect(open[0].message).to.include("alerts go to the default contact group, Everyone");
+
+    // The saved default was deleted: nobody can take over.
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET default_contact_group_id = 'removed' WHERE workspace_id = $1",
+      [s.workspaceId],
+    );
+    await queue();
+    open = await warnings(s);
+    expect(open).to.have.length(1);
+    expect(open[0].message).to.include("the workspace has no default contact group");
+
+    // Nothing uses the group any more: nothing to repair.
+    await TestUtils.execQuery(
+      "UPDATE certops_agents SET downtime_alerts_enabled = FALSE WHERE id = $1",
+      [agent.rows[0].id],
+    );
+    await queue();
+    expect(await warnings(s)).to.deep.equal([]);
+  });
+
   it("keeps a failing webhook or mail server on normal retries", async () => {
     const hook = await scenario("hookdown", {
       team: { webhooks: ["pager"] },
@@ -463,7 +529,14 @@ describe("Contact groups that cannot alert anybody", function () {
       .expect(200);
     expect(impact.body).to.deep.equal({
       groups: [
-        { id: "default", name: "Everyone", is_default: true, assets: 0, agents: 0 },
+        {
+          id: "default",
+          name: "Everyone",
+          is_default: true,
+          assets: 1,
+          agents: 0,
+          distributions: 0,
+        },
       ],
       default_group: null,
     });

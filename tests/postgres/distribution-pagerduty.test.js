@@ -53,6 +53,13 @@ test("worker uses the workspace default when the distribution group has no conta
   [f.workspaceId,JSON.stringify([hook]),JSON.stringify([{id:"empty",name:"Empty",webhook_names:["removed"]},{id:"everyone",name:"Everyone",webhook_names:["fallback"]}])]);
   const policy=structuredClone(lifecycle.DEFAULT_POLICY);policy.alerts.enabled=true;policy.alerts.contactGroupIds=["empty"];
   await lifecycle.putPolicy({...f,policy,expectedRevision:0,actorUserId:f.actor});
+  // The empty group is named in a warning, and the default counts what it serves.
+  const {loadOtherAlertSources}=await import("../../apps/worker/src/shared/contactGroupWarnings.js");
+  const sources=(await loadOtherAlertSources(pool)).filter(row=>row.workspace_id===f.workspaceId);
+  assert.ok(sources.some(row=>JSON.stringify(row.assigned_ids)==='["empty"]'));
+  const {contactGroupRemovalImpact}=require("../../apps/api/services/contactGroupImpact");
+  const impact=await contactGroupRemovalImpact(pool,{workspaceId:f.workspaceId,webhookName:"fallback"});
+  assert.deepEqual(impact.groups.map(group=>[group.id,group.distributions]),[["everyone",1]]);
   const incident=(await pool.query(`INSERT INTO certops_distribution_incidents(workspace_id,group_id,code,dedupe_key,severity)
     VALUES($1,$2,'required_consumer_offline',$3,'critical') RETURNING id`,[f.workspaceId,f.groupId,crypto.randomUUID()])).rows[0];
   const queue=transition=>pool.query(`INSERT INTO alert_queue(user_id,certops_agent_id,alert_key,threshold_days,due_date,channels,status,metadata)

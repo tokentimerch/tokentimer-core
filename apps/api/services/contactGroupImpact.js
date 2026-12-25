@@ -6,7 +6,8 @@ const {
 
 /**
  * Contact groups that a removal leaves without anybody to alert, with the
- * assets and agents that have no other working group. Read-only: the caller
+ * assets, agents and certificate distributions that have no other working
+ * group. Read-only: the caller
  * shows it before a contact or a webhook is deleted.
  */
 async function contactGroupRemovalImpact(
@@ -54,6 +55,7 @@ async function contactGroupRemovalImpact(
   const defaultId = String(settings.default_contact_group_id || "");
   const defaultGroup = groups.find((group) => String(group.id) === defaultId);
   const groupIds = groups.map((group) => String(group.id));
+  const workingNow = groupIds.filter((id) => !before.has(id));
   const working = groupIds.filter((id) => !after.has(id));
   const lost = groups.filter((group) => {
     const id = String(group.id);
@@ -63,7 +65,7 @@ async function contactGroupRemovalImpact(
   const items = [];
   for (const group of lost) {
     const id = String(group.id);
-    // The default group also serves everything without a group of its own.
+    // The default group also serves everything without a working group.
     const counts = await queryable.query(
       `WITH assigned AS (
          SELECT 'asset' AS kind, t.id::text AS id,
@@ -77,13 +79,23 @@ async function contactGroupRemovalImpact(
            FROM certops_agents a
           WHERE a.workspace_id = $1 AND a.status <> 'retired'
             AND a.downtime_alerts_enabled
+         UNION ALL
+         SELECT 'distribution', d.id::text,
+                ARRAY(SELECT jsonb_array_elements_text(
+                               p.policy->'alerts'->'contactGroupIds'))
+           FROM certops_distribution_policies p
+           JOIN certops_distribution_groups d
+             ON d.id = p.group_id AND d.workspace_id = p.workspace_id
+          WHERE p.workspace_id = $1 AND d.state = 'active'
+            AND p.policy->'alerts'->'enabled' = 'true'
        )
        SELECT COUNT(*) FILTER (WHERE kind = 'asset')::int AS assets,
-              COUNT(*) FILTER (WHERE kind = 'agent')::int AS agents
+              COUNT(*) FILTER (WHERE kind = 'agent')::int AS agents,
+              COUNT(*) FILTER (WHERE kind = 'distribution')::int AS distributions
          FROM assigned
         WHERE ($2 = ANY(group_ids) OR ($3 AND NOT group_ids && $4::text[]))
           AND NOT group_ids && $5::text[]`,
-      [workspaceId, id, id === defaultId, groupIds, working],
+      [workspaceId, id, id === defaultId, workingNow, working],
     );
     items.push({
       id,
@@ -91,6 +103,7 @@ async function contactGroupRemovalImpact(
       is_default: id === defaultId,
       assets: counts.rows[0].assets,
       agents: counts.rows[0].agents,
+      distributions: counts.rows[0].distributions,
     });
   }
   return {

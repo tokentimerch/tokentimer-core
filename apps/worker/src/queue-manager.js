@@ -28,6 +28,7 @@ import { shouldSkipRetiredCertificateAlert } from "./shared/retiredCertificateAl
 import alertEligibility from "@tokentimer/alert-eligibility";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
 import {
+  loadOtherAlertSources,
   loadUnreachableGroups,
   retryBlockedAlertWithDefaultGroup,
   syncContactGroupWarnings,
@@ -247,8 +248,12 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
     const alertable = tokens.filter(
       (t) => !shouldSkipRetiredCertificateAlert(t.cert_lifecycle_status),
     );
-    const unreachableGroups = await loadUnreachableGroups(client, alertable);
-    await syncContactGroupWarnings(client, alertable, unreachableGroups);
+    const alertSources = [
+      ...alertable,
+      ...(await loadOtherAlertSources(client)),
+    ];
+    const unreachableGroups = await loadUnreachableGroups(client, alertSources);
+    await syncContactGroupWarnings(client, alertSources, unreachableGroups);
 
     // Helper: current UTC day string, overridable for tests
     const getUtcDayString = () => {

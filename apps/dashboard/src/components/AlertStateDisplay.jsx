@@ -139,12 +139,13 @@ export function getUpcomingThresholds(eligibility) {
 }
 
 const UNREACHABLE_GROUP_TEXT = {
-  no_recipient: 'has no contact or webhook left',
+  no_recipient: 'has no contact or webhook that can receive alerts',
   whatsapp_unavailable:
     'has only WhatsApp contacts, and WhatsApp is not configured',
   email_disabled:
     'has only email contacts, and email alerts are off for this workspace',
-  recipients_not_confirmed: 'has no contact who confirmed their address',
+  recipients_not_confirmed:
+    'has only contacts who have not confirmed their address or who declined alerts',
 };
 
 /** Why the asset's contact group cannot alert, and what happens instead. */

@@ -54,11 +54,17 @@ export function removalImpactText(group, defaultGroup) {
   const used = [
     group.assets > 0 ? countLabel(group.assets, 'asset') : null,
     group.agents > 0 ? countLabel(group.agents, 'agent') : null,
+    group.distributions > 0
+      ? countLabel(group.distributions, 'certificate distribution')
+      : null,
   ].filter(Boolean);
   const start = `${group.is_default ? 'Default contact group' : 'Contact group'} ${group.name} will no longer reach anybody.`;
   if (used.length === 0) return `${start} Nothing depends on it now.`;
-  const total = group.assets + group.agents;
-  const depend = `${used.join(' and ')} ${total === 1 ? 'depends' : 'depend'} on it.`;
+  const total = group.assets + group.agents + group.distributions;
+  const list = [used.slice(0, -1).join(', '), used.at(-1)]
+    .filter(Boolean)
+    .join(' and ');
+  const depend = `${list} ${total === 1 ? 'depends' : 'depend'} on it.`;
   return defaultGroup
     ? `${start} ${depend} Their alerts will go to the default contact group, ${defaultGroup.name}.`
     : `${start} ${depend} Nobody will receive their alerts.`;
