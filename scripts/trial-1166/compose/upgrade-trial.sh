@@ -91,7 +91,7 @@ dc logs --tail 100 migrations api > "$EV/logs-migrations-api-$BASE_TAG.txt" 2>&1
 curl -fsS "$API/health" > "$EV/health-$BASE_TAG.txt" && cat "$EV/health-$BASE_TAG.txt" && echo
 
 # Synthetic GitLab-compatible server on the project network.
-docker run -d --name "$MOCK_NAME" --network "${PROJECT}_default" \
+docker run -d --name "$MOCK_NAME" --network tokentimer-network \
   -v "$SRC/scripts/trial-1166/compose:/mock:ro" python:3.12-alpine \
   python /mock/synthetic-gitlab.py >/dev/null
 
