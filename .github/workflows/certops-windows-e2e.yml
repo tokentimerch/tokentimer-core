@@ -41,12 +41,12 @@ permissions:
   contents: read
 jobs:
   windows-e2e:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref != ''
     runs-on: ${{ matrix.windows_server }}
     timeout-minutes: 68
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
         windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
