@@ -46,8 +46,15 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 const openssl = (...args) => run("openssl", args, { cwd: lab });
+// Windows PowerShell 5.1 must not load the PowerShell 7 module path that the runner
+// step exports; its security cmdlets then fail to autoload.
+function psEnv() {
+  const env = { ...process.env };
+  delete env.PSModulePath;
+  return env;
+}
 function ps(command, options = {}) {
-  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], options);
+  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], { env: psEnv(), ...options });
 }
 
 function privateAddress() {
@@ -166,7 +173,7 @@ function findInstaller(dir) {
 function runInstaller(args, env = {}) {
   const installer = findInstaller(packageDir);
   return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installer, ...args], {
-    encoding: "utf8", timeout: 600000, windowsHide: true, env: { ...process.env, ...env },
+    encoding: "utf8", timeout: 600000, windowsHide: true, env: { ...psEnv(), ...env },
   });
 }
 
