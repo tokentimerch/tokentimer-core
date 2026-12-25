@@ -5,6 +5,9 @@ const {
   evaluateAlertEligibility,
 } = require("@tokentimer/alert-eligibility");
 const { logger } = require("../utils/logger");
+const {
+  unreachableContactGroups,
+} = require("../../../packages/recipient-verification/groupReach");
 const { safeAlertErrorMessage } = require("./alertErrorRedaction");
 const { discardedAlertReason } = require("./alertDeliveryDisposition");
 const {
@@ -141,13 +144,17 @@ function unionWebhookNames(groups) {
  * evaluateAlertEligibility still resolves one group, so fold assigned
  * groups into a synthetic group with unioned thresholds and channels.
  */
-function toUnionedEligibilityAsset(row) {
+function toUnionedEligibilityAsset(row, unreachableGroups = new Map()) {
   const contactGroups = parseJsonArray(row.contact_groups);
   const assignedIds = assignedIdsFromRow(row.assigned_ids);
-  const resolvedGroups = resolveContactGroupsForAsset({
+  const routing = {
     contactGroups,
     assignedIds,
     defaultContactGroupId: row.default_contact_group_id,
+  };
+  const resolvedGroups = resolveContactGroupsForAsset({
+    ...routing,
+    unreachableGroups,
   });
 
   if (resolvedGroups.length === 0) {
@@ -157,6 +164,11 @@ function toUnionedEligibilityAsset(row) {
       contact_group_id: null,
     };
   }
+
+  // The asset's own groups, before the workspace default takes over.
+  const ownGroups = resolveContactGroupsForAsset(routing);
+  const reasonOf = (group) => unreachableGroups.get(String(group.id));
+  const unreachable = ownGroups.every(reasonOf) ? ownGroups[0] : null;
 
   const primary = resolvedGroups[0];
   const syntheticGroup = {
@@ -178,25 +190,65 @@ function toUnionedEligibilityAsset(row) {
     ...row,
     contact_groups: [syntheticGroup],
     contact_group_id: primary.id,
+    unreachable_reason: resolvedGroups.every(reasonOf)
+      ? reasonOf(primary)
+      : null,
+    unreachable_contact_group: unreachable && {
+      id: unreachable.id,
+      name: unreachable.name || null,
+      reason: reasonOf(unreachable),
+    },
   };
 }
 
-function buildAlertState(row, referenceDate) {
+/**
+ * Contact groups that cannot alert anybody now, by workspace, for the rows of
+ * one request.
+ */
+async function unreachableGroupsByWorkspace(queryable, rows) {
+  const workspaces = new Map();
+  for (const row of rows) {
+    if (!row.settings_workspace_id) continue;
+    const key = String(row.settings_workspace_id);
+    if (!workspaces.has(key)) {
+      workspaces.set(key, { row, groupIds: new Set() });
+    }
+    const { groupIds } = workspaces.get(key);
+    assignedIdsFromRow(row.assigned_ids).forEach((id) => groupIds.add(id));
+    if (row.default_contact_group_id) groupIds.add(row.default_contact_group_id);
+  }
+  const unreachable = new Map();
+  for (const [workspaceId, { row, groupIds }] of workspaces) {
+    unreachable.set(
+      workspaceId,
+      await unreachableContactGroups(queryable, {
+        workspaceId,
+        contactGroups: parseJsonArray(row.contact_groups),
+        webhookUrls: parseJsonArray(row.webhook_urls),
+        groupIds: [...groupIds],
+        email: row.ws_email_alerts_enabled !== false,
+      }),
+    );
+  }
+  return (row) => unreachable.get(String(row.settings_workspace_id));
+}
+
+function buildAlertState(row, referenceDate, unreachableGroups) {
   return {
-    eligibility: evaluateAlertEligibility(toUnionedEligibilityAsset(row), {
-      defaultThresholds: DEFAULT_THRESHOLDS,
-      referenceDate,
-    }),
+    eligibility: evaluateAlertEligibility(
+      toUnionedEligibilityAsset(row, unreachableGroups),
+      { defaultThresholds: DEFAULT_THRESHOLDS, referenceDate },
+    ),
     delivery: buildDeliveryState(row),
   };
 }
 
-function buildEligibilityOnlyState(row, referenceDate) {
+function buildEligibilityOnlyState(row, referenceDate, unreachableGroups) {
   return {
-    eligibility: evaluateAlertEligibility(toUnionedEligibilityAsset(row), {
-      defaultThresholds: DEFAULT_THRESHOLDS,
-      referenceDate,
-    }),
+    eligibility: evaluateAlertEligibility(
+      toUnionedEligibilityAsset(row, unreachableGroups),
+      { defaultThresholds: DEFAULT_THRESHOLDS, referenceDate },
+    ),
     delivery: null,
   };
 }
@@ -244,6 +296,7 @@ const TOKEN_ELIGIBILITY_COLUMNS = `
        t.expiration::date AS expiration,
        t.imported_at,
        t.contact_group_id,
+       COALESCE(w.id, wf.id, wj.id) AS settings_workspace_id,
        COALESCE(assigned_groups.assigned_ids, ARRAY[]::text[]) AS assigned_ids,
        t.cert_lifecycle_status,
        COALESCE(ws.alert_thresholds, wsf.alert_thresholds, wjj.alert_thresholds) AS alert_thresholds,
@@ -315,10 +368,14 @@ async function loadAlertStates(tokenIds, { queryable = pool, referenceDate } = {
     [ids],
   );
 
+  const unreachableFor = await unreachableGroupsByWorkspace(
+    queryable,
+    result.rows,
+  );
   return new Map(
     result.rows.map((row) => [
       String(row.token_id),
-      buildAlertState(row, referenceDate),
+      buildAlertState(row, referenceDate, unreachableFor(row)),
     ]),
   );
 }
@@ -338,10 +395,14 @@ async function loadEligibilityOnlyStates(
     [ids],
   );
 
+  const unreachableFor = await unreachableGroupsByWorkspace(
+    queryable,
+    result.rows,
+  );
   return new Map(
     result.rows.map((row) => [
       String(row.token_id),
-      buildEligibilityOnlyState(row, referenceDate),
+      buildEligibilityOnlyState(row, referenceDate, unreachableFor(row)),
     ]),
   );
 }
@@ -389,7 +450,7 @@ async function countWorkspaceAlertEligibility(
     result.rows.map((row) => row.id),
     { queryable, referenceDate },
   );
-  const counts = { outside_threshold: 0, due: 0, suppressed: 0 };
+  const counts = { outside_threshold: 0, due: 0, blocked: 0, suppressed: 0 };
   for (const state of states.values()) {
     const status = state.eligibility?.status;
     if (Object.hasOwn(counts, status)) counts[status]++;

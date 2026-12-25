@@ -26,6 +26,10 @@ import {
 import { shouldSkipRetiredCertificateAlert } from "./shared/retiredCertificateAlerts.js";
 import alertEligibility from "@tokentimer/alert-eligibility";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
+import {
+  loadUnreachableGroups,
+  syncContactGroupWarnings,
+} from "./shared/contactGroupWarnings.js";
 
 function storedChannelsInput(value) {
   if (typeof value !== "string") return value;
@@ -78,10 +82,14 @@ function channelsFromGroups(groups, { emailEnabled, webhookUrls }) {
 }
 
 function contactGroupAuditFields(assignedIds, resolvedGroups, contactGroups) {
-  const contactGroupId =
-    canonicalLegacyContactGroupId(assignedIds) ||
-    (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
+  const assignedId = canonicalLegacyContactGroupId(assignedIds);
+  const hasId = (group) => String(group?.id) === assignedId;
+  // The default group took over from a group that cannot alert anybody.
+  const replaced = groups.some(hasId) && !resolvedGroups.some(hasId);
+  const contactGroupId =
+    (!replaced && assignedId) ||
+    (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const contactGroupName = contactGroupId
     ? groups.find((g) => String(g.id) === String(contactGroupId))?.name || null
     : null;
@@ -233,6 +241,11 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
          AND (t.source_dimensions->>'kvDeadline') IS DISTINCT FROM 'needed'`,
     );
     const tokens = tokensRes.rows;
+    const alertable = tokens.filter(
+      (t) => !shouldSkipRetiredCertificateAlert(t.cert_lifecycle_status),
+    );
+    const unreachableGroups = await loadUnreachableGroups(client, alertable);
+    await syncContactGroupWarnings(client, alertable, unreachableGroups);
 
     // Helper: current UTC day string, overridable for tests
     const getUtcDayString = () => {
@@ -280,6 +293,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
         contactGroups: t.contact_groups,
         assignedIds,
         defaultContactGroupId: t.default_contact_group_id,
+        unreachableGroups: unreachableGroups.get(String(t.workspace_id)),
       });
       const { contactGroupId, contactGroupName } = contactGroupAuditFields(
         assignedIds,

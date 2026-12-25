@@ -46,10 +46,19 @@ function canonicalLegacyContactGroupId(ids) {
   return normalized.length > 0 ? normalized[0] : null;
 }
 
+/**
+ * Empty assigned set means workspace default.
+ *
+ * unreachableGroups (Map or Set of ids, see unreachableContactGroups) lists the
+ * groups that cannot alert anybody now. When every group of the asset is in it,
+ * the workspace default takes over, unless the default cannot either: then the
+ * asset keeps its own groups, so that the blocked alert names them.
+ */
 function resolveContactGroupsForAsset({
   contactGroups,
   assignedIds,
   defaultContactGroupId,
+  unreachableGroups,
 }) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
 
@@ -84,6 +93,12 @@ function resolveContactGroupsForAsset({
   // All assigned ids missing from JSON: same as "no join rows" for routing.
   if (resolved.length === 0) {
     return resolveDefault();
+  }
+
+  const cannotAlert = (group) => unreachableGroups?.has(String(group.id));
+  if (resolved.every(cannotAlert)) {
+    const fallback = resolveDefault();
+    if (fallback.length > 0 && !fallback.some(cannotAlert)) return fallback;
   }
 
   resolved.sort((a, b) => compareContactGroupIdsUtf8Bytes(a.id, b.id));

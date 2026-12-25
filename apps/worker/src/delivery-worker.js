@@ -29,6 +29,7 @@ import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deli
 import crypto from "node:crypto";
 import { logger } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
+import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
 import { rotationDeadlineLabel } from "./shared/rotationDeadlineLabel.js";
 import { sanitizeWhatsAppTemplateVars } from "./shared/whatsappTemplateVars.js";
@@ -40,6 +41,7 @@ import {
   unionContactIds,
   deliveryChannelsFromEligibleGroups,
   channelsForDeliveryAttempt,
+  whatsAppAllowedForAlertKey,
 } from "./shared/contactGroups.js";
 import {
   parseCertRenewalFailedJobId,
@@ -113,10 +115,14 @@ function unionWebhookNames(groups) {
 }
 
 function contactGroupAuditFields(assignedIds, resolvedGroups, contactGroups) {
-  const contactGroupId =
-    canonicalLegacyContactGroupId(assignedIds) ||
-    (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
+  const assignedId = canonicalLegacyContactGroupId(assignedIds);
+  const hasId = (group) => String(group?.id) === assignedId;
+  // The default group took over from a group that cannot alert anybody.
+  const replaced = groups.some(hasId) && !resolvedGroups.some(hasId);
+  const contactGroupId =
+    (!replaced && assignedId) ||
+    (resolvedGroups[0] ? String(resolvedGroups[0].id) : null);
   const contactGroupName = contactGroupId
     ? groups.find((g) => String(g.id) === String(contactGroupId))?.name || null
     : null;
@@ -1983,6 +1989,12 @@ export async function deliveryWorkerJob({
           contactGroups: alert.contact_groups,
           assignedIds,
           defaultContactGroupId: alert.default_contact_group_id,
+          unreachableGroups: await groupReach.unreachableGroupsForAsset(client, {
+            workspaceId: alert.workspace_id,
+            settings: alert,
+            assignedIds,
+            whatsapp: whatsAppAllowedForAlertKey(alert.alert_key),
+          }),
         });
         const workspaceThresholds = Array.isArray(alert.alert_thresholds)
           ? alert.alert_thresholds.filter((n) => Number.isFinite(n))

@@ -1,6 +1,7 @@
 import { pagerDutyDestinationId } from "./webhookDestinations.js";
 import { resolveContactGroupsForAsset, getWebhookNames } from "./contactGroups.js";
 import crypto from "node:crypto";
+import groupReach from "../../../../packages/recipient-verification/groupReach.js";
 
 const retryMs = attempt => Math.min(60_000 * 2 ** Math.max(0, attempt - 1), 3_600_000);
 const lockName = (incidentId, destinationId) => `distribution-pagerduty:${incidentId}:${destinationId}`;
@@ -90,7 +91,9 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
           WHERE i.workspace_id=$1 AND i.id::text=$2`,[queue.workspace_id,queue.metadata?.incidentId])).rows[0];
         const groups = resolveContactGroupsForAsset({contactGroups:settings?.contact_groups,
-          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id});
+          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id,
+          unreachableGroups:await groupReach.unreachableGroupsForAsset(client,{workspaceId:queue.workspace_id,settings,
+            assignedIds:settings?.policy?.alerts?.contactGroupIds})});
         const names = new Set(groups.flatMap(group => getWebhookNames(group)));
         const recovered = await client.query(`SELECT destination_id FROM certops_distribution_pagerduty
           WHERE workspace_id=$1 AND incident_id::text=$2 AND resolved_at IS NOT NULL`,[queue.workspace_id,queue.metadata?.incidentId]);
@@ -120,7 +123,9 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
           WHERE i.workspace_id=$1 AND i.id::text=$2`,[queue.workspace_id,queue.metadata?.incidentId])).rows[0];
         const groups = resolveContactGroupsForAsset({contactGroups:settings?.contact_groups,
-          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id});
+          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id,
+          unreachableGroups:await groupReach.unreachableGroupsForAsset(client,{workspaceId:queue.workspace_id,settings,
+            assignedIds:settings?.policy?.alerts?.contactGroupIds})});
         const names = new Set(groups.flatMap(group => getWebhookNames(group)));
         const hooks = Array.isArray(settings?.webhook_urls) ? settings.webhook_urls : [];
         const selectedNames = new Set(hooks.map(hook => String(hook?.name || "").trim()).filter(name => names.has(name)));
