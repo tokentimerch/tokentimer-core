@@ -1,0 +1,94 @@
+name: Trial 1137 upgrade and rollback
+on:
+  push:
+    branches: [test/024-1137-upgrade]
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: trial-1137-upgrade
+  cancel-in-progress: true
+jobs:
+  installed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Get the published 0.23.0 agent and API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old" && cd "$RUNNER_TEMP/old"
+          gh release download v0.23.0 --repo tokentimerch/tokentimer-core --pattern 'tokentimer-agent-0.23.0.tgz*'
+          sha256sum -c tokentimer-agent-0.23.0.tgz.sha256
+          echo "18bb4dd1f8ed6580ecc4fcef4e7809aaacbbe1bb69f6c117367e36dc9dedaa1f  tokentimer-agent-0.23.0.tgz" | sha256sum -c -
+          tar -xzf tokentimer-agent-0.23.0.tgz
+          git -C "$GITHUB_WORKSPACE" show v0.23.0:apps/api/routes/certops.js > routes.js
+          for tag in 0.23.0 v0.23.0; do
+            if docker pull -q "ghcr.io/tokentimerch/tokentimer-core-api:$tag"; then
+              docker tag "ghcr.io/tokentimerch/tokentimer-core-api:$tag" trial-api:old
+              docker inspect --format '{{index .RepoDigests 0}} {{index .Config.Labels "org.opencontainers.image.revision"}}' trial-api:old
+              break
+            fi
+          done
+          docker image inspect trial-api:old >/dev/null
+      - name: Build the candidate API image
+        run: docker build -q -f deploy/compose/Dockerfile.api -t trial-api:new .
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name trial-db -e POSTGRES_DB=tokentimer -e POSTGRES_USER=tokentimer -e POSTGRES_PASSWORD=password -p 127.0.0.1:5432:5432 postgres:17-alpine
+          for i in $(seq 60); do docker exec trial-db pg_isready -U tokentimer -d tokentimer && exit 0; sleep 1; done; exit 1
+      - name: Upgrade, mix and roll back with the installed agent
+        run: |
+          sudo env PATH="$PATH" CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST=1 OLD_AGENT_PACKAGE="$RUNNER_TEMP/old/package" OLD_ROUTES="$RUNNER_TEMP/old/routes.js" \
+            OLD_API_IMAGE=trial-api:old NEW_API_IMAGE=trial-api:new "$(command -v node)" scripts/qualify-1137-installed-upgrade.cjs
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [candidate, main]
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_NAME: tokentimer
+      DB_USER: tokentimer
+      DB_PASSWORD: password
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Use the unmodified tests of main
+        if: matrix.tests == 'main'
+        run: git checkout origin/main -- tests/integration && git status --short
+      - run: docker compose -f deploy/compose/docker-compose.test.yml up -d --build --wait postgres api mailhog
+      - run: |
+          set -o pipefail
+          files="tests/integration/certops-identity-routes.test.js"
+          [ "${{ matrix.tests }}" = main ] || files="$files tests/integration/certops-revocation-origins.test.js"
+          files="$files $(git grep -lE 'observedRevocation|observed_revocation' -- tests/integration | grep '\.test\.js$' | grep -v -e certops-identity-routes -e certops-revocation-origins | tr '\n' ' ')"
+          echo "$files"
+          pnpm exec mocha --timeout 120000 --exit $files 2>&1 | tail -80
