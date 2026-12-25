@@ -1395,7 +1395,15 @@ function IdentityDetailSession({
       contactGroups={contactGroups}
       workspaceContacts={workspaceContacts}
       onTokenUpdated={setToken}
-      certOps={{ certificate: certificateFacts, instances: locations }}
+      certOps={{
+        certificate: certificateFacts,
+        instances: locations,
+        // Without an identity, a refresh closes this window. A failed one
+        // keeps the last loaded state.
+        refresh: certificate.identityId
+          ? () => refresh(session.current.version).catch(() => {})
+          : undefined,
+      }}
       compactTableSections
       propertyValueRows
       titleOverride={detail.commonName || detail.name}

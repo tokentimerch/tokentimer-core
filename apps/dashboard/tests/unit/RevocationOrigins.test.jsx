@@ -22,10 +22,19 @@ import {
 } from '../../src/components/certops/RevocationOrigins.jsx';
 import { planRevocationChange } from '../../src/components/certops/revocationOriginsPlan.js';
 import {
+  agentCheckCommandFor,
+  agentConfigCopyCommandFor,
+  agentConfigPathFor,
+  agentRestartCommandFor,
+} from '../../src/components/onboarding/certopsConfig.js';
+import {
   REVOCATION_REASONS,
   explainRevocation,
 } from '../../src/components/certops/revocationReasons.js';
-import { observedRevocationDescriptor } from '../../src/components/certops/certopsFormat.js';
+import {
+  formatDateTime,
+  observedRevocationDescriptor,
+} from '../../src/components/certops/certopsFormat.js';
 
 const contract = JSON.parse(
   readFileSync(
@@ -82,12 +91,24 @@ const wrap = ui => (
   </ChakraProvider>
 );
 const show = ui => render(wrap(ui));
-const block = () =>
-  JSON.parse(
-    within(screen.getByTestId('revocation-change')).getByRole('group', {
-      name: /Setting to (apply|complete)/,
-    }).textContent
-  );
+// What the agent reads once the setting is pasted after the first brace of the
+// file that the installer writes.
+const pasted = setting =>
+  JSON.parse(`{\n${setting}\n  "serverUrl": "https://console.example"\n}`);
+const setting = () =>
+  within(screen.getByTestId('revocation-change')).getByRole('group', {
+    name: /Setting to (apply|complete)/,
+  }).textContent;
+const block = () => {
+  const { observedRevocation } = pasted(setting());
+  return { observedRevocation };
+};
+const refresh = () =>
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+const guide = readFileSync(
+  resolve(__dirname, '../../../../docs/certops/agent/configuration/trust.md'),
+  'utf8'
+);
 
 beforeEach(() => {
   get.mockReset();
@@ -108,13 +129,6 @@ describe('revocation reasons', () => {
   });
 
   it('has every message in the operator guide', () => {
-    const guide = readFileSync(
-      resolve(
-        __dirname,
-        '../../../../docs/certops/agent/configuration/trust.md'
-      ),
-      'utf8'
-    );
     const expired = {
       verdict: 'good',
       chainStatus: 'valid',
@@ -187,8 +201,9 @@ describe('planRevocationChange', () => {
       changed: true,
       leavesUnchecked: false,
     });
-    expect(JSON.parse(swap.json)).toEqual({
-      observedRevocation: { enabled: true, allowedOrigins: [OTHER] },
+    expect(pasted(swap.setting).observedRevocation).toEqual({
+      enabled: true,
+      allowedOrigins: [OTHER],
     });
     const off = planRevocationChange(current, {
       enabled: false,
@@ -196,7 +211,7 @@ describe('planRevocationChange', () => {
     });
     expect(off).toMatchObject({ turnsOff: true, removed: [], changed: true });
     // Approved origins stay in the file so monitoring can be turned on again.
-    expect(JSON.parse(off.json).observedRevocation).toEqual({
+    expect(pasted(off.setting).observedRevocation).toEqual({
       enabled: false,
       allowedOrigins: [ORIGIN],
     });
@@ -263,7 +278,7 @@ describe('RevocationOriginsPanel', () => {
     expect(change.textContent).toContain('Restart-Service TokenTimerAgent');
     fireEvent.click(screen.getByRole('checkbox', { name: /Check revocation/ }));
     change = screen.getByTestId('revocation-change');
-    expect(change.textContent).toContain('Turns revocation monitoring off');
+    expect(change.textContent).toContain('Turns off revocation checks');
     expect(block().observedRevocation.enabled).toBe(false);
   });
 
@@ -358,6 +373,148 @@ describe('RevocationOriginsPanel', () => {
     expect(screen.queryByTestId('revocation-change')).toBeNull();
   });
 
+  it('turns monitoring on when an address is approved', async () => {
+    answer(agent({ monitoring: 'disabled' }));
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    const address = await screen.findByRole('checkbox', {
+      name: /crl\.internal/,
+    });
+    const monitoring = screen.getByRole('checkbox', {
+      name: /Check revocation/,
+    });
+    expect(monitoring.checked).toBe(false);
+    fireEvent.click(address);
+    expect(monitoring.checked).toBe(true);
+    const change = screen.getByTestId('revocation-change');
+    expect(change).toHaveTextContent('Turns on revocation checks');
+    expect(change).toHaveTextContent(`Approves ${ORIGIN}`);
+    expect(block().observedRevocation).toEqual({
+      enabled: true,
+      allowedOrigins: [ORIGIN],
+    });
+    expect(change).not.toHaveTextContent('will not be contacted');
+
+    // Turned off on purpose afterwards: the approval stays, without effect.
+    fireEvent.click(monitoring);
+    expect(address.checked).toBe(true);
+    expect(block().observedRevocation).toEqual({
+      enabled: false,
+      allowedOrigins: [ORIGIN],
+    });
+    expect(screen.getByTestId('revocation-change')).toHaveTextContent(
+      'The approved addresses will not be contacted'
+    );
+
+    // Clearing the address leaves nothing to apply.
+    fireEvent.click(address);
+    expect(screen.queryByTestId('revocation-change')).toBeNull();
+    expect(monitoring.checked).toBe(false);
+  });
+
+  it('keeps the change and its steps until the agent reports again', async () => {
+    const before = agent({ monitoring: 'disabled' });
+    answer(before);
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    fireEvent.click(
+      await screen.findByRole('checkbox', { name: /crl\.internal/ })
+    );
+    const address = () =>
+      screen.getByRole('checkbox', { name: /crl\.internal/ });
+
+    answer({ ...before });
+    refresh();
+    await screen.findByText(/^No new report since /);
+    expect(
+      screen.getByText(/repeat step 4: an error in the file keeps the agent/)
+    ).toBeTruthy();
+    expect(address().checked).toBe(true);
+    expect(block().observedRevocation.allowedOrigins).toEqual([ORIGIN]);
+
+    // A failed refresh loses nothing either.
+    get.mockRejectedValueOnce(new Error('offline'));
+    refresh();
+    await screen.findByText('Could not load the revocation addresses.');
+    expect(address().checked).toBe(true);
+
+    // The agent restarted, but the file was not saved.
+    answer({ ...before, reportedAt: '2026-01-01T00:05:00Z' });
+    refresh();
+    await screen.findByText(/reported again, without all of this change/);
+    expect(address().checked).toBe(true);
+    expect(block().observedRevocation.enabled).toBe(true);
+
+    answer(
+      agent({
+        monitoring: 'enabled',
+        approvedOriginCount: 1,
+        origins: [origin({ approval: 'approved' })],
+        reportedAt: '2026-01-01T00:10:00Z',
+      })
+    );
+    refresh();
+    await screen.findByText('The agent applied this change');
+    expect(screen.queryByTestId('revocation-change')).toBeNull();
+
+    // The next report is shown as it is: the old choice does not come back.
+    answer({ ...before, reportedAt: '2026-01-01T00:15:00Z' });
+    refresh();
+    await waitFor(() => expect(address().checked).toBe(false));
+    expect(screen.queryByTestId('revocation-change')).toBeNull();
+    expect(screen.queryByText('The agent applied this change')).toBeNull();
+  });
+
+  it.each([
+    ['linux', 'linux', 'active', 'activating'],
+    ['win32', 'windows', 'Running', 'Stopped'],
+  ])('leads through the edit on %s', async (platform, os, running, stopped) => {
+    answer(agent({ platform }));
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    fireEvent.click(
+      await screen.findByRole('checkbox', { name: /crl\.internal/ })
+    );
+    const change = screen.getByTestId('revocation-change');
+    const steps = [
+      agentConfigCopyCommandFor(os),
+      agentConfigPathFor(os),
+      'Already in the file:',
+      'Not in the file:',
+      agentRestartCommandFor(os),
+      agentCheckCommandFor(os),
+      `Expect ${running}. Any other state, such as ${stopped}, means`,
+      'scans its certificates when it starts',
+    ].map(text => {
+      expect(change).toHaveTextContent(text);
+      return change.textContent.indexOf(text);
+    });
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect(change).toHaveTextContent('Do not add a second observedRevocation');
+    expect(change).not.toHaveTextContent('next scan');
+    // The check waits: just after the restart, a broken agent still looks fine.
+    expect(agentCheckCommandFor(os)).toMatch(/^(sleep|Start-Sleep) 3; /);
+  });
+
+  it('shows the same setting and commands as the operator guide', () => {
+    // The example is inside a numbered step, which indents it.
+    const example = guide
+      .match(/```json\n( +"observedRevocation": \{\n[^`]*?)\n *```/)[1]
+      .replace(/^ {3}/gm, '');
+    const { allowedOrigins } = pasted(example).observedRevocation;
+    expect(
+      planRevocationChange(agent({ monitoring: 'disabled' }), {
+        enabled: true,
+        selected: allowedOrigins,
+      }).setting
+    ).toBe(example);
+    for (const os of ['linux', 'windows'])
+      for (const command of [
+        agentConfigCopyCommandFor(os),
+        agentConfigPathFor(os),
+        agentRestartCommandFor(os),
+        agentCheckCommandFor(os),
+      ])
+        expect(guide).toContain(command);
+  });
+
   it('reports a load failure', async () => {
     get.mockRejectedValue(new Error('offline'));
     show(<RevocationOriginsPanel workspaceId='w1' />);
@@ -402,6 +559,93 @@ describe('CertificateRevocationSection', () => {
     expect(screen.getByText(/Ask a workspace manager/)).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it('asks the window around it for the new status on a refresh', async () => {
+    answer(agent());
+    const onRefresh = vi.fn();
+    show(
+      <CertificateRevocationSection
+        certificate={certificate}
+        workspaceId='w1'
+        canManage
+        onRefresh={onRefresh}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Review addresses' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it('says when a revocation was confirmed before the checks stopped', () => {
+    const checkedAt = new Date(Date.now() - 3600000).toISOString();
+    const lastVerified = {
+      verdict: 'revoked',
+      chainStatus: 'valid',
+      checkedAt,
+      validUntil: new Date(Date.now() + 3600000).toISOString(),
+    };
+    const section = observedRevocation => (
+      <CertificateRevocationSection
+        certificate={{ ...certificate, observedRevocation }}
+        workspaceId='w1'
+        canManage
+      />
+    );
+    const { unmount } = show(section({ verdict: 'disabled', lastVerified }));
+    expect(screen.getByTestId('revocation-check')).toHaveTextContent(
+      `The last completed check, on ${formatDateTime(checkedAt)}, found a revocation.`
+    );
+    unmount();
+    show(section({ verdict: 'disabled' }));
+    expect(screen.getByTestId('revocation-check')).not.toHaveTextContent(
+      'found a revocation'
+    );
+  });
+});
+
+describe('revocation status help', () => {
+  const adverse = {
+    lastVerified: {
+      verdict: 'revoked',
+      chainStatus: 'valid',
+      checkedAt: '2026-01-01T00:00:00Z',
+      validUntil: '2026-01-02T00:00:00Z',
+    },
+  };
+
+  it.each([
+    ['turned off', { verdict: 'disabled' }],
+    ['not configured', { verdict: 'not_configured' }],
+    ['turned off after a revocation', { verdict: 'disabled', ...adverse }],
+    [
+      'not configured after a revocation',
+      { verdict: 'not_configured', ...adverse },
+    ],
+  ])('names the place to act when checks are %s', (_name, result) => {
+    answer(agent());
+    const { help } = observedRevocationDescriptor(
+      result,
+      Date.parse('2026-01-01T12:00:00Z')
+    );
+    show(
+      <CertificateRevocationSection
+        certificate={{
+          fingerprintSha256: FINGERPRINT,
+          observedRevocation: result,
+        }}
+        workspaceId='w1'
+        canManage
+      />
+    );
+    const [, section, button] = help.match(/in (.+) → (.+)\.$/);
+    expect(screen.getByText(section)).toBeTruthy();
+    expect(screen.getByRole('button', { name: button })).toBeTruthy();
+    expect(screen.getByTestId('revocation-check')).toHaveTextContent(
+      `Select ${button}`
+    );
+    expect(help).not.toMatch(/origin|responder/i);
   });
 });
 

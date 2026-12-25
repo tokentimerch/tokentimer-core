@@ -252,6 +252,31 @@ describe('useCertOpsForToken instance error handling', () => {
     );
   });
 
+  it('refreshes the shown certificate in place', async () => {
+    getCertificateInstancesMock.mockResolvedValue({
+      items: [{ id: 'inst-1' }],
+    });
+    const seen = [];
+    const { result } = renderHook(() => {
+      const value = useCertOpsForToken(42);
+      seen.push(value.certificate?.status);
+      return value;
+    });
+    await waitFor(() => expect(result.current.instances).toHaveLength(1));
+    getManagedCertificatesForTokenMock.mockResolvedValue([
+      { id: 'cert-1', status: 'revoked' },
+    ]);
+    seen.length = 0;
+    await act(() => result.current.refresh());
+    expect(invalidateCertOpsInventoryCacheMock).toHaveBeenCalledWith('ws-1');
+    expect(result.current.certificate.status).toBe('revoked');
+    expect(seen).not.toContain(undefined);
+
+    getManagedCertificatesForTokenMock.mockRejectedValue(new Error('offline'));
+    await act(() => result.current.refresh());
+    expect(result.current.certificate.status).toBe('revoked');
+  });
+
   it('does not load B locations when retired A and active B share a token', async () => {
     getManagedCertificatesForTokenMock.mockResolvedValue([
       { id: 'cert-a', fingerprintSha256: 'a'.repeat(64), status: 'revoked' },

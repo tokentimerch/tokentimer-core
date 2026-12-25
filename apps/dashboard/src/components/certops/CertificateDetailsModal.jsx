@@ -1070,6 +1070,7 @@ export default function CertificateDetailsModal({
                 }
                 canManage={canManageRevocation}
                 enclosed={compactTableSections}
+                onRefresh={certOps.refresh}
               />
             ) : null}
 

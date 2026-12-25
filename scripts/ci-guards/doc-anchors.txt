@@ -684,6 +684,7 @@ docs/certops/agent/configuration/trust.md#approve-origins
 docs/certops/agent/configuration/trust.md#check-revocation
 docs/certops/agent/configuration/trust.md#network-and-trust-limits
 docs/certops/agent/configuration/trust.md#remove-an-origin-or-stop-checks
+docs/certops/agent/configuration/trust.md#the-agent-does-not-restart
 docs/certops/agent/configuration/trust.md#troubleshoot-a-check
 docs/certops/agent/configuration/trust.md#trust-store-commands
 docs/certops/agent/dns-and-acme.md#acme-gateway-in-front-of-ad-cs

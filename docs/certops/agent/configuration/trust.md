@@ -42,21 +42,68 @@ never contacted before you approve it.
 You need the workspace manager or admin role, an agent that has reported a
 certificate, and administrator access to the agent host.
 
-1. In **Certificates**, open the certificate and find **Revocation check**.
+1. Open **Certificate Management**, then the **Certificates** tab. Open the
+   certificate and find **Revocation check**.
 2. Select **Review addresses**. Each address shows its CA, whether it serves a
    CRL or OCSP, and whether the agent may contact it.
-3. Select the addresses you recognize.
-4. On the agent host, open `config.json` and set `enabled` and
-   `allowedOrigins` as shown. Keep the other settings, and any approved address
-   that the console counts but cannot list.
-5. Restart the agent. It reads the file only when it starts.
-6. After the next scan, select **Refresh** and check the result.
+3. Select the addresses you recognize. This also turns on **Check revocation on
+   this agent**. The console prepares the setting and the commands of the next
+   steps for this agent.
+4. On the agent host, keep a copy of the configuration file.
 
-For example, to permit checks against a local PKI responder:
+   Linux:
 
-```json
-"observedRevocation": { "enabled": true, "allowedOrigins": ["http://pki.example.test"] }
-```
+   ```bash
+   sudo cp -p /opt/tokentimer-agent/state/config.json /opt/tokentimer-agent/state/config.json.bak
+   ```
+
+   Windows, in an elevated PowerShell session:
+
+   ```powershell
+   Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json C:\ProgramData\TokenTimerAgent\state\config.json.bak
+   ```
+
+5. Open `config.json` as an administrator and look for `observedRevocation`.
+   - **Already in the file:** replace its `enabled` and `allowedOrigins`. Keep
+     its other settings, and any approved address that the console counts but
+     cannot list. Do not add a second `observedRevocation`: the agent uses only
+     the last one.
+   - **Not in the file:** paste the whole setting on a new line, directly after
+     the first `{`.
+
+   ```json
+     "observedRevocation": {
+       "enabled": true,
+       "allowedOrigins": [
+         "http://pki.example.test"
+       ]
+     },
+   ```
+
+6. Restart the agent, then check that it still runs. The restart command does
+   not report an error in the file.
+
+   Linux:
+
+   ```bash
+   sudo systemctl restart tokentimer-agent
+   sleep 3; systemctl is-active tokentimer-agent; sudo journalctl -u tokentimer-agent -n 5 --no-pager
+   ```
+
+   Windows, in an elevated PowerShell session:
+
+   ```powershell
+   Restart-Service TokenTimerAgent
+   Start-Sleep 3; Get-Service TokenTimerAgent; Get-Content C:\ProgramData\TokenTimerAgent\state\host.log -Tail 5
+   ```
+
+   Expect `active` on Linux or `Running` on Windows. For any other state, see
+   [The agent does not restart](#the-agent-does-not-restart). A log line about
+   OBSERVE-ONLY mode is not an error: the agent checks revocation in that mode
+   too.
+7. The agent scans its certificates when it starts. Wait a minute, then select
+   **Refresh**: the console says whether the agent applied the change. A scan of
+   hundreds of certificates, or an address that does not answer, takes longer.
 
 An origin is a scheme, a host, and a port, without a path. Allow the origins of
 both base and delta CRLs, and of every CA in the chain except the root.
@@ -64,11 +111,31 @@ both base and delta CRLs, and of every CA in the chain except the root.
 ### Remove an origin or stop checks
 
 To remove an origin, clear it in **Review addresses**, then apply the new
-setting and restart the agent. To stop all checks, turn off **Check revocation
-on this agent** and apply the setting the same way. The agent still lists
-addresses, without contacting them.
+setting with steps 4 to 7. To stop all checks, turn off **Check revocation on
+this agent** and apply the setting the same way. The agent still lists
+addresses, but contacts none, even those that stay approved.
 
 A revocation confirmed earlier stays visible until a later check replaces it.
+
+### The agent does not restart
+
+An error in `config.json` keeps the agent stopped, and its renewals with it. The
+check of step 6 then shows `activating` on Linux or `Stopped` on Windows, and
+the log names the error. `failed to parse` gives the line where reading stopped:
+look there, and on the line above, for a missing or extra comma or brace.
+Correct the file or put the copy back, then repeat step 6.
+
+Linux:
+
+```bash
+sudo cp -p /opt/tokentimer-agent/state/config.json.bak /opt/tokentimer-agent/state/config.json
+```
+
+Windows, in an elevated PowerShell session:
+
+```powershell
+Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json.bak C:\ProgramData\TokenTimerAgent\state\config.json
+```
 
 ### Troubleshoot a check
 
@@ -76,9 +143,9 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 
 | Message | Cause | Action |
 |---------|-------|--------|
-| **Revocation checks are turned off** | Monitoring is off on the agent. | Turn it on in the agent configuration. |
-| **No address approved** | Monitoring is on with an empty allowlist. | Approve the advertised addresses. |
-| **Address not approved** | The certificate or its chain uses another origin. | Approve it if you recognize it. |
+| **Revocation checks are turned off** | The agent configuration turns these checks off. | Select **Review addresses** and approve the addresses you recognize. This also turns the checks on. |
+| **No address approved** | The checks are turned on, but `allowedOrigins` is empty. | Select **Review addresses** and approve the addresses you recognize. |
+| **Address not approved** | The certificate or its chain uses another origin. | Select **Review addresses** and approve it if you recognize it. |
 | **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
 | **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
 | **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
@@ -95,9 +162,9 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 | **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
 | **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
 | **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
-| **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock, update the agent, then wait for the next scan. |
+| **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock and update the agent, then restart it to start a scan. |
 | **Last check out of date** | The last signed response has expired. | Check that the agent is running and can reach the approved addresses. |
-| **Not checked yet** | No agent has reported a check for this certificate. | Update the agent if it is older, then wait for the next scan. |
+| **Not checked yet** | No agent has reported a check for this certificate. | Update the agent if it is older, then restart it. It scans its certificates when it starts. |
 | **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
 
 Results that are unknown, disabled, or out of date never count as a valid

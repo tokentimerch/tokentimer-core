@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   Box,
   Button,
@@ -18,6 +18,8 @@ import Section from '../DashboardDetailsSection.jsx';
 import { DashboardErrorAlert } from '../DashboardPrimitives';
 import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
+  agentCheckCommandFor,
+  agentConfigCopyCommandFor,
   agentConfigPathFor,
   agentRestartCommandFor,
 } from '../onboarding/certopsConfig.js';
@@ -27,14 +29,17 @@ import { formatDateTime } from './certopsFormat.js';
 import { listRevocationOrigins } from './certopsRevocationApi.js';
 import {
   MAX_APPROVED_ORIGINS,
-  approvedOrigins,
+  NO_DRAFT,
+  applyRevocationDraft,
   endpointKindLabel,
   planRevocationChange,
+  refreshOutcome,
   unlistedApprovedCount,
 } from './revocationOriginsPlan.js';
 import {
   describeRevocationReason,
   explainRevocation,
+  lastKnownRevocationAt,
 } from './revocationReasons.js';
 
 const agentLabel = agent => agent.name || agent.hostname || agent.agentId;
@@ -42,10 +47,11 @@ const plural = (count, one, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
 const MONITORING_TEXT = {
-  enabled: 'Revocation monitoring is on.',
-  not_configured: 'Monitoring is on, but no address is approved.',
-  disabled: 'Revocation monitoring is off.',
-  unknown: 'The monitoring state is unknown.',
+  enabled: 'Revocation checks are turned on.',
+  not_configured:
+    'Revocation checks are turned on, but no address is approved.',
+  disabled: 'Revocation checks are turned off: the agent contacts no address.',
+  unknown: 'The agent did not report whether revocation checks are turned on.',
 };
 
 function approvalBadge(approval) {
@@ -128,6 +134,7 @@ function ChangeInstructions({ agent, plan }) {
   const unlisted = unlistedApprovedCount(agent);
   // The console cannot name these addresses, so the setting is incomplete.
   const incomplete = agent.approvedOriginCount === null || unlisted > 0;
+  const shell = os === 'windows' ? ' (elevated PowerShell)' : '';
   return (
     <VStack align='stretch' spacing={3} data-testid='revocation-change'>
       <StatusPanel status='warning' title='Not applied yet'>
@@ -135,8 +142,8 @@ function ChangeInstructions({ agent, plan }) {
         edit the file on {agentLabel(agent)} and restart the agent.
       </StatusPanel>
       <Box as='ul' pl={5} fontSize='sm'>
-        {plan.turnsOn ? <li>Turns revocation monitoring on</li> : null}
-        {plan.turnsOff ? <li>Turns revocation monitoring off</li> : null}
+        {plan.turnsOn ? <li>Turns on revocation checks</li> : null}
+        {plan.turnsOff ? <li>Turns off revocation checks</li> : null}
         {plan.added.map(origin => (
           <li key={`add-${origin}`}>
             Approves <code>{origin}</code>
@@ -156,10 +163,19 @@ function ChangeInstructions({ agent, plan }) {
       ) : null}
       {plan.turnsOff ? (
         <Text fontSize='sm'>
-          With monitoring off, certificates on this agent show{' '}
+          With the checks turned off, certificates on this agent show{' '}
           <strong>Revocation disabled</strong>. A revocation confirmed earlier
           stays visible.
         </Text>
+      ) : null}
+      {plan.uncontacted ? (
+        <StatusPanel
+          status={plan.added.length ? 'warning' : 'info'}
+          title='The approved addresses will not be contacted'
+        >
+          <strong>Check revocation on this agent</strong> is off. The addresses
+          stay in the file for when you turn it on again.
+        </StatusPanel>
       ) : null}
       {agent.approvedOriginCount === null ? (
         <StatusPanel status='warning' title='Check the existing list first'>
@@ -179,49 +195,122 @@ function ChangeInstructions({ agent, plan }) {
         </StatusPanel>
       ) : null}
       <Text fontSize='sm'>
-        1. On the agent host, open <code>{agentConfigPathFor(os)}</code> as an
-        administrator. Set <code>enabled</code> and <code>allowedOrigins</code>{' '}
-        in <code>observedRevocation</code> as shown
-        {incomplete ? ', then add the addresses you keep' : ''}. Keep{' '}
-        <code>trustAnchorFiles</code>, <code>intermediateFiles</code>, and every
-        other setting.
+        1. On {agentLabel(agent)}, keep a copy of the configuration file.
       </Text>
+      <CopyBlock
+        label={`Copy the file${shell}`}
+        text={agentConfigCopyCommandFor(os)}
+      />
+      <Text fontSize='sm'>
+        2. As an administrator, open <code>{agentConfigPathFor(os)}</code> and
+        look for <code>observedRevocation</code>.
+      </Text>
+      <Box as='ul' pl={5} fontSize='sm'>
+        <li>
+          <strong>Already in the file:</strong> replace its <code>enabled</code>{' '}
+          and <code>allowedOrigins</code> with these values
+          {incomplete ? ', then add the addresses you keep' : ''}. Keep its
+          other settings, such as <code>trustAnchorFiles</code> and{' '}
+          <code>intermediateFiles</code>. Do not add a second{' '}
+          <code>observedRevocation</code>: the agent uses only the last one.
+        </li>
+        <li>
+          <strong>Not in the file:</strong> paste all of this on a new line,
+          directly after the first <code>{'{'}</code>.
+        </li>
+      </Box>
       <CopyBlock
         label={
           incomplete
             ? 'Setting to complete in config.json'
             : 'Setting to apply in config.json'
         }
-        text={plan.json}
+        text={plan.setting}
         language='json'
       />
       <Text fontSize='sm'>
-        2. Restart the agent. It reads the file only when it starts.
+        3. Restart the agent. It reads the file only when it starts.
+      </Text>
+      <CopyBlock label={`Restart${shell}`} text={agentRestartCommandFor(os)} />
+      <Text fontSize='sm'>
+        4. Check that the agent still runs. The restart command does not report
+        an error in the file.
       </Text>
       <CopyBlock
-        label={os === 'windows' ? 'Restart (elevated PowerShell)' : 'Restart'}
-        text={agentRestartCommandFor(os)}
+        label={`Check the agent${shell}`}
+        text={agentCheckCommandFor(os)}
       />
       <Text fontSize='sm'>
-        3. Wait for the next scan, then select <strong>Refresh</strong>. The
-        addresses above show the state that the agent reports.
+        Expect <strong>{os === 'windows' ? 'Running' : 'active'}</strong>. Any
+        other state, such as{' '}
+        <strong>{os === 'windows' ? 'Stopped' : 'activating'}</strong>, means
+        that an error in the file keeps the agent stopped, and its renewals with
+        it. The log names the error and a line: look there and on the line
+        above. Correct the file or put the copy back, then repeat steps 3 and 4.
+        A log line about OBSERVE-ONLY mode is not an error: the agent checks
+        revocation in that mode too.
+      </Text>
+      <Text fontSize='sm'>
+        5. The agent scans its certificates when it starts. Wait a minute, then
+        select <strong>Refresh</strong> to see what it reports.
       </Text>
     </VStack>
   );
 }
 
+/** What a refresh found out about the change the operator is applying. */
+function RefreshOutcome({ outcome, agent, pending }) {
+  const reported = formatDateTime(agent.reportedAt);
+  if (outcome === 'applied')
+    return (
+      <StatusPanel status='success' title='The agent applied this change'>
+        It reported the new setting at {reported}.
+      </StatusPanel>
+    );
+  if (outcome === 'missing')
+    return (
+      <StatusPanel
+        status='warning'
+        title='The agent reported again, without all of this change'
+      >
+        Its report of {reported} differs from your selection. Check that the
+        file is saved and contains <code>observedRevocation</code> only once,
+        then repeat steps 3 to 5.
+      </StatusPanel>
+    );
+  return (
+    <StatusPanel status='info' title={`No new report since ${reported}`}>
+      The agent reports again shortly after it restarts.
+      {pending
+        ? ' If this stays the same for a few minutes, repeat step 4: an error in the file keeps the agent stopped.'
+        : ''}
+    </StatusPanel>
+  );
+}
+
 function AgentOrigins({ agent, showCertificate }) {
   const switchId = useId();
-  const reported = useMemo(() => approvedOrigins(agent), [agent]);
-  const [enabled, setEnabled] = useState(agent.monitoring !== 'disabled');
-  const [selected, setSelected] = useState(reported);
+  const [report, setReport] = useState(agent);
+  const [draft, setDraft] = useState(NO_DRAFT);
+  const [outcome, setOutcome] = useState(null);
+  // A refresh brings a new object, even when the agent has not reported again.
+  if (report !== agent) {
+    const result = refreshOutcome(report, agent, draft);
+    setReport(agent);
+    setOutcome(result);
+    if (result === 'applied' || result === null) setDraft(NO_DRAFT);
+  }
+  const { enabled, selected } = applyRevocationDraft(agent, draft);
   const plan = planRevocationChange(agent, { enabled, selected });
-  const toggle = origin =>
-    setSelected(current =>
-      current.includes(origin)
-        ? current.filter(item => item !== origin)
-        : [...current, origin]
-    );
+  const change = next => {
+    setOutcome(null);
+    setDraft(next);
+  };
+  const toggle = (origin, approved) =>
+    change({
+      enabled: approved && draft.enabled === false ? null : draft.enabled,
+      origins: { ...draft.origins, [origin]: approved },
+    });
   return (
     <VStack align='stretch' spacing={4}>
       <Text fontSize='sm'>
@@ -259,7 +348,9 @@ function AgentOrigins({ agent, showCertificate }) {
             <Switch
               id={switchId}
               isChecked={enabled}
-              onChange={event => setEnabled(event.target.checked)}
+              onChange={event =>
+                change({ ...draft, enabled: event.target.checked })
+              }
             />
             <FormLabel htmlFor={switchId} fontSize='sm' m={0}>
               Check revocation on this agent
@@ -297,7 +388,9 @@ function AgentOrigins({ agent, showCertificate }) {
                       key={item.origin}
                       alignItems='start'
                       isChecked={selected.includes(item.origin)}
-                      onChange={() => toggle(item.origin)}
+                      onChange={event =>
+                        toggle(item.origin, event.target.checked)
+                      }
                     >
                       <Text
                         as='span'
@@ -344,6 +437,13 @@ function AgentOrigins({ agent, showCertificate }) {
           )}
         </>
       )}
+      {outcome ? (
+        <RefreshOutcome
+          outcome={outcome}
+          agent={agent}
+          pending={plan.changed}
+        />
+      ) : null}
     </VStack>
   );
 }
@@ -357,15 +457,27 @@ export function RevocationOriginsPanel({
   workspaceId,
   fingerprintSha256,
   agentId,
+  onRefresh,
 }) {
   const [state, setState] = useState({ loading: true, items: [], error: '' });
   const [picked, setPicked] = useState('');
   const [tick, setTick] = useState(0);
-  const refresh = useCallback(() => setTick(value => value + 1), []);
+  const refresh = () => {
+    setTick(value => value + 1);
+    // The status shown around this panel comes from the same report.
+    onRefresh?.();
+  };
   useEffect(() => {
     if (!workspaceId) return undefined;
     const controller = new AbortController();
-    setState(current => ({ ...current, loading: true, error: '' }));
+    const scope = `${workspaceId}/${fingerprintSha256 || ''}`;
+    // A refresh keeps the list, and with it the change being applied.
+    setState(current => ({
+      ...(current.scope === scope ? current : { items: [] }),
+      scope,
+      loading: true,
+      error: '',
+    }));
     listRevocationOrigins(workspaceId, {
       fingerprintSha256,
       signal: controller.signal,
@@ -373,22 +485,22 @@ export function RevocationOriginsPanel({
       .then(data => {
         if (controller.signal.aborted) return;
         setState({
+          scope,
           loading: false,
           items: Array.isArray(data?.items) ? data.items : [],
           truncated: data?.truncated === true,
-          loadedAt: Date.now(),
           error: '',
         });
       })
       .catch(error => {
         if (controller.signal.aborted) return;
-        setState({
+        setState(current => ({
+          ...current,
           loading: false,
-          items: [],
           error:
             error?.response?.data?.error ||
             'Could not load the revocation addresses.',
-        });
+        }));
       });
     return () => controller.abort();
   }, [workspaceId, fingerprintSha256, tick]);
@@ -410,13 +522,10 @@ export function RevocationOriginsPanel({
     );
   return (
     <VStack align='stretch' spacing={4} data-testid='revocation-origins'>
-      {state.error ? (
-        <DashboardErrorAlert>{state.error}</DashboardErrorAlert>
-      ) : null}
       {!state.error && !agent ? (
         <Text fontSize='sm'>
           {agentId ? 'This agent has not' : 'No agent has'} reported revocation
-          information yet. The addresses appear after the next certificate scan.
+          information yet. An agent scans its certificates when it starts.
         </Text>
       ) : null}
       {agents.length > 1 ? (
@@ -437,7 +546,7 @@ export function RevocationOriginsPanel({
       ) : null}
       {agent ? (
         <AgentOrigins
-          key={`${agent.agentId}-${state.loadedAt}`}
+          key={agent.agentId}
           agent={agent}
           showCertificate={Boolean(fingerprintSha256)}
         />
@@ -446,6 +555,10 @@ export function RevocationOriginsPanel({
         <Text fontSize='xs' color='dashboard.modal.muted'>
           Only the first agents and addresses are listed.
         </Text>
+      ) : null}
+      {/* Next to the button: after a failed refresh the list stays above. */}
+      {state.error ? (
+        <DashboardErrorAlert>{state.error}</DashboardErrorAlert>
       ) : null}
       <Button
         size='sm'
@@ -523,6 +636,7 @@ export function CertificateRevocationSection({
   workspaceId,
   canManage,
   enclosed = false,
+  onRefresh,
 }) {
   const explanation = explainRevocation(certificate?.observedRevocation);
   const fingerprint = String(certificate?.fingerprintSha256 || '')
@@ -538,10 +652,12 @@ export function CertificateRevocationSection({
       <CertificateRevocationContent
         key={`${workspaceId}-${fingerprint}`}
         explanation={explanation}
+        confirmedAt={lastKnownRevocationAt(certificate?.observedRevocation)}
         fingerprint={fingerprint}
         workspaceId={workspaceId}
         canManage={canManage}
         canPrepare={canPrepare}
+        onRefresh={onRefresh}
       />
     </Section>
   );
@@ -549,10 +665,12 @@ export function CertificateRevocationSection({
 
 function CertificateRevocationContent({
   explanation,
+  confirmedAt,
   fingerprint,
   workspaceId,
   canManage,
   canPrepare,
+  onRefresh,
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -572,6 +690,12 @@ function CertificateRevocationContent({
           </strong>
         </Text>
       ) : null}
+      {explanation && confirmedAt ? (
+        <Text fontSize='sm' maxW='65ch'>
+          The last completed check, on {formatDateTime(confirmedAt)}, found a
+          revocation. It stays shown until a new check replaces it.
+        </Text>
+      ) : null}
       {canPrepare ? (
         <>
           <Button
@@ -587,6 +711,7 @@ function CertificateRevocationContent({
             <RevocationOriginsPanel
               workspaceId={workspaceId}
               fingerprintSha256={fingerprint}
+              onRefresh={onRefresh}
             />
           ) : null}
         </>
