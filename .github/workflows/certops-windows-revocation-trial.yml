@@ -119,59 +119,52 @@ jobs:
           $psql = Join-Path $env:PGBIN 'psql.exe'
           & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE tokentimer'
           if ($LASTEXITCODE -ne 0) { throw 'could not create the API database' }
-      - name: Migrate the API database and start the API
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Push-Location apps/api
-          node migrations/migrate.js
-          if ($LASTEXITCODE -ne 0) { throw 'migration failed' }
-          $api = Start-Process -FilePath node -ArgumentList 'index.js' -WorkingDirectory (Get-Location) -PassThru `
-            -RedirectStandardOutput "$env:RUNNER_TEMP/api.log" -RedirectStandardError "$env:RUNNER_TEMP/api.err.log"
-          $api.Id | Set-Content -LiteralPath "$env:RUNNER_TEMP/api.pid"
-          Pop-Location
-          for ($i = 0; $i -lt 90; $i++) {
-            try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:4000/' | Out-Null; exit 0 } catch { Start-Sleep -Seconds 2 }
-          }
-          Get-Content "$env:RUNNER_TEMP/api.err.log" -Tail 60
-          throw 'API did not answer'
-      - name: Probe the API and show its logs
-        if: always()
-        run: |
-          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:4000/api/csrf-token'; "csrf status $($r.StatusCode)" } catch { "csrf probe: $($_.Exception.Message)" }
-          try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:4000/'; "root status $($r.StatusCode)" } catch { "root probe: $($_.Exception.Message)" }
-          foreach ($f in 'api.log', 'api.err.log') { "--- $f"; Get-Content -LiteralPath "$env:RUNNER_TEMP/$f" -Tail 80 -ErrorAction SilentlyContinue }
-      - name: Start the dashboard
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:VITE_API_URL = 'http://localhost:4000'
-          $dash = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'pnpm', '--filter', '@tokentimer/dashboard', 'dev', '--host', '127.0.0.1' `
-            -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/dashboard.log" -RedirectStandardError "$env:RUNNER_TEMP/dashboard.err.log"
-          $dash.Id | Set-Content -LiteralPath "$env:RUNNER_TEMP/dashboard.pid"
-          for ($i = 0; $i -lt 90; $i++) {
-            try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:5173/' | Out-Null; exit 0 } catch { Start-Sleep -Seconds 2 }
-          }
-          Get-Content "$env:RUNNER_TEMP/dashboard.err.log" -Tail 60
-          throw 'dashboard did not answer'
-      - name: Install Chromium for the operator journey
-        run: pnpm exec playwright install chromium
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: revocation-packages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/revocation-packages
-      - name: Extract the candidate package and qualify the installed agent
+      - name: Install Chromium for the operator journey
+        run: pnpm exec playwright install chromium
+      # One step owns the API, the dashboard and the journey: processes started by an
+      # earlier step are ended when that step finishes on this runner.
+      - name: Migrate, start the API and dashboard, then qualify the installed agent
         env:
           CERTOPS_WINDOWS_PACKAGE_DIR: ${{ runner.temp }}/package-under-test
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
-            Where-Object { $_.FullName -match [regex]::Escape($env:CERTOPS_WINDOWS_PACKAGE_KIND) } | Select-Object -First 1
-          if (-not $archive) { throw "no $env:CERTOPS_WINDOWS_PACKAGE_KIND archive was downloaded" }
-          New-Item -ItemType Directory -Path $env:CERTOPS_WINDOWS_PACKAGE_DIR | Out-Null
-          tar -xzf $archive.FullName -C $env:CERTOPS_WINDOWS_PACKAGE_DIR
-          if ($LASTEXITCODE) { throw 'archive extraction failed' }
-          "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
-          node scripts/certops-windows-revocation.js
-          if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
+          $started = @()
+          try {
+            Push-Location apps/api
+            node migrations/migrate.js
+            if ($LASTEXITCODE -ne 0) { throw 'migration failed' }
+            $started += Start-Process -FilePath node -ArgumentList 'index.js' -WorkingDirectory (Get-Location) -PassThru -NoNewWindow `
+              -RedirectStandardOutput "$env:RUNNER_TEMP/api.log" -RedirectStandardError "$env:RUNNER_TEMP/api.err.log"
+            Pop-Location
+            $env:VITE_API_URL = 'http://127.0.0.1:4000'
+            $started += Start-Process -FilePath cmd.exe -ArgumentList '/c', 'pnpm', '--filter', '@tokentimer/dashboard', 'dev', '--host', '127.0.0.1' -PassThru -NoNewWindow `
+              -RedirectStandardOutput "$env:RUNNER_TEMP/dashboard.log" -RedirectStandardError "$env:RUNNER_TEMP/dashboard.err.log"
+            foreach ($probe in @(@{ Url = 'http://127.0.0.1:4000/'; Name = 'API' }, @{ Url = 'http://127.0.0.1:5173/'; Name = 'dashboard' })) {
+              $ready = $false
+              for ($i = 0; $i -lt 90 -and -not $ready; $i++) {
+                try { Invoke-WebRequest -UseBasicParsing -Uri $probe.Url | Out-Null; $ready = $true } catch { Start-Sleep -Seconds 2 }
+              }
+              if (-not $ready) { throw "$($probe.Name) did not answer" }
+              "$($probe.Name) answered at $($probe.Url)"
+            }
+            $archive = Get-ChildItem -Path "$env:RUNNER_TEMP/revocation-packages" -Recurse -Filter '*.tgz' |
+              Where-Object { $_.FullName -match [regex]::Escape($env:CERTOPS_WINDOWS_PACKAGE_KIND) } | Select-Object -First 1
+            if (-not $archive) { throw "no $env:CERTOPS_WINDOWS_PACKAGE_KIND archive was downloaded" }
+            New-Item -ItemType Directory -Path $env:CERTOPS_WINDOWS_PACKAGE_DIR | Out-Null
+            tar -xzf $archive.FullName -C $env:CERTOPS_WINDOWS_PACKAGE_DIR
+            if ($LASTEXITCODE) { throw 'archive extraction failed' }
+            "archive sha256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash)"
+            node scripts/certops-windows-revocation.js
+            if ($LASTEXITCODE) { throw 'Windows revocation journey failed' }
+          } finally {
+            foreach ($process in $started) { if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } }
+            Get-Process -Name node, cmd -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$env:RUNNER_TEMP*" -or $_.Path -like '*\nodejs\*' } | Out-Null
+            foreach ($log in 'api.err.log', 'dashboard.err.log') { "--- $log"; Get-Content -LiteralPath "$env:RUNNER_TEMP/$log" -Tail 30 -ErrorAction SilentlyContinue }
+          }
       - name: Stop the API, dashboard and runner PostgreSQL
         if: always()
         run: |
