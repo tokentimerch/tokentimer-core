@@ -104,7 +104,8 @@ async function pass2Verify() {
     assert.equal(before.hits.length, 0, `${entry.name}: IIS received a request before approval: ${b.requests}`);
     for (const endpoint of b.endpoints.filter((e) => /^https?:/.test(e.url))) {
       assert.equal(endpoint.approval, "not_approved", `${entry.name}: ${endpoint.url} approval before approval`);
-      assert.equal(endpoint.outcome, "not_contacted", `${entry.name}: ${endpoint.url} contacted before approval`);
+      // The API accepts an agent reason as an outcome; an unapproved address carries origin_not_allowed, never answered.
+      assert.equal(endpoint.outcome, "origin_not_allowed", `${entry.name}: ${endpoint.url} outcome before approval`);
     }
     const origins = [...new Set(before.result.endpoints.filter((e) => /^https?:/.test(e.url)).map((e) => e.origin))];
     if (origins.length) {
