@@ -45,6 +45,28 @@ test("worker resolves the integration that received the distribution trigger", a
   assert.equal(sent[1].payload.dedup_key,sent[0].payload.dedup_key);
 });
 
+test("worker uses the workspace default when the distribution group has no contact or webhook left", async () => {
+  const f=await fixture(),hook={name:"fallback",kind:"pagerduty",url:"https://events.pagerduty.com/v2/enqueue",routingKey:"c".repeat(32)};
+  await pool.query(`INSERT INTO workspace_settings(workspace_id,webhook_urls,contact_groups,default_contact_group_id)
+    VALUES($1,$2::jsonb,$3::jsonb,'everyone') ON CONFLICT(workspace_id) DO UPDATE
+    SET webhook_urls=EXCLUDED.webhook_urls,contact_groups=EXCLUDED.contact_groups,default_contact_group_id=EXCLUDED.default_contact_group_id`,
+  [f.workspaceId,JSON.stringify([hook]),JSON.stringify([{id:"empty",name:"Empty",webhook_names:["removed"]},{id:"everyone",name:"Everyone",webhook_names:["fallback"]}])]);
+  const policy=structuredClone(lifecycle.DEFAULT_POLICY);policy.alerts.enabled=true;policy.alerts.contactGroupIds=["empty"];
+  await lifecycle.putPolicy({...f,policy,expectedRevision:0,actorUserId:f.actor});
+  const incident=(await pool.query(`INSERT INTO certops_distribution_incidents(workspace_id,group_id,code,dedupe_key,severity)
+    VALUES($1,$2,'required_consumer_offline',$3,'critical') RETURNING id`,[f.workspaceId,f.groupId,crypto.randomUUID()])).rows[0];
+  const queue=transition=>pool.query(`INSERT INTO alert_queue(user_id,certops_agent_id,alert_key,threshold_days,due_date,channels,status,metadata)
+    VALUES($1,$2,$3,0,CURRENT_DATE,'["webhooks"]','pending',$4::jsonb)`,
+  [f.actor,f.consumer,`cert_distribution:${incident.id}:${transition}`,JSON.stringify({incidentId:incident.id,groupId:f.groupId,transition})]);
+  const worker=await import("../../apps/worker/src/delivery-worker.js");
+  workerPool=(await import("../../apps/worker/src/db.js")).pool;
+  const sent=[],send=async(_url,payload)=>{sent.push(payload);return {success:true,status:202};};
+  await queue("opened");await worker.deliveryWorkerJob({closePool:false,webhookSender:send});
+  await pool.query("UPDATE certops_distribution_incidents SET resolved_at=clock_timestamp() WHERE id=$1",[incident.id]);
+  await queue("resolved");await worker.deliveryWorkerJob({closePool:false,webhookSender:send});
+  assert.deepEqual(sent.map(payload=>[payload.event_action,payload.routing_key]),[["trigger",hook.routingKey],["resolve",hook.routingKey]]);
+});
+
 test("worker records recovery after an uncertain PagerDuty trigger", async () => {
   const f=await fixture(),hook={name:"original",kind:"pagerduty",url:"https://events.pagerduty.com/v2/enqueue",routingKey:"a".repeat(32)};
   await pool.query(`INSERT INTO workspace_settings(workspace_id,webhook_urls,contact_groups) VALUES($1,$2::jsonb,$3::jsonb)
