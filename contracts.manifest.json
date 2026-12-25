@@ -673,7 +673,7 @@
           "kind": "test",
           "path": "tests/postgres/operator-inventory.test.js",
           "status": "existing",
-          "sha256": "3d89844c5b49edf9366e52344c296a8be1b2a8da038fd5194dd8f9748409f045"
+          "sha256": "b1d1708334ae19f9437cadb17da338ca2e02740a899674cb4cc6d5b86eec343a"
         },
         {
           "id": "mcp-connection-lifetimes-migration",
