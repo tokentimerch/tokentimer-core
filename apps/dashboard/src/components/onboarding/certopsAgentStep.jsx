@@ -205,15 +205,15 @@ export function AgentStep({ ctx }) {
   const [deferred, setDeferred] = useState(false);
   const timer = useRef(null);
 
-  // A token belongs to the setup it was made for. Switching goals in the same
-  // page must not keep showing a used token or a disabled button.
+  // A token belongs to the setup it was made for. Switching goals or agents in
+  // the same page must not keep showing a used token or a disabled button.
   useEffect(() => {
     setToken(null);
     setMachineToken(null);
     setMachineError('');
     setTokenError('');
     setDeferred(false);
-  }, [saved.objective, infra]);
+  }, [saved.objective, infra, saved.chosenAgentId]);
 
   const agents = ctx.summary?.certops?.agents;
   const items = agents?.items || [];

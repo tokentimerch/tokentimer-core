@@ -37,6 +37,7 @@ import {
   registrationNotesFor,
   buildWindowsPackageLinks,
 } from '../../src/components/onboarding/certopsConfig.js';
+import { chooseInfrastructure } from '../../src/components/onboarding/certopsScope.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
 const WS = '045d89e4-3c97-4029-ab18-fa6f200ebe96';
@@ -645,5 +646,54 @@ describe('the guide follows the agent package', () => {
     for (const cmd of [win, lin]) {
       expect(cmd).not.toMatch(/-windows-(amd64|arm64)|bundled|launcher/i);
     }
+  });
+});
+
+describe('the install step for a second Windows server', () => {
+  const first = {
+    id: 'win-1',
+    hostname: 'win-1',
+    platform: 'win32',
+    livenessState: 'live',
+    existedBeforeSession: true,
+  };
+  const summaryOf = agent => ({
+    certops: { agents: { live: 1, total: 1, items: [agent] } },
+  });
+
+  it('shows the whole preparation again and nothing of the first server', () => {
+    const { container } = mount(
+      AgentStep,
+      makeCtx('certops_observe', windows, summaryOf(first))
+    );
+    expect(screen.queryByTestId('install-folded')).toBeNull();
+    const steps = within(screen.getByTestId('install-steps'));
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      expect(steps.getByText(String(n))).toBeInTheDocument();
+    }
+    expect(steps.getByText('<bootstrap token>')).toBeInTheDocument();
+    expect(container.textContent).toMatch(/Waiting for an agent/);
+    expect(container.textContent).not.toMatch(/win-1|Connected/);
+  });
+
+  it('drops the token made for the first server', async () => {
+    createToken.mockResolvedValue({ plaintextToken: 'ttboot_first' });
+    const certops = { ...windows, chosenAgentId: 'win-1' };
+    const summary = summaryOf({ ...first, livenessState: 'offline' });
+    const step = saved => (
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <AgentStep ctx={makeCtx('certops_observe', saved, summary)} />
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    const { container, rerender } = render(step(certops));
+    fireEvent.click(screen.getByText('Create bootstrap token'));
+    await waitFor(() => expect(container.textContent).toMatch(/ttboot_first/));
+    // "Install a new agent instead" keeps this page open for the new server.
+    rerender(step(chooseInfrastructure(certops, 'observe', 'windows', null)));
+    await waitFor(() =>
+      expect(container.textContent).not.toMatch(/ttboot_first/)
+    );
   });
 });
