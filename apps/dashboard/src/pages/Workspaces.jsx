@@ -120,6 +120,16 @@ function getMemberName(member) {
 }
 
 function getWorkspaceActionCopy(action) {
+  if (action?.type === 'remove-system-admin') {
+    return {
+      title: 'Remove System Admin',
+      description: 'Review what this person loses before removing the role.',
+      warning:
+        'This person will no longer administer this installation and will lose the workspace access that the role added since version 0.24.0. Other access usually stays. If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      confirmLabel: 'Remove role',
+      sectionTitle: 'Member Information',
+    };
+  }
   const isMemberRemoval = action?.type === 'remove-member';
   return {
     title: isMemberRemoval ? 'Remove Member' : 'Cancel Invite',
@@ -158,6 +168,7 @@ function WorkspaceActionConfirmModal({
   const copy = getWorkspaceActionCopy(action);
   const member = action?.member;
   const invitation = action?.invitation;
+  const affectsOneWorkspace = action?.type !== 'remove-system-admin';
   const role = member?.role || invitation?.role;
   const roleLabel = MEMBER_ROLE_LABELS[role] || role || '-';
 
@@ -213,19 +224,26 @@ function WorkspaceActionConfirmModal({
                     {member?.email || invitation?.email}
                   </WorkspaceConfirmValue>
                 </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard label='Workspace' tokens={tokens}>
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {action.workspaceName}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard
-                  label={member ? 'Workspace Role' : 'Invited Role'}
-                  tokens={tokens}
-                >
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {roleLabel}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
+                {affectsOneWorkspace ? (
+                  <>
+                    <WorkspaceConfirmFieldCard
+                      label='Workspace'
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {action.workspaceName}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                    <WorkspaceConfirmFieldCard
+                      label={member ? 'Workspace Role' : 'Invited Role'}
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {roleLabel}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                  </>
+                ) : null}
                 {!member && invitation?.created_at ? (
                   <WorkspaceConfirmFieldCard label='Sent' tokens={tokens}>
                     <WorkspaceConfirmValue tokens={tokens}>
@@ -680,6 +698,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     setWorkspaceActionConfirm(null);
   }
 
+  async function changeSystemAdmin(member, isAdmin) {
+    if (!isAdmin) {
+      openWorkspaceActionConfirm('remove-system-admin', { member });
+      return;
+    }
+    try {
+      await adminAPI.setSystemAdmin(member.user_id, true);
+      await reloadMembers(currentWorkspace.id);
+    } catch (err) {
+      showError('Failed to update system admin', err.message);
+    }
+  }
+
   async function confirmWorkspaceAction() {
     if (!workspaceActionConfirm) return;
 
@@ -689,6 +720,12 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         await workspaceAPI.removeMember(
           workspaceActionConfirm.workspaceId,
           workspaceActionConfirm.member.user_id
+        );
+        await reloadMembers(workspaceActionConfirm.workspaceId);
+      } else if (workspaceActionConfirm.type === 'remove-system-admin') {
+        await adminAPI.setSystemAdmin(
+          workspaceActionConfirm.member.user_id,
+          false
         );
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'cancel-invite') {
@@ -1191,20 +1228,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               size='sm'
                               isChecked={m.is_admin === true}
                               isDisabled={m.user_id === session?.id}
-                              onChange={async e => {
-                                try {
-                                  await adminAPI.setSystemAdmin(
-                                    m.user_id,
-                                    e.target.checked
-                                  );
-                                  await reloadMembers(currentWorkspace.id);
-                                } catch (err) {
-                                  showError(
-                                    'Failed to update system admin',
-                                    err.message
-                                  );
-                                }
-                              }}
+                              aria-label={`System admin for ${m.display_name || m.email}`}
+                              onChange={e =>
+                                changeSystemAdmin(m, e.target.checked)
+                              }
                             />
                           </Td>
                         ) : null}
@@ -1296,20 +1323,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                             size='sm'
                             isChecked={m.is_admin === true}
                             isDisabled={m.user_id === session?.id}
-                            onChange={async e => {
-                              try {
-                                await adminAPI.setSystemAdmin(
-                                  m.user_id,
-                                  e.target.checked
-                                );
-                                await reloadMembers(currentWorkspace.id);
-                              } catch (err) {
-                                showError(
-                                  'Failed to update system admin',
-                                  err.message
-                                );
-                              }
-                            }}
+                            aria-label={`System admin for ${m.display_name || m.email}`}
+                            onChange={e =>
+                              changeSystemAdmin(m, e.target.checked)
+                            }
                           />
                         </HStack>
                       ) : null}

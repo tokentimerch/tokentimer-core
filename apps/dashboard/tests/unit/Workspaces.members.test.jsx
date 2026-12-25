@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { HelmetProvider } from 'react-helmet-async';
@@ -14,11 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Workspaces from '../../src/pages/Workspaces.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
-const { listWorkspaces, listMembers, listInvitations } = vi.hoisted(() => ({
-  listWorkspaces: vi.fn(),
-  listMembers: vi.fn(),
-  listInvitations: vi.fn(),
-}));
+const { listWorkspaces, listMembers, listInvitations, setSystemAdmin } =
+  vi.hoisted(() => ({
+    listWorkspaces: vi.fn(),
+    listMembers: vi.fn(),
+    listInvitations: vi.fn(),
+    setSystemAdmin: vi.fn(),
+  }));
 
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => {
@@ -41,7 +44,7 @@ vi.mock('../../src/utils/apiClient', () => ({
     listMembers,
     listInvitations,
   },
-  adminAPI: {},
+  adminAPI: { setSystemAdmin },
 }));
 
 function deferred() {
@@ -164,5 +167,105 @@ describe('workspace member loading', () => {
       screen.getByRole('button', { name: 'Manage automation tokens for Gamma' })
     );
     expect(await screen.findByText('Token workspace: ws-c')).toBeTruthy();
+  });
+});
+
+describe('system admin switch', () => {
+  const systemAdmin = { ...member('Pat'), is_admin: true };
+
+  beforeEach(() => {
+    listWorkspaces.mockReset().mockResolvedValue({
+      items: [{ id: 'ws-a', name: 'Alpha', role: 'admin' }],
+    });
+    listMembers.mockReset().mockResolvedValue({ items: [systemAdmin] });
+    listInvitations.mockReset().mockResolvedValue({ items: [] });
+    setSystemAdmin.mockReset().mockResolvedValue({});
+  });
+  afterEach(cleanup);
+
+  // The table and the mobile cards each have their own switch.
+  const switches = () =>
+    screen.findAllByRole('checkbox', {
+      name: 'System admin for Pat',
+      hidden: true,
+    });
+
+  describe.each([
+    ['table', 0],
+    ['mobile card', 1],
+  ])('%s', (_, index) => {
+    async function turnOff() {
+      show();
+      const control = (await switches())[index];
+      control.focus();
+      fireEvent.click(control);
+      const dialog = await screen.findByRole('alertdialog', {
+        name: /Remove System Admin/,
+      });
+      return { control, dialog };
+    }
+
+    it('changes nothing until the removal is confirmed', async () => {
+      const { control, dialog } = await turnOff();
+      expect(dialog.textContent).toContain('Pat@example.test');
+      expect(dialog.textContent).toContain(
+        'will lose the workspace access that the role added'
+      );
+      expect(dialog.textContent).not.toContain('Alpha');
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+      await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+      fireEvent.click(cancel);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin).not.toHaveBeenCalled();
+      expect(control.checked).toBe(true);
+      // Focus cannot return to the table, which jsdom hides as on a phone.
+      if (index === 1)
+        await waitFor(() => expect(document.activeElement).toBe(control));
+    });
+
+    it('closes with Escape without removing the role', async () => {
+      const { control, dialog } = await turnOff();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin).not.toHaveBeenCalled();
+      expect(control.checked).toBe(true);
+    });
+
+    it('removes the role once and reloads the members', async () => {
+      const { dialog } = await turnOff();
+      listMembers.mockResolvedValue({ items: [] });
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove role' })
+      );
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin.mock.calls).toEqual([['Pat', false]]);
+      expect(screen.queryByText('Pat')).toBeNull();
+    });
+
+    it('keeps the dialog open when the removal fails', async () => {
+      const { control, dialog } = await turnOff();
+      setSystemAdmin.mockRejectedValue(new Error('Last system admin'));
+      const confirm = within(dialog).getByRole('button', {
+        name: 'Remove role',
+      });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(setSystemAdmin).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(screen.getByRole('alertdialog')).toBe(dialog);
+      expect(control.checked).toBe(true);
+    });
+
+    it('gives the role in one click', async () => {
+      listMembers.mockResolvedValue({
+        items: [{ ...systemAdmin, is_admin: false }],
+      });
+      show();
+      fireEvent.click((await switches())[index]);
+      await waitFor(() =>
+        expect(setSystemAdmin.mock.calls).toEqual([['Pat', true]])
+      );
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
   });
 });
