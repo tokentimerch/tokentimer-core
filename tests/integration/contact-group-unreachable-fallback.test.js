@@ -567,13 +567,7 @@ describe("Contact groups that cannot alert anybody", function () {
     });
   });
 
-  it("warns about a group that only an agent uses", async () => {
-    const s = await scenario("agentonly", {
-      team: { emails: ["operator"] },
-      fallback: { emails: ["office"] },
-    });
-    const operator = s.groups[0].email_contact_ids[0];
-    await TestUtils.execQuery("DELETE FROM tokens WHERE id = $1", [s.tokenId]);
+  async function assignTeamAgent(s) {
     const credential = randomBytes(32).toString("hex");
     const agent = await TestUtils.execQuery(
       `INSERT INTO certops_agents
@@ -592,6 +586,57 @@ describe("Contact groups that cannot alert anybody", function () {
        VALUES ($1, $2, 'team')`,
       [s.workspaceId, agent.rows[0].id],
     );
+    return agent;
+  }
+
+  it("keeps an empty group and both assignments when repairing another group", async () => {
+    const s = await scenario("repair", {
+      team: { emails: ["leaver"] },
+      fallback: { emails: ["backup"] },
+    });
+    const agent = await assignTeamAgent(s);
+    const settings = `/api/v1/workspaces/${s.workspaceId}/alert-settings`;
+    const save = (groups) =>
+      as("put", settings).send({ contact_groups: groups }).expect(200);
+    const [team, fallback] = s.groups;
+    team.thresholds = [14, 3];
+    await save(s.groups);
+    await as(
+      "delete",
+      `/api/v1/workspaces/${s.workspaceId}/contacts/${team.email_contact_ids[0]}`,
+    ).expect(200);
+    team.email_contact_ids = [];
+    fallback.email_contact_ids.push(await contact(s.workspaceId, "second"));
+    await save([team, fallback, { id: "new", name: "New empty group" }]);
+    const saved = await as("get", settings).expect(200);
+    const groups = saved.body.contact_groups;
+    expect(groups.map((g) => g.id)).to.have.members(["team", "default"]);
+    expect(groups.find((g) => g.id === "team").thresholds).to.deep.equal([14, 3]);
+    const assignments = () =>
+      rows(
+        `SELECT contact_group_id FROM token_contact_groups
+          WHERE workspace_id = $1 AND token_id = $2
+          UNION ALL
+         SELECT contact_group_id FROM certops_agent_contact_groups
+          WHERE workspace_id = $1 AND agent_id = $3`,
+        [s.workspaceId, s.tokenId, agent.rows[0].id],
+      );
+    expect(await assignments()).to.deep.equal([
+      { contact_group_id: "team" },
+      { contact_group_id: "team" },
+    ]);
+    await save([fallback]);
+    expect(await assignments()).to.deep.equal([]);
+  });
+
+  it("warns about a group that only an agent uses", async () => {
+    const s = await scenario("agentonly", {
+      team: { emails: ["operator"] },
+      fallback: { emails: ["office"] },
+    });
+    const operator = s.groups[0].email_contact_ids[0];
+    await TestUtils.execQuery("DELETE FROM tokens WHERE id = $1", [s.tokenId]);
+    const agent = await assignTeamAgent(s);
     const impact = await as(
       "get",
       `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`,
