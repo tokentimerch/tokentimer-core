@@ -70,9 +70,24 @@ test("workspace tokens scan and import without a user and survive creator remova
     .send({ name: "Vault automation fixture", scopes: ["scan", "import"], ...options }).expect(201);
   await request(app).get(path).set("x-test-user", "viewer").expect(403);
   await request(app).post(path).set("x-test-user", "viewer").send({ name: "Vault", scopes: ["scan"] }).expect(403);
+  await request(app).post(path).set("x-test-user", "creator").send({ name: "🔑🔑", scopes: ["scan"] }).expect(400);
   const { body: { token, plaintextToken } } = await issue();
   await request(app).delete(`${path}/${token.id}`).set("x-test-user", "viewer").expect(403);
   assert.ok(token.inventory_token_id);
+  const transfer = await pool.connect();
+  try {
+    await transfer.query("BEGIN");
+    await assert.rejects(
+      require("../../apps/api/services/workspaceTokenTransfer").transferTokenAssociations(transfer, {
+        tokenIds: [token.inventory_token_id], fromWorkspaceId: workspace, toWorkspaceId: other, targetOwnerId: users.owner,
+      }),
+      { code: "TRANSFER_CONFLICT", status: 409 },
+    );
+    assert.equal((await transfer.query("SELECT workspace_id FROM tokens WHERE id=$1", [token.inventory_token_id])).rows[0].workspace_id, workspace);
+  } finally {
+    await transfer.query("ROLLBACK");
+    transfer.release();
+  }
   const { body: { token: untracked, plaintextToken: expired } } = await issue({ track_inventory: false, expires_in_days: 365 });
   assert.equal(untracked.inventory_token_id, null);
   await pool.query(`UPDATE workspace_automation_tokens SET created_at=NOW()-INTERVAL '2 days', expires_at=NOW()-INTERVAL '1 day' WHERE id=$1`, [untracked.id]);
@@ -136,6 +151,14 @@ test("workspace tokens scan and import without a user and survive creator remova
     identityContext: { host: "github.com", ownerKey: "42", ownerDisplay: "fixture/example" },
     items: [{ sourceKind: "github-secret", sourceObjectId: "fixture-secret" }], subScopes: [],
   });
+  const outsider = {
+    name: "outside", source: "github-secret", sourceObjectId: "not-in-scan",
+    type: "secret", category: "key_secret", expiration: "2099-01-01", location: "github:fixture/outside",
+  };
+  const refused = await request(app).post("/api/v1/integrations/import").set("Authorization", auth)
+    .send({ scan_id: github.scanId, items: [outsider] }).expect(403);
+  assert.equal(refused.body.code, "AUTOMATION_IMPORT_ITEM_MISMATCH");
+  assert.equal((await pool.query("SELECT id FROM tokens WHERE workspace_id=$1 AND name=$2", [workspace, outsider.name])).rowCount, 0);
   const { body: generic } = await request(app).post("/api/v1/integrations/import").set("Authorization", auth)
     .send({ scan_id: github.scanId, items: [{ name: "fixture-secret", source: "github-secret",
       sourceObjectId: "fixture-secret", type: "secret", category: "key_secret", expiration: "2099-01-01", location: "github:fixture/example" }] })
@@ -143,7 +166,18 @@ test("workspace tokens scan and import without a user and survive creator remova
   assert.equal(generic.error_count, 0);
   assert.equal(generic.created_count, 1);
 
-  await request(app).delete(`${path}/${token.id}`).set("x-test-user", "manager").expect(200);
+  const name = `inventory\ttauto_${"a".repeat(16)}_${"b".repeat(64)}`;
+  await pool.query("UPDATE tokens SET name=$2 WHERE id=$1", [token.inventory_token_id, name]);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await request(app).delete(`${path}/${token.id}`).set("x-test-user", "manager").expect(200);
+  }
+  const deleted = await pool.query(
+    "SELECT actor_user_id, metadata FROM audit_events WHERE workspace_id=$1 AND action='TOKEN_DELETED' AND target_id=$2",
+    [workspace, token.inventory_token_id],
+  );
+  assert.equal(deleted.rowCount, 1);
+  assert.equal(deleted.rows[0].actor_user_id, users.manager);
+  assert.deepEqual(deleted.rows[0].metadata, { name, reason: "automation_token_revoked" });
   await request(app).post(`${vault}/scan`).set("Authorization", auth).send({}).expect(401);
   assert.equal((await pool.query("SELECT id FROM tokens WHERE id=$1", [token.inventory_token_id])).rowCount, 0);
   for (let retry = 0; retry < 10; retry++) {

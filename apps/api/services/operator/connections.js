@@ -217,7 +217,14 @@ async function resolveCurrentWorkspaceRole(db, { userId, workspaceId, lock = fal
   }
   const owner = membership.rows[0]?.role
     ? { rows: [] }
-    : await db.query(`SELECT created_by FROM workspaces WHERE id = $1${suffix}`, [workspaceId]);
+    : await db.query(
+      // A legacy workspace can still point to an anonymized creator.
+      `SELECT created_by FROM workspaces WHERE id = $1
+          AND EXISTS (SELECT 1 FROM users u WHERE u.id = workspaces.created_by
+                        AND u.email NOT LIKE '%@example.invalid'
+                        AND u.display_name IS DISTINCT FROM 'Deleted Account')${suffix}`,
+      [workspaceId],
+    );
   return effectiveWorkspaceRole({
     membershipRole: membership.rows[0]?.role || null,
     workspaceCreatedBy: owner.rows[0]?.created_by,

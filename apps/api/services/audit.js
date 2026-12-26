@@ -21,6 +21,16 @@ function auditActionSql(column) {
     .map(([legacy, canonical]) => `WHEN '${legacy}' THEN '${canonical}'`).join(" ")} ELSE ${column} END`;
 }
 
+// Scrub actual strings and keys before JSON escaping can change token boundaries.
+function redactAuditMetadata(value) {
+  if (typeof value === "string") return redactAutomationToken(value);
+  if (!value || typeof value !== "object" || value instanceof Date) return value;
+  if (Array.isArray(value)) return value.map(redactAuditMetadata);
+  return Object.fromEntries(Object.entries(value).map(([key, nested]) => [
+    redactAutomationToken(key), redactAuditMetadata(nested),
+  ]));
+}
+
 /**
  * Write an audit event to the database
  * @param {Object} params - Audit event parameters
@@ -61,11 +71,6 @@ async function writeAudit({
   } catch (_) {
     /* noop */
   }
-  if (metadata != null) {
-    const serialized = JSON.stringify(metadata);
-    const redacted = redactAutomationToken(serialized);
-    if (redacted !== serialized) metadata = JSON.parse(redacted);
-  }
   await db.query(
     `INSERT INTO audit_events (actor_user_id, subject_user_id, action, target_type, target_id, channel, metadata, workspace_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -76,7 +81,7 @@ async function writeAudit({
       targetType,
       safeTargetId,
       channel,
-      metadata,
+      redactAuditMetadata(metadata),
       workspaceId,
     ],
   );

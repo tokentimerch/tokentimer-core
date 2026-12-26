@@ -186,6 +186,48 @@ it('passes the agent revocation context to the detail view without repeating it 
   expect(screen.queryByText('Revocation not checked')).not.toBeInTheDocument();
 });
 
+it('loads the new revocation status on request without closing the window', async () => {
+  const identity = verdict => ({
+    identityId: 'identity-1',
+    commonName: 'example.test',
+    sources: [],
+    locations: [],
+    observedRevocation: { verdict },
+  });
+  const onClose = vi.fn();
+  const onChanged = vi.fn();
+  const shown = () => detailsModalMock.mock.lastCall[0].certOps;
+  const verdict = () => shown().certificate.observedRevocation.verdict;
+  getIdentityMock.mockResolvedValue(identity('disabled'));
+  const view = certificate => (
+    <ChakraProvider>
+      <CertificateIdentityDetailModal
+        workspaceId='ws'
+        certificate={certificate}
+        isOpen
+        canManage={false}
+        onClose={onClose}
+        onChanged={onChanged}
+      />
+    </ChakraProvider>
+  );
+  const { rerender } = render(view(identity('disabled')));
+  await waitFor(() => expect(getIdentityMock).toHaveBeenCalledTimes(1));
+  getIdentityMock.mockResolvedValue(identity('unknown'));
+  await act(() => shown().refresh());
+  expect(verdict()).toBe('unknown');
+  expect(onChanged).toHaveBeenCalledTimes(1);
+
+  getIdentityMock.mockRejectedValue(new Error('offline'));
+  await act(() => shown().refresh());
+  expect(verdict()).toBe('unknown');
+
+  rerender(view({ ...identity('disabled'), id: 'c1', identityId: null }));
+  await waitFor(() => expect(verdict()).toBe('disabled'));
+  expect(shown().refresh).toBeUndefined();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it('does not request Windows renewal details for a reader', async () => {
   const identity = {
     identityId: 'identity-1',
@@ -895,6 +937,8 @@ it('keeps stopped certificate notes and validity as read-only details without a 
   expect(detailsModalMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
       isViewer: true,
+      // Token fields are read-only, but the role still allows revocation setup.
+      canManageRevocation: true,
       token: expect.objectContaining({ notes: 'Retained A notes' }),
       certOps: expect.objectContaining({
         certificate: expect.objectContaining({

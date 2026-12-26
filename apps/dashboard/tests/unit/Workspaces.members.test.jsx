@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { HelmetProvider } from 'react-helmet-async';
@@ -14,11 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Workspaces from '../../src/pages/Workspaces.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
-const { listWorkspaces, listMembers, listInvitations } = vi.hoisted(() => ({
-  listWorkspaces: vi.fn(),
-  listMembers: vi.fn(),
-  listInvitations: vi.fn(),
-}));
+const { listWorkspaces, listMembers, listInvitations, setSystemAdmin } =
+  vi.hoisted(() => ({
+    listWorkspaces: vi.fn(),
+    listMembers: vi.fn(),
+    listInvitations: vi.fn(),
+    setSystemAdmin: vi.fn(),
+  }));
 
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => {
@@ -41,7 +44,7 @@ vi.mock('../../src/utils/apiClient', () => ({
     listMembers,
     listInvitations,
   },
-  adminAPI: {},
+  adminAPI: { setSystemAdmin },
 }));
 
 function deferred() {
@@ -164,5 +167,212 @@ describe('workspace member loading', () => {
       screen.getByRole('button', { name: 'Manage automation tokens for Gamma' })
     );
     expect(await screen.findByText('Token workspace: ws-c')).toBeTruthy();
+  });
+});
+
+describe('system admin switch', () => {
+  const systemAdmin = { ...member('Pat'), is_admin: true };
+
+  beforeEach(() => {
+    listWorkspaces.mockReset().mockResolvedValue({
+      items: [{ id: 'ws-a', name: 'Alpha', role: 'admin' }],
+    });
+    listMembers.mockReset().mockResolvedValue({ items: [systemAdmin] });
+    listInvitations.mockReset().mockResolvedValue({ items: [] });
+    setSystemAdmin
+      .mockReset()
+      .mockResolvedValue({ manager_access_to_review: [] });
+  });
+  afterEach(cleanup);
+
+  // The table and the mobile cards each have their own switch.
+  const switches = () =>
+    screen.findAllByRole('checkbox', {
+      name: 'System admin for Pat',
+      hidden: true,
+    });
+
+  describe.each([
+    ['table', 0],
+    ['mobile card', 1],
+  ])('%s', (_, index) => {
+    async function turnOff() {
+      show();
+      const control = (await switches())[index];
+      control.focus();
+      fireEvent.click(control);
+      const dialog = await screen.findByRole('alertdialog', {
+        name: /Remove System Admin/,
+      });
+      return { control, dialog };
+    }
+
+    it('changes nothing until the removal is confirmed', async () => {
+      const { control, dialog } = await turnOff();
+      expect(dialog.textContent).toContain('Pat@example.test');
+      expect(dialog.textContent).toContain(
+        'Pat will no longer administer this installation, and will lose the Manager access this role gave them since version 0.24.0. Older access may stay: this page will show where.'
+      );
+      expect(dialog.textContent).toContain('People they invited keep theirs.');
+      expect(
+        within(dialog)
+          .getByRole('link', { name: 'Read the role guide' })
+          .getAttribute('href')
+      ).toBe(
+        'https://tokentimer.ch/docs/self-hosted/authentication#system-admin-vs-owner'
+      );
+      expect(dialog.textContent).not.toContain('Alpha');
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+      await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+      fireEvent.click(cancel);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin).not.toHaveBeenCalled();
+      expect(control.checked).toBe(true);
+      // Focus cannot return to the table, which jsdom hides as on a phone.
+      if (index === 1)
+        await waitFor(() => expect(document.activeElement).toBe(control));
+    });
+
+    it('closes with Escape without removing the role', async () => {
+      const { control, dialog } = await turnOff();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin).not.toHaveBeenCalled();
+      expect(control.checked).toBe(true);
+    });
+
+    it('removes the role once and reloads the members', async () => {
+      const { dialog } = await turnOff();
+      listMembers.mockResolvedValue({ items: [] });
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove role' })
+      );
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(setSystemAdmin.mock.calls).toEqual([['Pat', false]]);
+      expect(screen.queryByText(/ha(s|ve) Manager access/)).toBeNull();
+      expect(screen.queryByText('Pat')).toBeNull();
+    });
+
+    it.each([
+      [['Alpha'], '1 workspace', 'Alpha.'],
+      [
+        ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta'],
+        '7 workspaces',
+        'Alpha, Beta, Gamma, Delta, Epsilon and 2 more.',
+      ],
+    ])(
+      'names the workspaces that stay until the message is closed: %j',
+      async (names, count, list) => {
+        const { dialog } = await turnOff();
+        setSystemAdmin.mockResolvedValue({
+          manager_access_to_review: names.map(name => ({
+            workspace_id: name,
+            workspace_name: name,
+          })),
+        });
+        listMembers.mockResolvedValue({ items: [member('Quinn')] });
+        fireEvent.click(
+          within(dialog).getByRole('button', { name: 'Remove role' })
+        );
+        // The list is loaded again before the message can be read.
+        await screen.findAllByText('Quinn');
+        const message = screen
+          .getByText(`Pat still has Manager access in ${count}`)
+          .closest('[role="alert"]');
+        expect(message.textContent).toContain(`${count}${list}`);
+        expect(message.textContent).toContain(
+          'change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.'
+        );
+        expect(within(message).getByRole('link').getAttribute('href')).toBe(
+          'https://tokentimer.ch/docs/self-hosted/authentication#review-former-system-administrators'
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole('alertdialog')).toBeNull()
+        );
+        await waitFor(() => expect(document.activeElement).toBe(message));
+        fireEvent.click(
+          within(message).getByRole('button', {
+            name: 'Close the message about Pat',
+          })
+        );
+        expect(screen.queryByText(/Manager access in/)).toBeNull();
+      }
+    );
+
+    it('keeps the message about each person', async () => {
+      const others = ['Quinn', 'Robin'].map(name => ({
+        ...member(name),
+        is_admin: true,
+      }));
+      listMembers.mockResolvedValue({ items: [systemAdmin, ...others] });
+      setSystemAdmin.mockImplementation(async id => ({
+        manager_access_to_review:
+          id === 'Robin'
+            ? []
+            : [{ workspace_id: 'ws-a', workspace_name: 'Alpha' }],
+      }));
+      show();
+      for (const name of ['Pat', 'Quinn', 'Robin']) {
+        const label = { name: `System admin for ${name}`, hidden: true };
+        fireEvent.click((await screen.findAllByRole('checkbox', label))[index]);
+        fireEvent.click(
+          within(await screen.findByRole('alertdialog')).getByRole('button', {
+            name: 'Remove role',
+          })
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole('alertdialog')).toBeNull()
+        );
+      }
+      const titles = () =>
+        screen
+          .queryAllByText(/still has Manager access/)
+          .map(title => title.textContent.split(' ')[0]);
+      expect(titles()).toEqual(['Quinn', 'Pat']);
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Close the message about Quinn' })
+      );
+      expect(titles()).toEqual(['Pat']);
+    });
+
+    it('does not say that nothing stays when the API does not list it', async () => {
+      const { dialog } = await turnOff();
+      setSystemAdmin.mockResolvedValue({ user_id: 1, is_admin: false });
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove role' })
+      );
+      const title = await screen.findByText(
+        'Pat may still have Manager access'
+      );
+      expect(title.closest('[role="alert"]').textContent).toContain(
+        'The API did not say where'
+      );
+    });
+
+    it('keeps the dialog open when the removal fails', async () => {
+      const { control, dialog } = await turnOff();
+      setSystemAdmin.mockRejectedValue(new Error('Last system admin'));
+      const confirm = within(dialog).getByRole('button', {
+        name: 'Remove role',
+      });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(setSystemAdmin).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(screen.getByRole('alertdialog')).toBe(dialog);
+      expect(control.checked).toBe(true);
+    });
+
+    it('gives the role in one click', async () => {
+      listMembers.mockResolvedValue({
+        items: [{ ...systemAdmin, is_admin: false }],
+      });
+      show();
+      fireEvent.click((await switches())[index]);
+      await waitFor(() =>
+        expect(setSystemAdmin.mock.calls).toEqual([['Pat', true]])
+      );
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
   });
 });

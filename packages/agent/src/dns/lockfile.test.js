@@ -111,6 +111,61 @@ test("a waiter never removes the lock that a faster waiter has just taken", asyn
   assert.deepEqual(fs.readdirSync(lockDir), [LOCK_NAME]);
 });
 
+test("an expired holder releasing during removal lets the waiter retry immediately", async (t) => {
+  const { lockDir, lockPath } = createLockDir(t);
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
+  const expired = new Date(Date.now() - 60_000);
+  fs.utimesSync(lockPath, expired, expired);
+  const unlink = fs.unlinkSync;
+  let released = false;
+  t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === lockPath && !released) {
+      released = true;
+      unlink(file); // The holder releases just before the waiter's unlink.
+    }
+    return unlink(file);
+  });
+
+  const options = { lockDir, ...FAST, staleMs: 1000, sleep: () => assert.fail("unnecessary wait") };
+  assert.equal(await withFileLock(KEY, () => "ran", options), "ran");
+  assert.equal(released, true);
+  assert.deepEqual(fs.readdirSync(lockDir), []);
+});
+
+test("only transient Windows access refusals are retried, at most 100 times", async (t) => {
+  const { lockDir, lockPath } = createLockDir(t);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  const open = fs.openSync;
+  let attempts, refusals, code;
+  t.mock.method(fs, "openSync", (file, flags, ...args) => {
+    if (file === lockPath && flags === "wx" && ++attempts <= refusals) {
+      throw Object.assign(new Error("simulated refusal"), { code });
+    }
+    return open(file, flags, ...args);
+  });
+  for (const [osName, error, count, retries, succeeds] of [
+    ["win32", "EPERM", 100, 100, true],
+    ["win32", "EACCES", 1, 1, true],
+    ["win32", "EBUSY", 1, 1, true],
+    ["win32", "EPERM", 101, 100, false],
+    ["win32", "EIO", 1, 0, false],
+    ["linux", "EPERM", 1, 0, false],
+  ]) {
+    Object.defineProperty(process, "platform", { ...platform, value: osName });
+    attempts = 0;
+    refusals = count;
+    code = error;
+    let waits = 0;
+    const task = withFileLock(KEY, () => "ran", { lockDir, ...FAST, sleep: () => { waits += 1; } });
+    if (succeeds) assert.equal(await task, "ran");
+    else await assert.rejects(task, { code });
+    assert.equal(waits, retries);
+    assert.equal(attempts, retries + 1);
+    assert.deepEqual(fs.readdirSync(lockDir), []);
+  }
+});
+
 test("a waiter that died while removing an abandoned lock does not block the next one", async (t) => {
   const { lockDir, lockPath } = createLockDir(t);
   const abandoned = JSON.stringify(await abandonLock(lockDir));

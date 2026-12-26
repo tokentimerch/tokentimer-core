@@ -14,6 +14,7 @@ const {
 } = require("./inventory");
 
 const { resolveListSort } = require("./listSorting");
+const { publicObservedRevocation } = require("./observedRevocationDiagnostics");
 const { classifyCertificateSecurity, observedRevocationKnownSql, observedRevocationPrioritySql, issuerEvidenceSql } = require("./certificateSecurity");
 const { foldWindowsLocations } = require("./windowsLocationProjection");
 
@@ -116,7 +117,7 @@ function identityRecord(row) {
     sourceCount: Number(row.source_count || 0),
     activeSourceCount: Number(row.active_source_count || 0),
     revocationObservable: Boolean(row.revocation_observable),
-    observedRevocation: row.observed_revocation || null,
+    observedRevocation: publicObservedRevocation(row.observed_revocation),
     securityStatus: classifyCertificateSecurity({
       observedRevocation: row.observed_revocation,
       lifecycleStatus: row.lifecycle_status,

@@ -268,7 +268,7 @@ async function submitRenewRequest({ client, operator, automationToken, requireEl
   const workspaceLimit = assistantPendingLimit(resolveRenewalPerCaCap());
   if (policy.rows[0]?.certops_require_approval_always === true &&
       (waiting.rows[0].mine >= MAX_PENDING_PER_CONNECTION || waiting.rows[0].workspace_total >= workspaceLimit)) {
-    throw fail(CODES.PENDING_LIMIT, automationToken ? "Too many renewal requests are waiting for approval" : "Too many assistant requests are waiting for approval");
+    throw fail(CODES.PENDING_LIMIT, "Too many automation token or assistant requests are waiting for approval");
   }
 
   // 4. The workspace must still allow new work. Taking this lock is what makes

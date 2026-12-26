@@ -100,9 +100,9 @@ async function seedRenewable(workspace, label) {
   const cert = await pool.query(
     `INSERT INTO managed_certificates
        (workspace_id, source, source_ref, fingerprint_sha256, common_name, issuer, not_after, key_mode, key_reference, subject_alt_names, profile_id)
-     VALUES ($1, 'agent_filesystem', 'file:///SENTINEL_SOURCE/x.pem', $2, 'app.example.com', 'CN=Example CA', NOW() + INTERVAL '20 days',
+     VALUES ($1, 'agent_filesystem', $4, $2, 'app.example.com', 'CN=Example CA', NOW() + INTERVAL '20 days',
              'agent-local', 'vault://SENTINEL_KEY_REF', ARRAY['app.example.com']::text[], $3) RETURNING id`,
-    [workspace, fingerprint, profileRow.rows[0].id],
+    [workspace, fingerprint, profileRow.rows[0].id, `file:///SENTINEL_SOURCE/${label}.pem`],
   );
   const identity = await pool.query(
     "SELECT id FROM certops_certificate_identities WHERE workspace_id = $1 AND fingerprint_sha256 = $2",
@@ -233,6 +233,20 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(planned.status, 201, JSON.stringify(planned.body));
       const { planId, planHash } = planned.body;
       const submission = { planId, planHash, requestId: crypto.randomUUID() };
+      const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const automationToken = { id: token.token.id, workspace_id: workspaceId, scopes: ["renew"] };
+        await client.query("UPDATE workspace_automation_tokens SET scopes=ARRAY['scan'] WHERE id=$1", [token.token.id]);
+        await assert.rejects(submitRenewRequest({ client, automationToken, ...submission }), { code: "AUTOMATION_SCOPE_DENIED" });
+        await client.query("UPDATE workspace_automation_tokens SET revoked_at=NOW() WHERE id=$1", [token.token.id]);
+        await assert.rejects(createRenewPlan({ client, automationToken, ...payload }), { code: "AUTOMATION_TOKEN_UNAUTHORIZED" });
+        await assert.rejects(submitRenewRequest({ client, automationToken, ...submission }), { code: "AUTOMATION_TOKEN_UNAUTHORIZED" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
       assert.equal((await post(`${base}/requests`, submission, other.plaintextToken)).status, 409);
       assert.equal((await post(`${base}/requests`, { ...submission, planHash: "0".repeat(64) }, raw)).status, 409);
       assert.equal((await post(`${base}/requests`, { ...submission, requiresApproval: false }, raw)).status, 400);
@@ -261,9 +275,50 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(events.rows[0].metadata.auth_method, "workspace_automation_token");
       assert.equal(events.rows[0].metadata.auth_transport, "http_api");
       assert.ok(!JSON.stringify(events.rows).includes(raw));
+      const jobs = `/api/v1/workspaces/${workspaceId}/certops/jobs`;
+      const job = `${jobs}/${result.jobId}`;
+      const approve = (id, body = {}) => request(app).post(`${job}/approve`).set(as(id)).send(body);
+      assert.equal((await approve(viewer)).status, 403);
+      const denied = await approve(manager);
+      assert.equal(denied.status, 403, JSON.stringify(denied.body));
+      assert.equal(denied.body.code, "CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN");
+      for (const id of [manager, approver]) {
+        const listed = await request(app).get(jobs).set(as(id));
+        assert.equal(listed.status, 200, JSON.stringify(listed.body));
+        const item = listed.body.items.find(entry => entry.id === result.jobId);
+        assert.equal(item.requestedViaAutomationToken, true);
+        assert.equal(item.isAutomationTokenCreator, id === manager);
+        assert.equal(item.soloConfirmationEligible, false);
+        assert.equal(item.requestedByUserId, null);
+        assert.ok(!JSON.stringify(item).includes(token.token.id));
+        const detail = await request(app).get(job).set(as(id));
+        assert.equal(detail.status, 200, JSON.stringify(detail.body));
+        assert.equal(detail.body.job.requestedViaAutomationToken, true);
+        assert.equal(detail.body.job.isAutomationTokenCreator, id === manager);
+      }
+      const previous = process.env.CERTOPS_DISABLE_JOB_APPROVALS;
+      process.env.CERTOPS_DISABLE_JOB_APPROVALS = "true";
+      try {
+        for (const enabled of [true, false]) {
+          await setApproval(enabled);
+          const review = await request(app).get(`${job}/approval-review`).set(as(manager));
+          assert.equal(review.status, 200, JSON.stringify(review.body));
+          assert.deepEqual(review.body.soloReview, { canConfirm: false, reviewHash: null });
+          const solo = await approve(manager, { soloConfirm: true });
+          assert.equal(solo.status, 403, JSON.stringify(solo.body));
+          assert.equal(solo.body.code, "CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+          assert.equal((await jobRow(result.jobId)).status, "pending_approval");
+        }
+      } finally {
+        await setApproval(true);
+        if (previous === undefined) delete process.env.CERTOPS_DISABLE_JOB_APPROVALS;
+        else process.env.CERTOPS_DISABLE_JOB_APPROVALS = previous;
+      }
       await revokeAutomationToken({ workspaceId, tokenId: token.token.id, userId: owner });
       assert.equal((await get(`${base}/requests/${result.requestRecordId}`, raw)).status, 401);
-      await approveReviewed({ workspaceId, jobId: result.jobId, approverUserId: approver });
+      assert.equal((await approve(manager)).status, 403);
+      const accepted = await approve(approver);
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
       const approved = await jobRow(result.jobId);
       assert.equal(approved.status, "pending");
       assert.equal(approved.approved_by_user_id, approver);
@@ -275,6 +330,11 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       }, other.plaintextToken);
       assert.equal(queued.status, 201, JSON.stringify(queued.body));
       assert.equal(queued.body.state, "pending");
+      const direct = await jobRow(queued.body.jobId);
+      assert.equal(direct.status, "pending");
+      assert.equal(direct.approved_by_user_id, null);
+      assert.equal(direct.approved_at, null);
+      assert.equal((await pool.query("SELECT 1 FROM certops_job_approvals WHERE job_id = $1", [direct.id])).rowCount, 0);
     } finally {
       await clearInFlight();
       await setApproval(true);
@@ -282,6 +342,68 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       await setWorkspaceWrites(true);
       process.env.MCP_OPERATOR_INTERFACE_ENABLED = "true";
       process.env.MCP_OPERATOR_WRITES_ENABLED = "true";
+    }
+  });
+
+  it("binds Windows ACME store renewals to the original agent for tokens and assistants", async () => {
+    const { createAutomationToken } = require("../../apps/api/services/automationTokens");
+    const token = await createAutomationToken({
+      workspaceId, userId: manager, options: { name: "Store renewals", scopes: ["renew"], days: 30, track: false },
+    });
+    const agentId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+         credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
+       VALUES($1, $2, $3, 'ACME', '0.18.0', '1.0.0', $4, $5, 'active', 'win32', $6, $7, NOW())`,
+      [agentId, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
+        crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
+        JSON.stringify(["windows-store-only-acme-v1", "evidence-claim-binding-v1"])],
+    );
+    const renewalProfile = {
+      ...profile(), target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
+      deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
+    };
+    try {
+      for (const [source, base, secret] of [
+        ["token", `/api/v1/workspaces/${workspaceId}/automation-renewals`, token.plaintextToken],
+        ["assistant", "/api/v1/operator/renewals", credential],
+      ]) {
+        const cert = await seedRenewable(workspaceId, `store-${source}`);
+        await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
+          [cert.profileId, JSON.stringify({ renewalProfile })]);
+        await pool.query(
+          `UPDATE managed_certificates SET source='agent_issuance', status='active', source_ref=$3,
+             key_mode='os-store-managed', deployed_agent_id=$2 WHERE id=$1`,
+          [cert.managedId, agentId, crypto.randomUUID()],
+        );
+        const plan = async () => {
+          const response = await post(`${base}/preview`, { identityId: cert.identityId }, secret);
+          assert.equal(response.status, 201, JSON.stringify(response.body));
+          const { planId, planHash } = response.body;
+          return { planId, planHash, requestId: crypto.randomUUID() };
+        };
+        const body = await plan();
+        const send = input => post(`${base}/requests`, input, secret);
+        await pool.query("UPDATE certops_agents SET capabilities_updated_at=NOW()-INTERVAL '2 days' WHERE id=$1", [agentId]);
+        const staleAgent = await send(body);
+        assert.equal(staleAgent.status, 400, JSON.stringify(staleAgent.body));
+        assert.equal(staleAgent.body.code, "CERTOPS_ACME_STORE_INVALID");
+        assert.equal(await countJobs(cert.managedId), 0);
+        await pool.query("UPDATE certops_agents SET capabilities_updated_at=NOW() WHERE id=$1", [agentId]);
+        const result = await send(body);
+        assert.equal(result.status, 201, JSON.stringify(result.body));
+        const job = await jobRow(result.body.jobId);
+        assert.equal(job.status, "pending_approval");
+        assert.equal(job.assigned_agent_id, agentId);
+        assert.equal((await send(body)).body.jobId, job.id);
+        const open = await send(await plan());
+        assert.equal(open.status, 409, JSON.stringify(open.body));
+        assert.equal(open.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
+        assert.equal(await countJobs(cert.managedId), 1);
+        await clearInFlight();
+      }
+    } finally {
+      await clearInFlight();
     }
   });
 
@@ -326,6 +448,13 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
         assert.equal(tools.find(tool => tool.name === "tt_request_issuance").validateOutput(submitted.body), true);
         assert.equal(submitted.body.state, approval ? "pending_approval" : "pending");
+        const events = await pool.query(
+          "SELECT metadata FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_JOB_CREATED_MANUAL' AND metadata->>'jobId'=$2",
+          [workspaceId, String(submitted.body.jobId)],
+        );
+        assert.equal(events.rowCount, 1);
+        assert.equal(events.rows[0].metadata.connection_id, c.id);
+        assert.equal(events.rows[0].metadata.request_id, requestId);
         const source = await pool.query("SELECT subject_id FROM certificate_jobs WHERE id=$1", [submitted.body.jobId]);
         const certificateId = source.rows[0].subject_id;
         const certificates = await get("/api/v1/operator/certificates", c.credential);
@@ -1123,6 +1252,7 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       for (const refused of results.filter((r) => r.status !== 201)) {
         assert.equal(refused.status, 429);
         assert.equal(refused.body.code, "OPERATOR_PENDING_LIMIT");
+        assert.match(refused.body.error, /automation token or assistant/);
       }
       // The point of the limit: a person can still renew right now.
       const personsRenewal = await pool.connect();

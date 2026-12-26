@@ -104,10 +104,8 @@ the origins users and integrations actually use in the browser.
 | `DB_PASSWORD`           | PostgreSQL password                     | `password` (dev fallback), `required` (prod) | API, worker |
 | `DB_SSL`                | DB SSL mode (`require` or `verify`)     | `unset (disabled)`                           | API, worker |
 | `PGSSLROOTCERT`         | Path to CA cert for DB SSL verify mode  | `unset`                                      | API, worker |
-| `DB_POOL_MAX`           | Max DB pool connections                 | `10`                                         | API, worker |
-| `DB_POOL_MIN`           | Min DB pool connections                 | `2`                                          | API, worker |
-| `DB_POOL_IDLE_TIMEOUT`  | Idle connection timeout (ms)            | `30000`                                      | API, worker |
-| `DB_CONNECTION_TIMEOUT` | DB connection timeout (ms)              | `5000`                                       | API, worker |
+
+Each API or worker process uses up to 10 database connections. Idle connections close after 30 seconds, with the API retaining up to two idle connections. Connection attempts time out after 30 seconds for the API and 10 seconds for the worker. `DB_POOL_MAX`, `DB_POOL_MIN`, `DB_POOL_IDLE_TIMEOUT` and `DB_CONNECTION_TIMEOUT` have no effect.
 
 ## Authentication and security
 
@@ -425,6 +423,11 @@ authorized approver. This takes precedence over the per-job setting. Changing
 the setting requires a fresh decision on unclaimed jobs whose authorization
 is no longer valid.
 
+With **Job approval** on, another manager or admin must approve a renewal
+requested with an automation token. The token creator cannot approve it.
+With the setting off, new token renewals queue immediately. A token renewal
+already waiting for approval still requires independent review.
+
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
 `config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
@@ -486,6 +489,7 @@ schedule is the CronJob's own `schedule` field. Set
 | Trust-anchor reconciliation | `CERTOPS_SWEEP_TRUST_ANCHOR_RECONCILIATION_ENABLED` | `CERTOPS_SWEEP_TRUST_ANCHOR_RECONCILIATION_TIMEOUT_MS` | Reschedules or marks stale a `certops_trust_anchor_installations` row still pending past its `next_reconcile_at` (ADR-0012 decision 20b/20f/20h) |
 | Agent log close/abandon | `CERTOPS_SWEEP_AGENT_LOG_ABANDON_ENABLED` | `CERTOPS_SWEEP_AGENT_LOG_ABANDON_TIMEOUT_MS` | Closes console streams whose claim ended without a final batch (cancel, requeue, reaped lease), then marks them abandoned once their 5-minute grace window passes, so the panel stops polling |
 | Agent log retention | `CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED` | `CERTOPS_SWEEP_AGENT_LOG_PURGE_TIMEOUT_MS` | Deletes console lines older than `CERTOPS_AGENT_LOG_RETENTION_DAYS`, closed stream rows 30 days after that, and old daily quota rows |
+| Issuer revocation checks | `CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED` | `CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_TIMEOUT_MS` | Schedules read-only OCSP/CRL checks for CA revocation requests until the certificate is confirmed revoked or the deadline passes; never sends a request again |
 | Assistant requests | `CERTOPS_SWEEP_OPERATOR_REQUESTS_ENABLED` | `CERTOPS_SWEEP_OPERATOR_REQUESTS_TIMEOUT_MS` | Ends renewal requests from an assistant connection that can no longer be approved: the approval window closed, the connection expired or was revoked, or the requester lost the required role. Finds nothing until assistant requests exist |
 
 **The outbox drain is not optional if you rely on renewal-failure alerts.** A

@@ -494,6 +494,31 @@ describe('ExecutorJobsPanel approvals', () => {
     expect(dialog.getByRole('button', { name: 'Approve' })).toBeEnabled();
   });
 
+  it.each([true, false])(
+    'shows the automation origin and reserves approval for a different manager (creator %s)',
+    isAutomationTokenCreator => {
+      useCertOpsJobsMock.mockReturnValue(
+        jobsState({
+          jobs: [
+            {
+              ...pendingJob,
+              requestedByUserId: null,
+              requestedViaAutomationToken: true,
+              isAutomationTokenCreator,
+              soloConfirmationEligible: false,
+            },
+          ],
+        })
+      );
+      renderPanel({ currentUserId: 42, soloConfirmation: true });
+      expect(screen.getByText('Automation token request')).toBeInTheDocument();
+      const approve = screen.getByRole('button', { name: 'Approve' });
+      if (isAutomationTokenCreator) expect(approve).toBeDisabled();
+      else expect(approve).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
+    }
+  );
+
   it('shows the requester why approval needs a different person while leaving rejection available', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({
@@ -943,6 +968,41 @@ describe('ExecutorJobsPanel list states', () => {
     expect(
       screen.getByText('Showing 51 to 100 of 300 jobs')
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['no CA revocation exists', {}, '/', false],
+    [
+      'a CA revocation exists on another page',
+      { requested: [job({ operation: 'revoke-from-issuer' })] },
+      '/',
+      true,
+    ],
+    [
+      'the list shows a CA revocation check',
+      { listed: [job({ operation: 'verify-issuer-revocation' })] },
+      '/',
+      true,
+    ],
+    [
+      'a link selects that operation',
+      {},
+      '/?operation=revoke-from-issuer',
+      true,
+    ],
+  ])('when %s', (_case, { requested = [], listed = [] }, url, offered) => {
+    useCertOpsJobsMock.mockImplementation(({ limit }) =>
+      jobsState({ jobs: limit === 1 ? requested : listed })
+    );
+    renderPanel({}, [url]);
+    const filter = screen.getByLabelText('Filter by job operation');
+    expect(
+      Boolean(
+        within(filter).queryByRole('option', { name: 'Request CA revocation' })
+      )
+    ).toBe(offered);
+    // The other operations stay available without any job.
+    expect(within(filter).getByRole('option', { name: 'Renew' })).toBeTruthy();
   });
 
   it('forwards search and createdSince filters to the jobs query', () => {
