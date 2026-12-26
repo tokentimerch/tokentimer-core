@@ -10,7 +10,7 @@ export const REVOCATION_REASONS = {
     title: 'Revocation checks are turned off',
     cause: 'The agent configuration turns these checks off.',
     action:
-      'Select Review addresses, then approve the addresses you recognize. This also turns the checks on.',
+      'Select Review addresses, then turn on Check revocation on this agent. Approving a new address also turns it on.',
   },
   origins_not_configured: {
     title: 'No address approved',
