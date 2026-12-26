@@ -413,13 +413,14 @@ export function VaultRotationRules({
       <Box fontSize='xs' color={helpTextColor} overflowWrap='anywhere'>
         <Text>The first matching prefix wins.</Text>
         <Text>
-          Last recorded rotation uses{' '}
-          <Code fontSize='inherit'>custom_metadata.last_rotated_at</Code>, set
-          by your rotation workflow.
+          KV version created uses <Code fontSize='inherit'>updated_time</Code>.
+          Editing any field in the secret changes this date, even if the
+          credential stays the same.
         </Text>
         <Text>
-          KV version created uses <Code fontSize='inherit'>updated_time</Code>.
-          Changing a hostname in the secret also creates a version.
+          To track actual rotations, choose Last recorded rotation and set{' '}
+          <Code fontSize='inherit'>custom_metadata.last_rotated_at</Code> each
+          time you rotate the credential.
         </Text>
       </Box>
     </VStack>
