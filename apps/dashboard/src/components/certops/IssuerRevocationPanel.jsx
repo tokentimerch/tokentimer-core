@@ -53,7 +53,22 @@ function Stage({ index, title, value, detail }) {
   );
 }
 
+const REFUSAL_GUIDANCE = {
+  issuer_policy_unavailable:
+    'Check the agent revocation policy and allowed status origins.',
+  issuer_identity_mismatch: 'Check the certificate and issuer fingerprints.',
+  issuer_account_unavailable:
+    'Check the agent account mapping and key permissions.',
+  issuer_origin_denied: 'Check the approved CA directory origin.',
+  issuer_ca_unreachable: 'Check connectivity from the agent to the CA.',
+  issuer_pre_send_failure: 'Check the agent configuration before trying again.',
+  issuer_ca_rejected:
+    'Check the CA account and revocation reason with the issuer.',
+};
+
 function confirmationDetail(confirmation) {
+  if (confirmation?.agentRetired && confirmation.state !== 'confirmed')
+    return 'The issuing agent was retired. Check the status directly with the CA.';
   if (!confirmation || confirmation.state === 'not_started') return null;
   const observation = confirmation?.lastObservation;
   const parts = [];
@@ -61,7 +76,9 @@ function confirmationDetail(confirmation) {
     parts.push(`Checking ends ${formatWhen(confirmation.deadlineAt)}.`);
   if (confirmation?.state === 'deadline_passed' && confirmation?.deadlineAt)
     parts.push(`Checking ended ${formatWhen(confirmation.deadlineAt)}.`);
-  if (confirmation?.state === 'checking' && confirmation?.nextCheckAt)
+  if (confirmation.checkInProgress)
+    parts.push('A status check is queued or running.');
+  else if (confirmation.state === 'checking' && confirmation.nextCheckAt)
     parts.push(`Next check ${formatWhen(confirmation.nextCheckAt)}.`);
   if (observation) {
     const detail = observation.detail ? ` (${observation.detail})` : '';
@@ -77,6 +94,10 @@ function confirmationDetail(confirmation) {
 function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
   const { request, approval, caResponse, confirmation, actions = {} } = item;
   const cleared = request?.state === 'cleared' || approval?.state === 'cleared';
+  const retired = confirmation?.agentRetired;
+  const guidance = Object.hasOwn(REFUSAL_GUIDANCE, caResponse?.reasonCode)
+    ? REFUSAL_GUIDANCE[caResponse.reasonCode]
+    : null;
   return (
     <Box
       as='article'
@@ -115,7 +136,13 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
           <Stage
             index={1}
             title='Request'
-            value={requestStageText(request?.state)}
+            value={
+              caResponse?.state === 'not_sent'
+                ? 'Ended before sending'
+                : retired && request?.state === 'waiting'
+                  ? 'The issuing agent was retired. Cancel this pending request.'
+                  : requestStageText(request?.state)
+            }
             detail={
               request?.by ? `By ${request.by}, ${formatWhen(request.at)}` : null
             }
@@ -134,12 +161,21 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
             index={3}
             title='CA response'
             value={caResponseText(caResponse?.state)}
-            detail={caResponse?.at ? `At ${formatWhen(caResponse.at)}` : null}
+            detail={[
+              caResponse?.at && `At ${formatWhen(caResponse.at)}`,
+              guidance,
+            ]
+              .filter(Boolean)
+              .join(' ')}
           />
           <Stage
             index={4}
             title='Confirmed revocation'
-            value={confirmationText(confirmation?.state)}
+            value={
+              retired && confirmation?.state !== 'confirmed'
+                ? 'Automatic checks are unavailable.'
+                : confirmationText(confirmation?.state)
+            }
             detail={confirmationDetail(confirmation)}
           />
         </Box>
@@ -155,7 +191,7 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
                 Confirm again
               </Button>
             ) : null}
-            {actions.checkNow ? (
+            {actions.checkNow && !retired ? (
               <Button
                 size='sm'
                 variant='outline'
@@ -266,11 +302,10 @@ export default function IssuerRevocationPanel({ workspaceId, certificateId }) {
   }, [pollMs, reload]);
 
   if (view.status === 'absent') return null;
-  if (view.status === 'loading') return null;
+  if (!view.data) return null;
   // Without an issuance record or a request, CA revocation does not concern this
   // certificate: it was imported, or another kind of issuer or agent made it.
   if (
-    view.data &&
     !view.data.requests.length &&
     view.data.eligibility.reasons.some(({ code }) => code === 'receipt_missing')
   )
