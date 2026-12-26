@@ -400,15 +400,30 @@ function New-ProtectedFolder([string]$Path) {
         )
     }
 
-    # The Windows command icacls changes who can use a folder. These numbers identify the
-    # two accounts in every Windows language. "F" gives all rights. "(OI)(CI)" also gives
-    # them on the files and folders created inside.
-    $windows = '*S-1-5-18:(OI)(CI)F'
-    $administrators = '*S-1-5-32-544:(OI)(CI)F'
-    # "/inheritance:r" removes the rights that other accounts get from the parent folder.
-    $rights = '/inheritance:r', '/grant:r', $windows, $administrators, '/Q'
-    $null = Invoke-WindowsTool 'icacls' (@($Path) + $rights)
-    if ($LASTEXITCODE -ne 0) {
+    # Install a fresh access list before copying any package data. Replacing
+    # grants for individual accounts can leave other explicit grants in place.
+    try {
+        $allowed = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM and Administrators
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $inherit = [Security.AccessControl.InheritanceFlags]'ObjectInherit, ContainerInherit'
+        foreach ($sid in $allowed) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl', $inherit, 'None', 'Allow'))
+        }
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        $actual = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if (!$actual.AreAccessRulesProtected -or $rules.Count -ne $allowed.Count) { throw 'Unexpected access list' }
+        foreach ($sid in $allowed) {
+            $matchesForSid = @($rules | Where-Object { $_.IdentityReference.Value -eq $sid })
+            if ($matchesForSid.Count -ne 1 -or $matchesForSid[0].IsInherited -or
+                $matchesForSid[0].AccessControlType -ne 'Allow' -or $matchesForSid[0].FileSystemRights -ne 'FullControl' -or
+                $matchesForSid[0].InheritanceFlags -ne $inherit -or $matchesForSid[0].PropagationFlags -ne 'None') {
+                throw 'Unexpected access rule'
+            }
+        }
+    } catch {
         Stop-Check -Problem 'Windows could not protect the folder of the package' `
             -File $Path -ToDo $RunAgain
     }
