@@ -85,7 +85,7 @@ function makeSigners(dir) {
 }
 
 // Builds a complete signed candidate with the exact contract file set.
-function makeCandidate(dir, { signer = signers.valid, receiptSigner = signer, cmsContent, runtime = nodeBytes } = {}) {
+function makeCandidate(dir, { signer = signers.valid, receiptSigner = signer, cmsContent, changeInventory, runtime = nodeBytes } = {}) {
   const stage = path.join(dir, "stage");
   const pkg = path.join(stage, "package");
   const files = new Map(OWNED.map(rel => [rel, Buffer.from(`fixture ${rel}\n`)]));
@@ -105,6 +105,7 @@ function makeCandidate(dir, { signer = signers.valid, receiptSigner = signer, cm
   const inventoryFiles = [...files]
     .map(([rel, bytes]) => ({ path: `package/${rel}`, size: bytes.length, sha256: sha256(bytes) }))
     .sort((left, right) => left.path.localeCompare(right.path));
+  if (changeInventory) changeInventory(inventoryFiles);
   const inventory = Buffer.from(`${JSON.stringify({
     schemaVersion: 1, sourceCommit: sourceSha, version, architecture: "amd64",
     archive: { name: names.archive, sha256: sha256(archiveBytes) },
@@ -270,6 +271,9 @@ test("resolve names the failing role for each producer or artifact defect", () =
   const cases = [
     [{ runPatch: { path: ".github/workflows/windows-agent-bundled-qualification.yml" } }, /Windows bundle signing producer/],
     [{ runPatch: { event: "push" } }, /Windows bundle signing producer/],
+    [{ runPatch: { head_branch: "feature" } }, /Windows bundle signing producer/],
+    [{ artifactPatch: { workflow_run: { id: 81, head_sha: sourceSha, head_branch: "feature", repository_id: 932, head_repository_id: 932 } } },
+      /Windows bundle signing artifact/],
     [{ runPatch: { run_attempt: 1 } }, /Windows bundle signing producer/],
     [{ runPatch: { head_sha: "c".repeat(40) } }, /Windows bundle signing producer/],
     [{ qualificationRunPatch: { path: ".github/workflows/windows-agent-bundled-signing.yml" } }, /Windows bundle qualification producer/],
@@ -405,8 +409,10 @@ test("the qualification record must cover the same source, version and reports",
   assert.throws(() => bundle.validateQualification({ ...record, sourceSha: "c".repeat(40) }, context, signed), /source, version/);
   assert.throws(() => bundle.validateQualification({ ...record, reports: record.reports.slice(0, 2) }, context, signed), /Missing acceptance report/);
   assert.throws(() => bundle.validateQualification({ ...record, extra: true }, context, signed), /keys must be exactly/);
-  assert.throws(() => bundle.validateQualification({ ...record, signedArtifact: { ...record.signedArtifact, runId: "99" } }, context, signed),
-    /bound to a different signed artifact/);
+  for (const field of ["runId", "runAttempt", "artifactId"]) {
+    assert.throws(() => bundle.validateQualification({ ...record, signedArtifact: { ...record.signedArtifact, [field]: "99" } }, context, signed),
+      /bound to a different signed artifact/, field);
+  }
 });
 
 test("the run identity, pinned Node.js digest and source commit must match the lock", { skip: fixtureSkip }, () => {
@@ -414,6 +420,15 @@ test("the run identity, pinned Node.js digest and source commit must match the l
   assert.throws(() => bundle.loadCandidate(candidateDir, loadOptions({ signed: { ...signed, runId: "99" } })), /run or attempt differs/);
   assert.throws(() => bundle.loadCandidate(candidateDir, loadOptions({ expectedSourceSha: "c".repeat(40) })), /source commit differs/);
   assert.throws(() => bundle.loadCandidate(candidateDir, loadOptions({ pinnedRuntimeSha256: "0".repeat(64) })), /pinned Node.js digest/);
+});
+
+test("a signed inventory cannot replace the digest of a file without its own signature", { skip: fixtureSkip }, () => {
+  const { candidateDir } = makeCandidate(fs.mkdtempSync(path.join(root, "binding-")), {
+    changeInventory(files) {
+      files.find(file => file.path === "package/src/capabilities/qualified-capabilities.json").sha256 = "d".repeat(64);
+    },
+  });
+  assert.throws(() => bundle.loadCandidate(candidateDir, loadOptions()), /inventory, SBOM or archive binding failed/);
 });
 
 test("a wrong packaged node.exe is refused even when every digest matches", { skip: fixtureSkip }, () => {
