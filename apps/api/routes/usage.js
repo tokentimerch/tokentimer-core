@@ -28,6 +28,15 @@ function isSystemAdminUser(user) {
   return user?.is_admin === true;
 }
 
+// Workspace credentials survive creator deletion. Their immutable lifecycle
+// events identify the person acting on the credential only as the actor.
+const PERSONAL_AUDIT_SCOPE = `(ae.subject_user_id = $1 OR (
+  ae.subject_user_id IS NULL AND ae.actor_user_id = $1 AND (
+    ae.action IN ('AUTOMATION_TOKEN_CREATED', 'AUTOMATION_TOKEN_REVOKED')
+    OR (ae.action = 'TOKEN_DELETED' AND ae.metadata->>'reason' = 'automation_token_revoked')
+  )
+))`;
+
 const AUDIT_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const AUDIT_LOCAL_DATETIME_RE =
   /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/;
@@ -725,7 +734,7 @@ router.get(
              FROM audit_events ae
              LEFT JOIN users u ON u.id = ae.actor_user_id
              LEFT JOIN workspaces w ON w.id = COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid)
-            WHERE ae.subject_user_id = $1${whereClause}
+            WHERE ${PERSONAL_AUDIT_SCOPE}${whereClause}
             ORDER BY ae.occurred_at DESC
             LIMIT $2`,
           params,
@@ -1100,7 +1109,7 @@ router.get(
        FROM audit_events ae
        LEFT JOIN users u ON u.id = ae.actor_user_id
        LEFT JOIN workspaces w ON w.id = COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid)
-       WHERE ae.subject_user_id = $1`;
+       WHERE ${PERSONAL_AUDIT_SCOPE}`;
 
       const params = [req.user.id, limit, offset];
       let paramIndex = 4;
