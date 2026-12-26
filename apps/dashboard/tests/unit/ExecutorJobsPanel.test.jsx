@@ -970,6 +970,41 @@ describe('ExecutorJobsPanel list states', () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ['no CA revocation exists', {}, '/', false],
+    [
+      'a CA revocation exists on another page',
+      { requested: [job({ operation: 'revoke-from-issuer' })] },
+      '/',
+      true,
+    ],
+    [
+      'the list shows a CA revocation check',
+      { listed: [job({ operation: 'verify-issuer-revocation' })] },
+      '/',
+      true,
+    ],
+    [
+      'a link selects that operation',
+      {},
+      '/?operation=revoke-from-issuer',
+      true,
+    ],
+  ])('when %s', (_case, { requested = [], listed = [] }, url, offered) => {
+    useCertOpsJobsMock.mockImplementation(({ limit }) =>
+      jobsState({ jobs: limit === 1 ? requested : listed })
+    );
+    renderPanel({}, [url]);
+    const filter = screen.getByLabelText('Filter by job operation');
+    expect(
+      Boolean(
+        within(filter).queryByRole('option', { name: 'Request CA revocation' })
+      )
+    ).toBe(offered);
+    // The other operations stay available without any job.
+    expect(within(filter).getByRole('option', { name: 'Renew' })).toBeTruthy();
+  });
+
   it('forwards search and createdSince filters to the jobs query', () => {
     useCertOpsJobsMock.mockReturnValue(jobsState({ jobs: [job()] }));
 
