@@ -421,7 +421,7 @@ async function main() {
       await new Promise((resolve) => setTimeout(resolve, 12000));
       assert.match(show("same fault, checked later", screen.check), /fatal error.*failed to parse/);
       fs.copyFileSync(configPath, `${lab}/faulty.json`);
-      show("put the copy back", `Copy-Item ${backup} ${configPath}`);
+      show("put the copy back", screen.restore);
       assert.equal(fs.readFileSync(configPath, "utf8"), before);
       assert.equal(configAcl(), acl, "Putting the copy back changed the ACL");
       const reportedAt = (await origins()).reportedAt;
@@ -655,7 +655,7 @@ async function openBrowser(fixture, register) {
       const change = dialog.getByTestId("revocation-change");
       const read = async (label) => (await change.getByRole("group", { name: label }).innerText()).trim();
       await shot("commands");
-      return { text: await change.innerText(), copy: await read(/^Copy the file/), restart: await read(/^Restart/), check: await read(/^Check the agent/) };
+      return { text: await change.innerText(), copy: await read(/^Copy the file/), restart: await read(/^Restart/), check: await read(/^Check the agent/), restore: await read(/put the copy back/) };
     },
     async shows(name, badge, reason) {
       const dialog = await open(name);
