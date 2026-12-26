@@ -59,10 +59,11 @@ function assertOrderedBeforePagination(sql, expectedOrder) {
   assert.ok(offsetIndex > limitIndex, `OFFSET precedes LIMIT in: ${sql}`);
 }
 
-async function certificateQuery(sort, direction = "asc") {
+async function certificateQuery(sort, direction = "asc", canReadTopology = false) {
   const db = recordingDb();
   await listManagedCertificates({
     client: db,
+    canReadTopology,
     workspaceId: WORKSPACE_ID,
     limit: 20,
     offset: 40,
@@ -199,13 +200,21 @@ describe("CertOps paginated list ordering", () => {
       certificate: "COALESCE(NULLIF(mc.common_name, '')",
       status: "CASE WHEN identity.lifecycle_status IN ('revoked', 'decommissioned') THEN identity.lifecycle_status ELSE mc.status END ASC NULLS LAST, mc.id ASC",
       expiry: "mc.not_after ASC NULLS LAST, mc.id ASC",
-      keyLocality: "CASE WHEN mc.key_mode = 'external-unknown'",
+      keyLocality: "CASE mc.key_mode",
       source: "CASE mc.source",
     };
     for (const [sort, expression] of Object.entries(cases)) {
       const sql = await certificateQuery(sort);
       assertOrderedBeforePagination(sql, `ORDER BY ${expression}`);
       assert.match(sql, /, mc\.id ASC LIMIT/);
+    }
+  });
+
+  it("uses private references for authorized certificate sorts only", async () => {
+    for (const [sort, field] of [["keyLocality", "mc.key_reference"], ["certificate", "mc.source_ref"]]) {
+      const order = async (allowed) => (await certificateQuery(sort, "desc", allowed)).split("ORDER BY").at(-1);
+      assert.equal((await order(false)).includes(field), false);
+      assert.equal((await order(true)).includes(field), true);
     }
   });
 

@@ -100,6 +100,7 @@ function resolveAgentId(job) {
  */
 function JobMetadataDetails({ job, agentsById }) {
   const { border, text } = useDashboardTheme();
+  const canManage = useCertOpsCanManage();
   const attemptLabel = attemptLabelFor(job);
 
   return (
@@ -169,7 +170,7 @@ function JobMetadataDetails({ job, agentsById }) {
           <Text fontSize='xs'>{formatDateTime(job.approvedAt)}</Text>
         </MetadataField>
       ) : null}
-      {job?.id ? (
+      {canManage && job?.id ? (
         <Button
           as={RouterLink}
           to={`/audit?q=${encodeURIComponent(job.id)}`}
@@ -393,7 +394,7 @@ export function JobExecutionSummary({ job, agentsById }) {
   const { workspaceId } = useWorkspace();
   const { muted, text } = useDashboardTheme();
   const canOpenTrustAnchors = useCertOpsIsWorkspaceAdmin();
-  const canOpenAgents = useCertOpsCanManage();
+  const canManage = useCertOpsCanManage();
   const subjectDisplay = useJobSubjectDisplay(job, { canOpenTrustAnchors });
   if (!job) return null;
 
@@ -405,13 +406,13 @@ export function JobExecutionSummary({ job, agentsById }) {
   const agentName = agentDisplayName(agent);
   // Prefer the fleet row UUID so Agents can match data-agent-id after load.
   // Viewers can list jobs but not GET /certops/agents; hide the dead link.
-  const agentHref = canOpenAgents
+  const agentHref = canManage
     ? jobAgentHref(agent?.id || agentId, workspaceId)
     : null;
   const attemptLabel = attemptLabelFor(job);
   const subjectLabel = subjectTypeLabel(job.subjectType) || 'Subject';
   const subjectHref =
-    subjectDisplay.missing || subjectDisplay.accessDenied
+    !canManage || subjectDisplay.missing || subjectDisplay.accessDenied
       ? null
       : jobSubjectHref(job.subjectType, job.subjectId, workspaceId);
 
@@ -429,7 +430,7 @@ export function JobExecutionSummary({ job, agentsById }) {
         {agentId ? (
           <Box>
             <Box fontSize='sm'>
-              {!canOpenAgents ? (
+              {!canManage ? (
                 <Text
                   fontSize='sm'
                   color={muted}

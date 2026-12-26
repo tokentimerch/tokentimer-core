@@ -36,6 +36,8 @@ const {
   upsertAgentFilesystemInstance,
   ensureManagedCertificateToken,
   findManagedCertificateBySourceRef,
+  refreshDiscoveryLabel,
+  isRetiredCertificateStatus,
   findManagedCertificateByDeployedPath,
   acquireManagedCertificateImportLock,
 } = require("./inventory");
@@ -669,15 +671,12 @@ function certificateFor(observation) {
   const publicCertificate = observation.publicCertificate || {};
   return {
     certificatePem: publicCertificate.certificatePem || null,
-    // Preserve the certificate's own subject CN, then use its first SAN;
-    // the discovery host/file path are last-resort fallbacks only for a
-    // certificate that reports neither, not the certificate's identity.
+    // The display name also appears on the linked asset. Use certificate facts only.
     commonName:
       commonNameFromSubject(publicCertificate.subject) ||
       publicCertificate.subjectAltNames?.[0] ||
-      observation.targetHost ||
-      observation.filePath ||
-      observation.locationSlot,
+      publicCertificate.subject?.match(/(?:^|\n|,\s*)O\s*=\s*([^,\n]+)/i)?.[1]?.trim() ||
+      `Certificate ${observation.fingerprintSha256.slice(0, 12)}`,
     fingerprintSha256: observation.fingerprintSha256,
     issuer: publicCertificate.issuer || null,
     notAfter: publicCertificate.notAfter || null,
@@ -740,8 +739,7 @@ async function upsertInventoryForObservation(client, observation) {
     ]);
   }
   const isFilesystem = observation.locationKind === "filesystem";
-  const displayName =
-    certificate.commonName || observation.filePath || observation.locationSlot;
+  const displayName = certificate.commonName;
 
   // Filesystem-discovered certificates have no pre-existing "linked token"
   // the way endpoint/domain monitors do (monitorBridge.js's "Token first"
@@ -785,15 +783,16 @@ async function upsertInventoryForObservation(client, observation) {
   // target and instance and must not rewrite the issue's custody or identity.
   let managedCertificate = issuedCertificate;
   if (!managedCertificate) {
+    const tokenNotesSourceLabel = isFilesystem
+      ? "agent filesystem discovery"
+      : "agent Windows discovery";
     const tokenId = await ensureManagedCertificateToken(
       client,
       certificate,
       {
         workspaceId: observation.workspaceId,
         name: displayName,
-        tokenNotesSourceLabel: isFilesystem
-          ? "agent filesystem discovery"
-          : "agent Windows discovery",
+        tokenNotesSourceLabel,
       },
       existingManagedCertificate,
     );
@@ -852,6 +851,22 @@ async function upsertInventoryForObservation(client, observation) {
       },
       0,
     );
+
+    const previous = existingManagedCertificate;
+    if (
+      previous?.discovery_host_label === observation.targetHost &&
+      previous.fingerprint_sha256 === observation.fingerprintSha256 &&
+      !previous.subject_alt_names?.length && !commonNameFromSubject(previous.subject) &&
+      !certificate.subjectAltNames.length && !commonNameFromSubject(certificate.subject) &&
+      managedCertificate?.id === previous.id &&
+      managedCertificate.tokenId === previous.token_id &&
+      managedCertificate.source === observation.source &&
+      managedCertificate.fingerprintSha256 === observation.fingerprintSha256 &&
+      managedCertificate.commonName === displayName && displayName !== observation.targetHost &&
+      !isRetiredCertificateStatus(managedCertificate.status)
+    ) {
+      await refreshDiscoveryLabel(client, managedCertificate, observation.targetHost, tokenNotesSourceLabel);
+    }
   }
 
   const target = await upsertTargetForObservation(client, observation);

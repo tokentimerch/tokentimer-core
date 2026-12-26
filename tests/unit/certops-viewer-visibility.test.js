@@ -21,6 +21,62 @@ describe("CertOps viewer visibility", () => {
       { outcome: "installed", errorCode: "AGENT_RESULT_FAILED", topologyRedacted: true });
   });
 
+  it("shows known progress labels and hides arbitrary executor labels", () => {
+    const metadata = { step: "verify", stage: "reload" };
+    assert.deepEqual(viewer.evidenceForViewer({ metadata }).metadata, metadata);
+    const custom = { step: "host-01", stage: "custom-label", attempt: 1 };
+    assert.deepEqual(viewer.jobLogEntryForViewer({ metadata: custom }).metadata,
+      { attempt: 1, topologyRedacted: true });
+  });
+
+  it("marks hidden identity details, including previous locations, without changing the source", () => {
+    const base = { sources: [], restartableSources: [], locations: [] };
+    assert.equal(viewer.identityForViewer(base).topologyRedacted, undefined);
+    for (const fields of [
+      { keyReference: "private" },
+      { sources: [{ sourceRef: "private" }] },
+      { restartableSources: [{ sourceRef: "private" }] },
+      { locations: [{ targetHostname: "private" }] },
+      { locations: [{ previousObservations: [{ deploymentReference: "private" }] }] },
+      { dependencies: [{ agentName: "private" }] },
+      { observedRevocation: { detail: "private" } },
+    ]) {
+      const identity = { ...base, ...fields };
+      const before = structuredClone(identity);
+      const visible = viewer.identityForViewer(identity);
+      assert.equal(visible.topologyRedacted, true, JSON.stringify(fields));
+      assert.doesNotMatch(JSON.stringify(visible), /private/);
+      assert.deepEqual(identity, before);
+    }
+  });
+
+  it("keeps a certificate's own historic name when it also matches a host", () => {
+    const identity = {
+      commonName: "New label", fingerprintSha256: "b".repeat(64), sources: [],
+      locations: [{ source: "agent_filesystem", targetHostname: "old.example.test" }],
+      certificateSnapshot: { commonName: "old.example.test", fingerprintSha256: "b".repeat(64),
+        subject: "CN=old.example.test" },
+    };
+    assert.deepEqual(viewer.identityForViewer(identity).certificateSnapshot, identity.certificateSnapshot);
+  });
+
+  it("removes all supported location keys from audit rows and nested changes", () => {
+    const fields = [
+      "agentId", "agentName", "binding", "bindingAddress", "boundAddress", "caConfig", "caEndpoint",
+      "certPath", "certificateName", "clusterId", "commandRef", "declaredCommandProfileNames",
+      "declaredTargetSelectors", "deployedCertPath", "deploymentReference", "detail", "dnsProvider",
+      "dnsZone", "errorMessage", "filePath", "host", "hostname", "issuerRef", "keyLocality", "keyPath",
+      "keyReference", "materialStoreRef", "namespace", "port", "previousBindingAddress", "reference",
+      "secretName", "site", "sniHost", "sourceRef", "store", "targetHost", "windowsBindingPort",
+      "windowsBindingSite", "windowsBindingSniHost", "windowsStore", "requestClusterId", "allowedCaConfigs",
+    ];
+    for (const key of fields) {
+      const row = { [key]: "private", status: "done" };
+      assert.deepEqual(viewer.auditMetadataForViewer({ ...row, changes: [row] }),
+        { status: "done", changes: [{ status: "done" }], topologyRedacted: true }, key);
+    }
+  });
+
   it("adds no marker when nothing was hidden", () => {
     const entry = { message: "Agent reported result: succeeded", metadata: { attempt: 1, groups: [{ id: "g1", name: "On call" }] } };
     assert.deepEqual(viewer.jobLogEntryForViewer(entry), entry);

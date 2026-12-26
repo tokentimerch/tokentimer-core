@@ -78,8 +78,17 @@ const METADATA_FIELDS = Object.freeze({
   outcome: CODE,
   status: CODE,
   previousStatus: CODE,
-  stage: CODE,
-  step: CODE,
+  // Progress labels are supplied by the executor. Only show known values.
+  stage: new Set([
+    "addstore", "delkey", "delstore", "deploy", "keygen", "reload", "repairstore",
+    "validate", "verify", "write",
+  ]),
+  step: new Set([
+    "acme", "acme-store-receipt", "adcs-decision6", "adcs-proof-only", "adcs-safety",
+    "adcs.expected-identity", "cng-accept", "cng-mirror", "deploy", "iis-bind",
+    "multi-target", "pre-deploy-validate", "preflight", "reload", "rollback",
+    "store-verify", "verify", "windows-store-iis-consumer",
+  ]),
   code: CODE,
   exitCode: CODE,
   errorCode: CODE,
@@ -217,7 +226,10 @@ function pick(value, fields, hider) {
   for (const [key, entry] of Object.entries(value)) {
     const rule = Object.hasOwn(fields, key) ? fields[key] : null;
     const list = Array.isArray(entry) ? entry : [entry];
-    if (rule === CODE || rule === FACT) {
+    if (rule instanceof Set) {
+      if (rule.has(entry)) kept[key] = entry;
+      else hider.hide(entry);
+    } else if (rule === CODE || rule === FACT) {
       const allowed = list.filter((item) => isScalar(item, rule));
       if (allowed.length < list.length) hider.hide(entry);
       if (Array.isArray(entry)) kept[key] = allowed;
@@ -277,11 +289,40 @@ function certificateForViewer(certificate) {
   });
 }
 
+// A retained snapshot can still carry a discovery label after a later
+// observation supplied a public name. Leave the underlying history intact.
+function identitySnapshotForViewer(identity, hider) {
+  const snapshot = identity.certificateSnapshot;
+  if (!snapshot?.commonName || !identity.commonName || snapshot.commonName === identity.commonName ||
+      !snapshot.fingerprintSha256 || snapshot.fingerprintSha256 !== identity.fingerprintSha256 ||
+      snapshot.subjectAltNames?.length || /(?:^|\n|,\s*)CN\s*=/i.test(snapshot.subject || "")) {
+    return snapshot;
+  }
+  const fromDiscovery = [...identity.sources, ...identity.locations].some((item) =>
+    (item.source === "agent_filesystem" || item.source === "agent_windows") &&
+    item.targetHostname === snapshot.commonName);
+  if (!fromDiscovery) return snapshot;
+  hider.hide(snapshot.commonName);
+  return { ...snapshot, commonName: identity.commonName };
+}
+
 function identityForViewer(identity) {
-  const source = (item) => ({ ...item, sourceRef: undefined, targetHostname: undefined });
-  const location = (item) => ({ ...source(item), deploymentReference: undefined });
-  return {
-    ...hideRenewalAgents(identity, createHider()),
+  const hider = createHider();
+  const source = (item) => {
+    hider.hide(item.sourceRef);
+    hider.hide(item.targetHostname);
+    return { ...item, sourceRef: undefined, targetHostname: undefined };
+  };
+  const location = (item) => {
+    hider.hide(item.deploymentReference);
+    return { ...source(item), deploymentReference: undefined };
+  };
+  hider.hide(identity.keyReference);
+  return hider.mark({
+    ...hideRenewalAgents(identity, hider),
+    ...(identity.certificateSnapshot
+      ? { certificateSnapshot: identitySnapshotForViewer(identity, hider) }
+      : {}),
     keyReference: undefined,
     sources: identity.sources.map(source),
     restartableSources: (identity.restartableSources || []).map(source),
@@ -289,7 +330,7 @@ function identityForViewer(identity) {
       ...location(item),
       previousObservations: (item.previousObservations || []).map(location),
     })),
-  };
+  });
 }
 
 function instanceForViewer(instance) {
@@ -404,16 +445,19 @@ function auditMetadataForViewer(metadata, extraFields = []) {
   return removed ? { ...kept, topologyRedacted: true } : metadata;
 }
 
+function canReadTopology(req) {
+  return req.isWorkerCall === true || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager");
+}
+
 /** Applies a viewer projection to one record or a list, for viewers only. */
 function forRole(req, value, project) {
-  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
-    return value;
-  }
+  if (canReadTopology(req)) return value;
   return Array.isArray(value) ? value.map((item) => project(item)) : project(value);
 }
 
 module.exports = {
   auditMetadataForViewer,
+  canReadTopology,
   certificateForViewer,
   evidenceForViewer,
   forRole,

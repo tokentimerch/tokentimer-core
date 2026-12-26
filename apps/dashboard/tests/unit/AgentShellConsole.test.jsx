@@ -379,7 +379,7 @@ describe('AgentShellConsole', () => {
         logsComplete: true,
         jobStatus: 'failed',
       })
-    ).toBe('No agent output recorded (log text requires manager access)');
+    ).toBe('Agent output is visible to workspace managers.');
   });
 
   it('does not claim a finished stream when a terminal job has no retained lines', () => {

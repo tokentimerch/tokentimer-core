@@ -19,7 +19,7 @@ Workspaces created after the grant are added at the administrator's next sign-in
 | Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
 | Read the workspace audit feed (`GET /api/v1/audit`) | Yes, except deployment details, `OPERATOR_CONNECTION_INITIALIZED` and `OPERATOR_READ_ACTIVITY`. Connection creation stays visible. | Yes | Yes |
 | Open the **Audit** page and export audit events | No | Yes | Yes |
-| See deployment paths and agent log text | No | Yes | Yes |
+| Open Certificate Management and see [deployment and agent details](../certops/certificate-details.md#what-each-role-sees) | No | Yes | Yes |
 | Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |
 | Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
 | Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
