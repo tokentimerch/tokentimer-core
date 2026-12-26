@@ -35,8 +35,8 @@ If no workspace is left, the person joins the [Default workspace](#default-works
 | See and revoke other members' connections in **MCP assistants** | No | No | Yes |
 | Register a diagnostic agent, or move all assets from one contact group to another (API only) | No | No | Yes |
 
-- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**.
-- **Solo confirmation** is off by default. A Manager or owner can confirm their own pending job only when the self-hosted installation enables it and workspace **Job approval** is off. Some jobs, such as exact-version cleanup and requests from assistants or machine tokens, always need another person. See [Job approval](../CONFIGURATION.md#certops-job-approval).
+- With **Job approval** off, authorized requests, including assistant requests, can start immediately unless the operation requires approval, such as exact-version cleanup. If approval is required, another Manager or owner must approve. A token creator cannot approve their own automation token’s renewal request. You can withdraw a pending request with **Reject**.
+- [Solo confirmation](../CONFIGURATION.md#certops-job-approval) is off by default. When enabled on a self-hosted installation with **Job approval** off, Managers and owners can confirm eligible pending jobs they requested themselves. It excludes assistant requests, machine and automation tokens, and exact-version cleanup.
 - **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
 - **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
 - **A creator without a membership** keeps owner access through most workspace API endpoints, but the workspace does not appear in their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.

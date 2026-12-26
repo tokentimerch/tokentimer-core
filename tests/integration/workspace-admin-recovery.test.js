@@ -130,6 +130,43 @@ describe("Workspace admin recovery command", () => {
     expect((await readState(id)).roles).to.deep.equal({ [person.id]: "admin" });
   });
 
+  it("records a manual membership when promoting a member who joined through SSO", async () => {
+    const id = await createWorkspace();
+    await markDeleted(creator);
+    const slug = `recovery-${crypto.randomUUID().slice(0, 8)}`;
+    await TestUtils.execQuery(
+      "INSERT INTO sso_providers (slug, type, display_name, enabled) VALUES ($1, 'oidc', 'Test', FALSE)",
+      [slug],
+    );
+    await TestUtils.execQuery(
+      `INSERT INTO workspace_memberships (workspace_id, user_id, role, source, source_provider_slug)
+       VALUES ($1, $2, 'viewer', 'sso', $3)`,
+      [id, person.id, slug],
+    );
+    expect((await recover(id, person.id)).code).to.equal(0);
+    const { rows } = await TestUtils.execQuery(
+      "SELECT role, source, source_provider_slug FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+      [id, person.id],
+    );
+    expect(rows).to.deep.equal([{ role: "admin", source: "manual", source_provider_slug: null }]);
+  });
+
+  it("finds the canonical account for a Gmail address and rejects ambiguous matches", async () => {
+    const id = await createWorkspace();
+    await markDeleted(creator);
+    const local = crypto.randomBytes(7).toString("hex");
+    const email = `test.${local}+team@googlemail.com`;
+    await TestUtils.execQuery("UPDATE users SET email = $1 WHERE id = $2", [`test${local}@gmail.com`, person.id]);
+    const result = await recover(id, email);
+    expect(result.code).to.equal(0);
+    expect(JSON.parse(result.stdout).user_id).to.equal(person.id);
+
+    const other = await TestUtils.createVerifiedTestUser();
+    await TestUtils.execQuery("UPDATE users SET email = $1 WHERE id = $2", [email, other.id]);
+    const ambiguous = await createWorkspace();
+    await expectRefusal(ambiguous, ["--workspace", ambiguous, "--user", email, "--reason", REASON], "USER_AMBIGUOUS");
+  });
+
   it("refuses while the workspace has an active admin", async () => {
     const id = await createWorkspace([[creator, "admin"], [person, "workspace_manager"]]);
     await expectRefusal(id, ["--workspace", id, "--user", String(person.id), "--reason", REASON],

@@ -13,7 +13,7 @@
  * names, email addresses, credentials or connection settings.
  *
  * Usage, inside the API container:
- * node /app/apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
+ * node apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
  */
 
 const { pool } = require("../db/database");
@@ -352,6 +352,8 @@ async function collectReport(client, { inactiveDays = DEFAULT_INACTIVE_DAYS } = 
 async function runReport(database, options) {
   const client = await database.connect();
   let releaseError;
+  const onError = (error) => { releaseError = error; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '60s'");
@@ -363,6 +365,7 @@ async function runReport(database, options) {
     } catch (error) {
       releaseError = error;
     }
+    client.off("error", onError);
     client.release(releaseError);
   }
 }

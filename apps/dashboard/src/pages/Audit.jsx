@@ -1525,6 +1525,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     try {
       const md = ev?.metadata || {};
       const parts = [];
+      if (
+        ev.action === 'WORKSPACE_ADMIN_RECOVERED' &&
+        ev.subject_user_id != null
+      ) {
+        parts.push(`New owner ID: ${ev.subject_user_id}`);
+      }
       if (md.email) parts.push(`Email: ${md.email}`);
       const previousRole = md.previous_role ?? md.old_role;
       const role = md.role ?? md.new_role;
