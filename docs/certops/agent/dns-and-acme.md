@@ -26,7 +26,7 @@ You need agent 0.24.0 or later, `certbot` and a web server on the same Linux hos
 A certificate uses one webroot, so this directory must serve the check for all its names. If another server answers for a name on port 80, such as a reverse proxy or a load balancer, it must forward `/.well-known/acme-challenge/` to the web server on the agent's host.
 
 1. Give the agent access to the site's directory with an installer option, for example `--acme-webroot /var/www/html`. For a new agent, add it to the [install command](install-linux.md#install-and-run). For an existing agent, run the [installer](linux/installer.md#installer-flags) again with your original options and this one. The installer creates `.well-known/acme-challenge` there and lets the agent write to that directory only. Use the real path, without symbolic links. Do not use `--write-path` for a website: it changes the directory owner and the site can return 403.
-2. Add the directory to `/opt/tokentimer-agent/state/config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`.
+2. Add the directory to `/opt/tokentimer-agent/state/config.json` under a name you choose, and allow that name. Keep your other settings, and keep this directory out of `policy.allowedPaths`. If your file already has a `policy` or `acmeWebroots` block, add only the missing lines inside it. Never add a second block with the same name: the agent uses the last one and ignores your earlier settings.
 
    ```json
    {
