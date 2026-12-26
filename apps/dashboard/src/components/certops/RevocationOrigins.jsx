@@ -199,7 +199,9 @@ function ChangeInstructions({ agent, plan }) {
         </StatusPanel>
       ) : null}
       <Text fontSize='sm'>
-        1. On {agentLabel(agent)}, keep a copy of the configuration file.
+        1. On {agentLabel(agent)}, keep a copy of the configuration file. Skip
+        this step if the agent does not run: the copy must be a version that
+        works.
       </Text>
       <CopyBlock
         label={`Copy the file${shell}`}

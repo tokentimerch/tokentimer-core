@@ -49,7 +49,8 @@ certificate, and administrator access to the agent host.
 3. Select the addresses you recognize. This also turns on **Check revocation on
    this agent**. The console prepares the setting and the commands of the next
    steps for this agent.
-4. On the agent host, keep a copy of the configuration file.
+4. On the agent host, keep a copy of the configuration file. Skip this step if
+   the agent does not run: the copy must be a version that works.
 
    Linux:
 

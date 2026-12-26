@@ -111,6 +111,10 @@ const guide = readFileSync(
   'utf8'
 );
 
+// Copying a broken file over the copy would lose the only version that works.
+const COPY_STEP =
+  'keep a copy of the configuration file. Skip this step if the agent does not run: the copy must be a version that works.';
+
 beforeEach(() => {
   get.mockReset();
 });
@@ -475,6 +479,7 @@ describe('RevocationOriginsPanel', () => {
     );
     const change = screen.getByTestId('revocation-change');
     const steps = [
+      COPY_STEP,
       agentConfigCopyCommandFor(os),
       agentConfigPathFor(os),
       'Already in the file:',
@@ -508,6 +513,7 @@ describe('RevocationOriginsPanel', () => {
         selected: allowedOrigins,
       }).setting
     ).toBe(example);
+    expect(guide.replace(/\s+/g, ' ')).toContain(COPY_STEP);
     for (const os of ['linux', 'windows'])
       for (const command of [
         agentConfigCopyCommandFor(os),
