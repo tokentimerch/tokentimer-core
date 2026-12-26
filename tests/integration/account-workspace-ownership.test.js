@@ -90,6 +90,39 @@ describe("Account deletion and workspaces shared with other people", () => {
     });
   });
 
+  it("revokes only the departing user's assistant connections across workspaces", async () => {
+    const connections = require("../../apps/api/services/operator/connections");
+    const first = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
+    const second = await createWorkspace(creator, [[creator, "viewer"], [colleague, "viewer"]]);
+    const issue = (workspaceId, userId) => connections.createConnection({
+      workspaceId, userId, name: "Test assistant", roleCeiling: "viewer",
+      scopes: ["mcp:identity:read"], noExpiry: true,
+    });
+    const own = await issue(first, creator.id);
+    const other = await issue(second, creator.id);
+    const kept = await issue(first, colleague.id);
+    const valid = async ({ plaintextCredential }) =>
+      (await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid;
+    expect(await valid(own)).to.equal(true);
+    expect(await valid(other)).to.equal(true);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    expect(await valid(own)).to.equal(false);
+    expect(await valid(other)).to.equal(false);
+    expect(await valid(kept)).to.equal(true);
+    const { rows } = await TestUtils.execQuery(
+      "SELECT status, revoked_at, revoked_by FROM operator_connections WHERE user_id = $1",
+      [creator.id],
+    );
+    expect(rows).to.have.length(2);
+    for (const row of rows) {
+      expect(row.status).to.equal("revoked");
+      expect(row.revoked_at).to.be.ok;
+      expect(row.revoked_by).to.equal(creator.id);
+    }
+  });
+
   it("never makes a manager or viewer the creator of a workspace without an admin", async () => {
     const managed = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
     const viewed = await createWorkspace(creator, [[colleague, "viewer"]]);

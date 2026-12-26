@@ -6,18 +6,38 @@
 "use strict";
 
 const childProcess = require("node:child_process");
+const fs = require("node:fs");
 
 const KILLED_OUTSIDE = "the command was killed (SIGKILL) before it finished, usually because the agent service reached its memory limit; see the agent journal";
 
 /**
- * acme.sh 3.1.2 leaves its home folder unquoted in the curl command it builds, so a
- * space in that path (as in "C:\Program Files") breaks every request. Start it in
- * that folder and name it "." instead: same files, same permissions, no space.
+ * acme.sh 3.1.2 and 3.1.3 pass an unquoted home path to curl. Run in
+ * that directory with "." as the home. From 3.1.4 the client checks
+ * the absolute path itself and rejects spaces before making a request.
  */
 function withoutSpacesInAcmeHome(argv, env) {
   const home = env?.LE_CONFIG_HOME;
   if (!home || !/\s/.test(home) || !argv.includes(home)) return {argv, env};
   return {argv: argv.map(value => value === home ? "." : value), env: {...env, LE_CONFIG_HOME: "."}, cwd: home};
+}
+
+// A missing cwd and a missing executable both yield ENOENT. A raw spawn
+// error can include the whole command line, including account credentials.
+function launchDiagnostic(error, cwd) {
+  if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+    if (cwd) {
+      try {
+        if (!fs.statSync(cwd).isDirectory()) return "The acme.sh home under the agent state directory is not a directory.";
+      } catch {
+        return "Cannot open the acme.sh home. Check acme/acme.sh under the agent state directory.";
+      }
+    }
+    return "ACME executable not found. Check the command profile and its interpreter.";
+  }
+  if (error?.code === "EPERM" || error?.code === "EACCES") {
+    return "Access denied starting the ACME client. Check the service account's permissions.";
+  }
+  return "";
 }
 
 /** Run one allowlisted command without a shell or inherited agent secrets.
@@ -74,6 +94,7 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
       clearTimeout(killTimer);
       clearTimeout(deadlineTimer);
       signal?.removeEventListener("abort", abort);
+      if (error && !stdout && !stderr) stderr = launchDiagnostic(error, cwd);
       resolve({exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr, execError: error || null});
     }
 
