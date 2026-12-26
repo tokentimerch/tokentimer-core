@@ -14,6 +14,7 @@ import {
   Tr,
   useColorModeValue,
 } from '@chakra-ui/react';
+import { useIsSystemAdmin } from '../../utils/SessionContext.js';
 const states = {
   success: ['Succeeded', 'green'],
   partial: ['Partial', 'orange'],
@@ -51,6 +52,7 @@ export default function AutoSyncRecentRuns({
   onLoadEarlier,
 }) {
   const muted = useColorModeValue('gray.600', 'gray.400');
+  const isSystemAdmin = useIsSystemAdmin();
   const [expandedRun, setExpandedRun] = useState(null);
   const [page, setPage] = useState(0);
   const [pageError, setPageError] = useState('');
@@ -216,9 +218,10 @@ export default function AutoSyncRecentRuns({
                           </Text>
                           {recoveryActions[run.status] ? (
                             <Text fontSize='sm' mt={2}>
-                              {recoveryActions[run.status]} Share the Run ID
-                              with your administrator to find this run in the
-                              worker logs.
+                              {recoveryActions[run.status]}{' '}
+                              {isSystemAdmin
+                                ? 'Search the worker logs for the Run ID.'
+                                : 'Share the Run ID with your administrator to find this run in the worker logs.'}
                             </Text>
                           ) : null}
                           <Text fontSize='sm'>

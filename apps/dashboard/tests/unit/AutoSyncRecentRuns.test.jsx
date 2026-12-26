@@ -8,6 +8,7 @@ import {
 } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import AutoSyncRecentRuns from '../../src/components/imports/AutoSyncRecentRuns.jsx';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 afterEach(cleanup);
 const run = {
   run_id: 'run',
@@ -48,6 +49,19 @@ it.each(['schedule', 'scheduled'])(
     ).toHaveTextContent('Share the Run ID with your administrator');
   }
 );
+it('sends a System admin to the worker logs for a failed run', () => {
+  render(
+    <ChakraProvider>
+      <SessionContext.Provider value={{ isAdmin: true }}>
+        <AutoSyncRecentRuns runs={[{ ...run, status: 'failed' }]} />
+      </SessionContext.Provider>
+    </ChakraProvider>
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
+  expect(
+    screen.getByText(/Review provider access, saved credentials/)
+  ).toHaveTextContent('Search the worker logs for the Run ID.');
+});
 it('shows a recovery action for a failed run without a saved error', () => {
   render(
     <ChakraProvider>

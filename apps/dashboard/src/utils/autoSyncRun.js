@@ -97,17 +97,17 @@ export function unfinishedAutoSyncRequest(config, runs) {
     : null;
 }
 
-export function autoSyncWorkerAdvice(isAdmin) {
-  return isAdmin
+export function autoSyncWorkerAdvice(isSystemAdmin) {
+  return isSystemAdmin
     ? 'Check that the auto-sync worker is running.'
     : 'Ask your administrator to check the auto-sync worker.';
 }
 
-export function autoSyncProgressText({ phase, delayed }, isAdmin) {
+export function autoSyncProgressText({ phase, delayed }, isSystemAdmin) {
   if (phase === 'running') return 'Sync running';
   if (phase === 'queued')
     return 'Sync queued. It starts when the current run finishes.';
   return delayed
-    ? `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${autoSyncWorkerAdvice(isAdmin)}`
+    ? `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${autoSyncWorkerAdvice(isSystemAdmin)}`
     : 'Starting sync…';
 }

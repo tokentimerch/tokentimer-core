@@ -21,6 +21,7 @@ import apiClient, {
 } from '../../src/utils/apiClient';
 import { IMPORT_DOCS } from '../../src/utils/docsUrls.js';
 import { showWarning } from '../../src/utils/toast.js';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
 const { apiGetMock, apiDeleteMock, gitlabFormProps, githubFormProps, wsCtx } =
   vi.hoisted(() => ({
@@ -468,14 +469,27 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
   }, 15000);
 
   it.each([
-    ['admin', 'Check that the auto-sync worker is running.'],
     [
+      'a workspace manager',
       'workspace_manager',
+      false,
       'Ask your administrator to check the auto-sync worker.',
     ],
+    [
+      'a workspace admin',
+      'admin',
+      false,
+      'Ask your administrator to check the auto-sync worker.',
+    ],
+    [
+      'a System admin who is a workspace manager',
+      'workspace_manager',
+      true,
+      'Check that the auto-sync worker is running.',
+    ],
   ])(
-    'tells a %s what to do about the worker after 90 seconds without a start',
-    async (role, advice) => {
+    'tells %s what to do about the worker after 90 seconds without a start',
+    async (_name, role, isSystemAdmin, advice) => {
       workspaceAPI.get.mockResolvedValue({ role });
       apiGetMock.mockImplementation(url =>
         Promise.resolve({
@@ -499,11 +513,13 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
         render(
-          renderModal({
-            provider: 'gitlab',
-            integrationSubTab: 'manage',
-            autoSyncConfigId: 'as-gitlab-1',
-          })
+          <SessionContext.Provider value={{ isAdmin: isSystemAdmin }}>
+            {renderModal({
+              provider: 'gitlab',
+              integrationSubTab: 'manage',
+              autoSyncConfigId: 'as-gitlab-1',
+            })}
+          </SessionContext.Provider>
         );
         expect(await screen.findByText('Starting sync…')).toBeVisible();
         await act(() => vi.advanceTimersByTimeAsync(80 * 1000));
