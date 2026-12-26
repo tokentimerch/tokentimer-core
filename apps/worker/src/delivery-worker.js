@@ -115,6 +115,11 @@ function unionWebhookNames(groups) {
   return names;
 }
 
+function noContactsError(alert) {
+  if (alert.token_id && !alert.workspace_id) return "asset_workspace_unavailable";
+  return "NO_CONTACTS_DEFINED: No email, webhook, or WhatsApp contacts are configured in the selected contact group";
+}
+
 function contactGroupAuditFields(assignedIds, resolvedGroups, contactGroups) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
   const replaced = defaultGroupTookOver({
@@ -2059,12 +2064,13 @@ export async function deliveryWorkerJob({
               : null;
           const noContactsRes = await client.query(
             `UPDATE alert_queue
-           SET status = 'failed', attempts = attempts + 1, last_attempt = NOW(), error_message = 'NO_CONTACTS_DEFINED: No email, webhook, or WhatsApp contacts are configured in the selected contact group', updated_at = NOW(), next_attempt_at = $2, delivery_claim_id = NULL
+           SET status = 'failed', attempts = attempts + 1, last_attempt = NOW(), error_message = $4, updated_at = NOW(), next_attempt_at = $2, delivery_claim_id = NULL
            WHERE id = $1 AND delivery_claim_id = $3`,
             [
               alert.id,
               minimalCooldown ? minimalCooldown.toISOString() : null,
               claimId,
+              noContactsError(alert),
             ],
           );
           if (noContactsRes.rowCount === 0) {
