@@ -345,7 +345,7 @@ function RemainingAccessAlert({ access, alertRef, onClose }) {
         </AlertTitle>
         <AlertDescription>
           {names
-            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. If it is no longer needed, open each workspace and remove this person or change their role to Viewer.`
+            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. If it is no longer needed, change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.`
             : 'The API did not say where, usually because it runs an older version than this page.'}{' '}
           <Link
             href={FORMER_SYSTEM_ADMIN_DOCS}

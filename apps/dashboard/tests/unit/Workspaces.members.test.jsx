@@ -281,7 +281,9 @@ describe('system admin switch', () => {
           .getByText(`Pat still has Manager access in ${count}`)
           .closest('[role="alert"]');
         expect(message.textContent).toContain(`${count}${list}`);
-        expect(message.textContent).toContain('change their role to Viewer');
+        expect(message.textContent).toContain(
+          'change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.'
+        );
         expect(within(message).getByRole('link').getAttribute('href')).toBe(
           'https://tokentimer.ch/docs/self-hosted/authentication#review-former-system-administrators'
         );
