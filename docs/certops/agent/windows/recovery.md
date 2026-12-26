@@ -6,7 +6,7 @@ If the server is already registered, follow [Upgrade and uninstall](../operation
 
 ## No heartbeat
 
-If registration or heartbeat fails, check `Get-Service TokenTimerAgent`, the Windows Application log, and the configured URL and workspace. For a private CA or an approved TLS-inspecting proxy, update `caBundlePath` in the existing configuration using [Windows maintenance](../../windows-maintenance.md#edit-configuration-without-losing-identity). Restart and check the original fleet row for an enrolled agent. For a rejected or expired token on a new host, obtain a new one-use token. Redact bootstrap tokens, credentials and keys from support logs.
+If registration or heartbeat fails, check `Get-Service TokenTimerAgent`, `host.log` in the agent configuration directory, and the configured URL and workspace. For a private CA or an approved TLS-inspecting proxy, update `caBundlePath` in the existing configuration using [Windows maintenance](../../windows-maintenance.md#edit-configuration-without-losing-identity). Restart and check the original fleet row for an enrolled agent. For a rejected or expired token on a new host, obtain a new one-use token. Redact bootstrap tokens, credentials and keys from support logs.
 
 [Registration recovery](../configuration/state.md#encrypted-registration-recovery)
 
@@ -32,7 +32,9 @@ The uninstall removes the service and the app. It keeps `state` and `installed-p
 
 Any administrator can run the repair. It refuses another version, another server or another workspace. Options added by hand to the Windows service are not kept. The agent reserves some files and folders for itself: repair keeps them and lists them as `Not checked`, which does not block it.
 
-If a command refuses, keep all files and contact support. Repair needs an agent that registered at least once. If the agent never appeared in **Agents**, run `--uninstall`, delete `C:\Program Files\TokenTimerAgent`, then install again with a new token.
+Repair requires a registered agent and the exact original package. Never uninstall to change versions. Check the URL and workspace before retrying. If a copy was interrupted (`app.staging.*` remains), or a refusal persists, preserve all files and contact [support@tokentimer.ch](mailto:support@tokentimer.ch).
+
+For permanent removal, or to start over after a failed first enrollment, confirm that you no longer need the state or keys. After a successful `--uninstall`, remove the entire `C:\Program Files\TokenTimerAgent` folder. Removing only `state` prevents a fresh installation. Use a new token for a new enrollment.
 
 ## Retained staging or `recovery_required`
 
