@@ -14,6 +14,7 @@ const { untrustedText } = require("./projections");
 const { resolveRenewalPerCaCap } = require("../certops/renewalCapacity");
 const { hashRenewalIntent } = require("./planEffects");
 const { endLapsedWindows } = require("./requestMaintenance");
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
 const { lockAutomationRenewalToken } = require("../automationTokens");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -404,7 +405,7 @@ async function cancelRequest({ client, operator, requestRecordId }) {
             error_code = 'withdrawn_by_requester'
       WHERE workspace_id = $1 AND id = $2
         AND (status = 'pending_approval' OR (status = 'pending' AND approved_at IS NULL))
-      RETURNING id`,
+      RETURNING workspace_id, id AS job_id`,
     [operator.workspaceId, row.job_id],
   );
   if (!cancelled.rows[0]) {
@@ -412,6 +413,7 @@ async function cancelRequest({ client, operator, requestRecordId }) {
     // that anything was prevented.
     throw fail(CODES.NOT_CANCELLABLE, "The request was approved or has already moved beyond the queue");
   }
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(client, cancelled.rows);
   const updated = await client.query(
     `UPDATE operator_action_requests
         SET state_override = 'cancelled', state_reason = 'withdrawn_by_requester', updated_at = NOW()

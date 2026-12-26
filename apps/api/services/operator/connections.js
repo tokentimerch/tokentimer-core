@@ -6,6 +6,7 @@
 // authority calculation. It never reads req/res.
 
 const { pool } = require("../../db/database");
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
 const {
   defineCredentialFamily,
   safeCompareSha256Hex,
@@ -379,9 +380,10 @@ async function cancelUndispatchedJobs(db, { workspaceId, connectionId }) {
       WHERE workspace_id = $1
         AND requested_by_connection_id = $2
         AND status IN ('pending_approval', 'approved', 'pending')
-      RETURNING id`,
+      RETURNING workspace_id, id AS job_id`,
     [workspaceId, connectionId],
   );
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(db, result.rows);
   return result.rowCount || 0;
 }
 
@@ -389,7 +391,21 @@ async function cancelUndispatchedJobs(db, { workspaceId, connectionId }) {
 // authentication takes before authorizing a request, so once this commits no
 // later request can authenticate (ADR-0017).
 async function revokeConnection({ client, workspaceId, connectionId, revokedBy = null }) {
-  const db = client || pool;
+  if (!client || client === pool) {
+    const tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      const result = await revokeConnection({ client: tx, workspaceId, connectionId, revokedBy });
+      await tx.query("COMMIT");
+      return result;
+    } catch (error) {
+      await tx.query("ROLLBACK");
+      throw error;
+    } finally {
+      tx.release();
+    }
+  }
+  const db = client;
   const result = await db.query(
     `UPDATE operator_connections
         SET status = 'revoked', revoked_at = NOW(), revoked_by = $3, updated_at = NOW()
