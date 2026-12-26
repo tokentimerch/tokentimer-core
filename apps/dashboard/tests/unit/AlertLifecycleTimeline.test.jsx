@@ -11,6 +11,7 @@ import AlertLifecycleTimeline, {
   formatAlertLifecycleEventTime,
   groupAlertLifecycleEvents,
 } from '../../src/components/AlertLifecycleTimeline.jsx';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
 const { getAlertTimelineMock, isWorkspaceAdmin } = vi.hoisted(() => ({
   getAlertTimelineMock: vi.fn(),
@@ -201,25 +202,35 @@ describe('AlertLifecycleTimeline', () => {
 
   it.each([
     [
-      'a manager',
+      'a workspace manager',
+      false,
       false,
       'Cause unclear? Share this alert reference with your administrator.',
     ],
     [
-      'an admin',
+      'a workspace admin',
+      false,
       true,
+      'Cause unclear? Share this alert reference with your administrator.',
+    ],
+    [
+      'a System admin who is a workspace manager',
+      true,
+      false,
       'Cause unclear? Search the worker logs for this alert reference.',
     ],
   ])(
     'tells %s where to retry a failed delivery and how to find its cause',
-    async (_name, isAdmin, findCause) => {
-      isWorkspaceAdmin.mockReturnValue(isAdmin);
+    async (_name, isSystemAdmin, isAdminOfWorkspace, findCause) => {
+      isWorkspaceAdmin.mockReturnValue(isAdminOfWorkspace);
       getAlertTimelineMock.mockResolvedValue({
         items: [event({ error_message: null })],
         pagination: { hasMore: false },
       });
       renderTimeline(
-        <AlertLifecycleTimeline tokenId={17} compact showDiagnostics />
+        <SessionContext.Provider value={{ isAdmin: isSystemAdmin }}>
+          <AlertLifecycleTimeline tokenId={17} compact showDiagnostics />
+        </SessionContext.Provider>
       );
       fireEvent.click(
         await screen.findByRole('button', { name: /Delivery failed/ })

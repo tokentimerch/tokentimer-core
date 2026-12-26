@@ -61,7 +61,7 @@ import apiClient, {
 } from '../utils/apiClient';
 import { logger } from '../utils/logger.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
-import { useCertOpsIsWorkspaceAdmin } from './certops/useCertOps.js';
+import { useIsSystemAdmin } from '../utils/SessionContext.js';
 import {
   domainFormatUrl,
   domainSslBadge,
@@ -82,8 +82,6 @@ const ENDPOINT_MONITORS_PAGE_SIZE = 40;
 const DOMAIN_CHECKER_LOOKUP_TIMEOUT_MS = 300_000;
 const DOMAIN_CHECKER_IMPORT_CHUNK_SIZE = 25;
 const DOMAIN_CHECKER_IMPORT_CHUNK_TIMEOUT_MS = 300_000;
-const OUTBOUND_POLICY_RECOVERY =
-  'Ask your administrator to review the server’s outbound policy. Reopen this dialog after the policy changes.';
 
 function isManualCheckBlocked(monitor) {
   return Boolean(
@@ -99,12 +97,12 @@ function hasFailedCheck(monitor) {
 }
 
 function FailedMonitorDetails({ monitor, color }) {
-  const isAdmin = useCertOpsIsWorkspaceAdmin();
+  const isSystemAdmin = useIsSystemAdmin();
   return (
     <Text fontSize='xs' color={color} overflowWrap='anywhere'>
       Monitor reference {monitor.id}. Verify the endpoint is reachable from
       TokenTimer.{' '}
-      {isAdmin
+      {isSystemAdmin
         ? 'Cause unclear? Search the worker logs for this reference.'
         : 'Cause unclear? Share this reference and the check time with your administrator.'}
     </Text>
@@ -228,6 +226,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const mobileCardBg = dashboard.bg.panelHover;
 
   const { workspaceId: ctxWorkspaceId } = useWorkspace();
+  const isSystemAdmin = useIsSystemAdmin();
 
   // Endpoint form state
   const [domainUrl, setDomainUrl] = useState('');
@@ -532,7 +531,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         toast.error(
           [
             'Health check blocked by outbound policy.',
-            'Ask your administrator to review the outbound policy.',
+            isSystemAdmin
+              ? 'Review the outbound policy.'
+              : 'Ask your administrator to review the outbound policy.',
             reference && `Request reference ${reference}.`,
           ]
             .filter(Boolean)
@@ -544,7 +545,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         [
           `${e?.response?.data?.error || 'Health check failed'}.`,
           reference
-            ? 'Share this request reference with your administrator if the error persists.'
+            ? isSystemAdmin
+              ? 'If the error persists, search the API logs for this request reference.'
+              : 'Share this request reference with your administrator if the error persists.'
             : 'Check your connection to TokenTimer, then try again.',
           reference && `Request reference ${reference}.`,
         ]
@@ -1092,7 +1095,10 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                   <Alert status='warning' borderRadius='md' size='sm' mb={3}>
                     <AlertIcon />
                     <AlertDescription fontSize='sm'>
-                      {OUTBOUND_POLICY_RECOVERY}
+                      {isSystemAdmin
+                        ? 'Review the server’s outbound policy.'
+                        : 'Ask your administrator to review the server’s outbound policy.'}{' '}
+                      Reopen this dialog after the policy changes.
                     </AlertDescription>
                   </Alert>
                 )}

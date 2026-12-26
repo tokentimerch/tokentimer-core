@@ -31,7 +31,7 @@ import {
   AlertUpcomingSection,
   formatChannelLabel,
 } from './AlertStateDisplay.jsx';
-import { useCertOpsIsWorkspaceAdmin } from './certops/useCertOps.js';
+import { useIsSystemAdmin } from '../utils/SessionContext.js';
 
 const EVENT_META = {
   threshold_reached: {
@@ -233,7 +233,7 @@ function hasFailedDelivery(event) {
 }
 
 function FailedDeliveryGuidance({ event, color }) {
-  const isAdmin = useCertOpsIsWorkspaceAdmin();
+  const isSystemAdmin = useIsSystemAdmin();
   const params = new URLSearchParams({ workspace: event.workspace_id || '' });
   return (
     <Box color={color} fontSize='xs' wordBreak='break-word'>
@@ -255,7 +255,7 @@ function FailedDeliveryGuidance({ event, color }) {
         </Text>
       ) : null}
       <Text>
-        {isAdmin
+        {isSystemAdmin
           ? 'Cause unclear? Search the worker logs for this alert reference.'
           : 'Cause unclear? Share this alert reference with your administrator.'}
       </Text>

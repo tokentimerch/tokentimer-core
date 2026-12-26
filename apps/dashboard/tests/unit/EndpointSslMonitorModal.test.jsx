@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import EndpointSslMonitorModal from '../../src/components/EndpointSslMonitorModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
 const {
   listMonitors,
@@ -62,20 +63,22 @@ const monitor = {
   last_health_check_at: '2026-11-19T08:00:00Z',
 };
 
-function renderMonitor(overrides, props) {
+function renderMonitor(overrides, props, session = null) {
   listMonitors.mockResolvedValue({
     data: { items: [{ ...monitor, ...overrides }] },
   });
   render(
     <ChakraProvider>
       <DashboardThemeProvider>
-        <EndpointSslMonitorModal
-          isOpen
-          onClose={vi.fn()}
-          contactGroups={[]}
-          TOKEN_CATEGORIES={[]}
-          {...props}
-        />
+        <SessionContext.Provider value={session}>
+          <EndpointSslMonitorModal
+            isOpen
+            onClose={vi.fn()}
+            contactGroups={[]}
+            TOKEN_CATEGORIES={[]}
+            {...props}
+          />
+        </SessionContext.Provider>
       </DashboardThemeProvider>
     </ChakraProvider>
   );
@@ -214,17 +217,33 @@ it.each([
 
 it.each([
   [
-    'a manager',
+    'a workspace manager',
+    false,
     false,
     'Share this reference and the check time with your administrator.',
   ],
-  ['an admin', true, 'Search the worker logs for this reference.'],
+  [
+    'a workspace admin',
+    false,
+    true,
+    'Share this reference and the check time with your administrator.',
+  ],
+  [
+    'a System admin who is a workspace manager',
+    true,
+    false,
+    'Search the worker logs for this reference.',
+  ],
 ])(
   'tells %s how to find why a check failed',
-  async (_name, isAdmin, nextStep) => {
-    isWorkspaceAdmin.mockReturnValue(isAdmin);
+  async (_name, isSystemAdmin, isAdminOfWorkspace, nextStep) => {
+    isWorkspaceAdmin.mockReturnValue(isAdminOfWorkspace);
     breakpoint.mockReturnValue(true);
-    renderMonitor({ last_health_status: 'error' }, { showDiagnostics: true });
+    renderMonitor(
+      { last_health_status: 'error' },
+      { showDiagnostics: true },
+      { isAdmin: isSystemAdmin }
+    );
     expect(
       await screen.findByText(/Monitor reference monitor-1/)
     ).toHaveTextContent(
@@ -245,23 +264,51 @@ it('gives a recovery step when the endpoint check has no HTTP response', async (
   );
 });
 
-it('gives the request reference when the server cannot run the check', async () => {
-  breakpoint.mockReturnValue(true);
-  renderMonitor();
-  postRequest.mockRejectedValueOnce({
-    response: {
-      status: 500,
-      data: { error: 'Health check failed' },
-      headers: { 'x-request-id': requestReference },
-    },
-  });
-  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
-  await waitFor(() =>
-    expect(toastError).toHaveBeenCalledWith(
-      `Health check failed. Share this request reference with your administrator if the error persists. Request reference ${requestReference}.`
-    )
-  );
-});
+it.each([
+  [
+    'server error',
+    false,
+    500,
+    { error: 'Health check failed' },
+    'Health check failed. Share this request reference with your administrator if the error persists.',
+  ],
+  [
+    'server error',
+    true,
+    500,
+    { error: 'Health check failed' },
+    'Health check failed. If the error persists, search the API logs for this request reference.',
+  ],
+  [
+    'outbound policy',
+    false,
+    403,
+    { code: 'OUTBOUND_POLICY_DENIED' },
+    'Health check blocked by outbound policy. Ask your administrator to review the outbound policy.',
+  ],
+  [
+    'outbound policy',
+    true,
+    403,
+    { code: 'OUTBOUND_POLICY_DENIED' },
+    'Health check blocked by outbound policy. Review the outbound policy.',
+  ],
+])(
+  'gives the request reference and the next step after a %s (System admin: %s)',
+  async (_cause, isSystemAdmin, status, data, advice) => {
+    breakpoint.mockReturnValue(true);
+    renderMonitor({}, {}, { isAdmin: isSystemAdmin });
+    postRequest.mockRejectedValueOnce({
+      response: { status, data, headers: { 'x-request-id': requestReference } },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        `${advice} Request reference ${requestReference}.`
+      )
+    );
+  }
+);
 
 it.each([
   ['completed', '3 endpoint monitors blocked by outbound policy.'],
