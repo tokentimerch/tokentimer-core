@@ -73,17 +73,36 @@ function isAcmeStoreEnrollmentJob(job) {
 // The caller owns the job row and has recorded a pre-execution terminal
 // decision. Keep the frozen request for idempotent replay and audit history.
 async function cancelUnstartedAcmeStoreEnrollmentTx({ client, workspaceId, jobId }) {
+  const closed = await closeUnstartedEnrollments(client, [{ workspace_id: workspaceId, job_id: jobId }], false);
+  return closed === 1;
+}
+
+// Bulk cancellations and old queues have no live claim lock or operator
+// decision about prior attempts. Only release orders with no claim history.
+function releaseUnclaimedAcmeStoreEnrollmentsTx(client, jobs) {
+  if (!jobs.length) return 0;
+  return closeUnstartedEnrollments(client, jobs, true);
+}
+
+async function closeUnstartedEnrollments(client, jobs, requireUnclaimed) {
   transaction(client);
   const result = await client.query(`WITH unstarted AS (
     SELECT e.id FROM certops_acme_store_enrollments e
     JOIN certificate_jobs j ON j.workspace_id=e.workspace_id AND j.id=e.original_job_id
-    WHERE e.workspace_id=$1::uuid AND e.current_job_id=$2::uuid
-      AND e.current_job_id=e.original_job_id AND e.state='keygen_intent'
+    JOIN unnest($1::uuid[], $2::uuid[]) AS ended(workspace_id, job_id)
+      ON (ended.workspace_id,ended.job_id)=(e.workspace_id,e.current_job_id)
+    WHERE e.current_job_id=e.original_job_id AND e.state='keygen_intent'
       AND j.operation IN ('issue','renew') AND j.enrollment_id IS NULL AND j.mode='real'
       AND j.payload->'target'->>'type'='windows-cert-store'
       AND j.subject_type='managed_certificate' AND j.subject_id=e.certificate_id::text
       AND j.assigned_agent_id=e.agent_id AND j.status IN ('cancelled','rejected')
       AND j.lease_renewed_at IS NULL AND j.needs_operator_reconciliation IS NOT TRUE
+      AND (NOT $3::boolean OR (
+        j.attempt_count=0 AND j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL
+        AND j.lease_expires_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM certops_consumed_nonces n
+          WHERE (n.workspace_id,n.job_id)=(j.workspace_id,j.id))
+      ))
       AND e.csr_sha256 IS NULL AND e.csr_spki_sha256 IS NULL
       AND e.fingerprint_sha256 IS NULL AND e.order_reference_sha256 IS NULL
       AND NOT EXISTS (SELECT 1 FROM certificate_evidence ev
@@ -93,8 +112,9 @@ async function cancelUnstartedAcmeStoreEnrollmentTx({ client, workspaceId, jobId
     FOR UPDATE OF e SKIP LOCKED
   )
   UPDATE certops_acme_store_enrollments e SET state='cancelled_no_effect',updated_at=NOW()
-  FROM unstarted WHERE e.id=unstarted.id`, [workspaceId, jobId]);
-  return result.rowCount === 1;
+  FROM unstarted WHERE e.id=unstarted.id`,
+  [jobs.map(job => job.workspace_id), jobs.map(job => job.job_id), requireUnclaimed]);
+  return result.rowCount;
 }
 
 async function applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId, authenticatedAgentRowId, claimId, receiptId, evidence }) {
@@ -304,4 +324,4 @@ async function reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId, agentI
     metadata: { enrollmentId: rows[0].enrollment_id, originalJobId: rows[0].original_job_id, reconciliationJobId: jobId } });
 }
 
-module.exports = { createAcmeStoreEnrollmentTx, isAcmeStoreEnrollmentJob, cancelUnstartedAcmeStoreEnrollmentTx, applyAcmeStoreReceiptTx, loadAcmeStoreBindingTx, lookupAcmeStoreRecoveryByJob, continueAcmeStoreEnrollmentTx, reconcileAcmeStoreRecoveryTx };
+module.exports = { createAcmeStoreEnrollmentTx, isAcmeStoreEnrollmentJob, cancelUnstartedAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx, applyAcmeStoreReceiptTx, loadAcmeStoreBindingTx, lookupAcmeStoreRecoveryByJob, continueAcmeStoreEnrollmentTx, reconcileAcmeStoreRecoveryTx };
