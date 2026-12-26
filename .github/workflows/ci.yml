@@ -255,11 +255,13 @@ jobs:
         run: pnpm run test:unit
 
       - name: Verify Windows release archive repacking
-        run: python3 scripts/windows-release-artifact-binding.test.py StandardRepackTests PilotRepackTests -v
+        run: python3 scripts/windows-release-artifact-binding.test.py -v
 
       - name: Test the Windows package with bundled Node.js and its publication lock
         run: >-
           node --test
+          scripts/check-agent-signing-handoff.test.js
+          scripts/windows-signing-targets.test.cjs
           scripts/windows-bundle.test.js
           scripts/windows-node-pins.test.js
           scripts/windows-bundle-control-plane.test.js
@@ -1273,6 +1275,10 @@ jobs:
           if (-not $?) { throw 'Synthetic installer policy failed in Windows PowerShell' }
           pwsh -NoProfile -NonInteractive -File ./scripts/certops-installer-fresh.test.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer policy failed in PowerShell 7' }
+      - name: Check Windows inventory publisher policy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-inventory-policy.test.ps1
       - name: Check the published verification of the Windows package
         if: runner.os == 'Windows'
         shell: powershell

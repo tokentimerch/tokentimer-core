@@ -80,7 +80,7 @@ to `main` during these steps:
    Unblock-File .\windows-bundle-acceptance.ps1, .\windows-bundle-control-plane.js
    $env:TT_WINDOWS_BUNDLE_DISPOSABLE_HOST = '1'
    powershell -ExecutionPolicy RemoteSigned -File .\windows-bundle-acceptance.ps1 -CandidateDirectory .\candidate -Version X.Y.Z -SourceCommit <sha> -ReportPath .\windows-2019.json
-   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\windows-2019.json")) | Set-Content .\windows-2019.txt
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\windows-2019.json")) | Set-Content -NoNewline -Encoding ascii .\windows-2019.txt
    ```
 
    The test must end with `== Report: passed`. Delete the machine afterwards.
