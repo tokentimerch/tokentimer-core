@@ -9,9 +9,31 @@ const {
   buildDeliveryState,
   countWorkspaceAlertEligibility,
   enrichTokenWithAlertStateBestEffort,
+  loadAlertStates,
+  loadEligibilityOnlyStates,
 } = require("../../apps/api/services/alertEligibility");
 
 describe("workspace eligibility summary", () => {
+  it("keeps configured webhooks available in both self-hosted views", async () => {
+    const asset = eligibleAsset({
+      token_id: 1,
+      workspace_plan: "oss",
+      settings_workspace_id: "local",
+      contact_groups: [{ id: "ops", webhook_names: ["pager"] }],
+      webhook_urls: [{ name: "pager", url: "https://example.test/hook" }],
+    });
+    const queryable = {
+      async query(sql) {
+        assert.match(sql, /FROM tokens t/);
+        return { rows: [asset] };
+      },
+    };
+    for (const load of [loadAlertStates, loadEligibilityOnlyStates]) {
+      const states = await load([1], { queryable, referenceDate: REFERENCE_DATE });
+      assert.deepEqual(states.get("1").eligibility.eligible_channels, ["webhooks"]);
+    }
+  });
+
   it("counts the whole workspace via the shared evaluator, not a page", async () => {
     const calls = [];
     const queryable = {

@@ -1693,17 +1693,17 @@ export async function deliveryWorkerJob({
       const alertsRes = await client.query(
         `SELECT 
          aq.*, 
-         COALESCE(w.created_by, wf.created_by, wj.created_by, aq.user_id) AS owner_user_id,
+         COALESCE(w.created_by, aq.user_id) AS owner_user_id,
          u.email AS owner_email,
-         COALESCE(ws.webhook_urls, wsf.webhook_urls, wjj.webhook_urls) AS webhook_urls,
-         COALESCE(ws.contact_groups, wsf.contact_groups, wjj.contact_groups) AS contact_groups,
-         COALESCE(ws.default_contact_group_id, wsf.default_contact_group_id, wjj.default_contact_group_id) AS default_contact_group_id,
-         COALESCE(ws.alert_thresholds, wsf.alert_thresholds, wjj.alert_thresholds) AS alert_thresholds,
-         COALESCE(ws.email_alerts_enabled, wsf.email_alerts_enabled, wjj.email_alerts_enabled) AS email_alerts_enabled,
-         COALESCE(ws.delivery_window_start, wsf.delivery_window_start, wjj.delivery_window_start) AS delivery_window_start,
-         COALESCE(ws.delivery_window_end, wsf.delivery_window_end, wjj.delivery_window_end) AS delivery_window_end,
-         COALESCE(ws.delivery_window_tz, wsf.delivery_window_tz, wjj.delivery_window_tz) AS delivery_window_tz,
-         COALESCE(ws.webhooks_alerts_enabled, wsf.webhooks_alerts_enabled, wjj.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
+         ws.webhook_urls AS webhook_urls,
+         ws.contact_groups AS contact_groups,
+         ws.default_contact_group_id AS default_contact_group_id,
+         ws.alert_thresholds AS alert_thresholds,
+         ws.email_alerts_enabled AS email_alerts_enabled,
+         ws.delivery_window_start AS delivery_window_start,
+         ws.delivery_window_end AS delivery_window_end,
+         ws.delivery_window_tz AS delivery_window_tz,
+         COALESCE(ws.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
          t.name, t.type, t.category, t.expiration::date AS expiration,
          CASE WHEN t.source_dimensions->>'kvDeadline' = 'rotation_policy'
               THEN t.source_dimensions->'kvRotation'->>'dateSource' END AS rotation_date_source,
@@ -1716,44 +1716,27 @@ export async function deliveryWorkerJob({
            WHEN aq.token_id IS NOT NULL THEN COALESCE(token_groups.assigned_ids, ARRAY[]::text[])
            ELSE COALESCE(agent_groups.assigned_ids, ARRAY[]::text[])
          END AS assigned_ids,
-         COALESCE(t.workspace_id, ca.workspace_id, ${alertEligibility.resolvedTokenWorkspaceSql("t")}) AS workspace_id,
-         COALESCE(w.name, wf.name, wj.name) AS workspace_name
+         w.id AS workspace_id,
+         w.name AS workspace_name
        FROM alert_queue aq
        LEFT JOIN tokens t ON t.id = aq.token_id
        LEFT JOIN certops_agents ca ON ca.id = aq.certops_agent_id
-       LEFT JOIN workspaces w ON w.id = COALESCE(t.workspace_id, ca.workspace_id)
-       LEFT JOIN LATERAL (
-         SELECT w2.*
-         FROM workspaces w2
-         WHERE w2.created_by = t.user_id
-         ORDER BY w2.created_at ASC
-         LIMIT 1
-       ) wf ON TRUE
-       LEFT JOIN LATERAL (
-         SELECT w3.*
-         FROM workspaces w3
-         JOIN workspace_memberships wm3 ON wm3.workspace_id = w3.id AND wm3.user_id = t.user_id
-         WHERE wm3.role IN ('admin','workspace_manager')
-         ORDER BY w3.created_at ASC
-         LIMIT 1
-       ) wj ON TRUE
-       LEFT JOIN users u ON u.id = COALESCE(w.created_by, wf.created_by, wj.created_by, aq.user_id)
+       LEFT JOIN workspaces w ON w.id = COALESCE(t.workspace_id, ca.workspace_id, ${alertEligibility.resolvedTokenWorkspaceSql("t")})
+       LEFT JOIN users u ON u.id = COALESCE(w.created_by, aq.user_id)
        LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
-       LEFT JOIN workspace_settings wsf ON wsf.workspace_id = wf.id
-       LEFT JOIN workspace_settings wjj ON wjj.workspace_id = wj.id
        LEFT JOIN LATERAL (
          SELECT COALESCE(array_agg(tcg.contact_group_id), ARRAY[]::text[]) AS assigned_ids
          FROM token_contact_groups tcg
          WHERE aq.token_id IS NOT NULL
            AND tcg.token_id = aq.token_id
-           AND tcg.workspace_id = COALESCE(t.workspace_id, ca.workspace_id)
+           AND tcg.workspace_id = w.id
        ) token_groups ON TRUE
        LEFT JOIN LATERAL (
          SELECT COALESCE(array_agg(acg.contact_group_id), ARRAY[]::text[]) AS assigned_ids
          FROM certops_agent_contact_groups acg
          WHERE aq.certops_agent_id IS NOT NULL
            AND acg.agent_id = aq.certops_agent_id
-           AND acg.workspace_id = COALESCE(t.workspace_id, ca.workspace_id)
+           AND acg.workspace_id = w.id
        ) agent_groups ON TRUE
         WHERE aq.status IN ('pending', 'failed', 'partial') 
          AND aq.due_date <= CURRENT_DATE

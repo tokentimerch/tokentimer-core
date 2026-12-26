@@ -250,6 +250,44 @@ describe("Contact groups that cannot alert anybody", function () {
     );
   }
 
+  it("keeps a missing default local when one owner has multiple workspaces", async () => {
+    // The oldest workspace has a default whose id also exists here.
+    const other = await scenario("older", {
+      team: { emails: ["older-team"] },
+      fallback: { emails: ["older-default"] },
+    });
+    await TestUtils.execQuery(
+      "UPDATE workspaces SET created_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+      [other.workspaceId],
+    );
+    const s = await scenario("isolated", {
+      team: { emails: ["original"] },
+      fallback: { emails: ["not-selected"] },
+    });
+
+    // A pending alert must use the current settings at delivery too.
+    await queue();
+    expect((await alerts(s)).map((a) => a.status)).to.deep.equal(["pending"]);
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET default_contact_group_id = NULL WHERE workspace_id = $1",
+      [s.workspaceId],
+    );
+    expect((await eligibility(s)).status).to.equal("blocked");
+    await deliver();
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal([]);
+    expect((await alerts(s)).some((a) => a.status === "sent")).to.equal(false);
+    expect(mailedTo(other)).to.deep.equal(["older-team"]);
+
+    // Restoring the original group lets the pending delivery finish.
+    await setGroup(s, "team", { email_contact_ids: s.groups[0].email_contact_ids });
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["original"]);
+  });
+
   it("sends once to the default group, warns, and returns to the repaired group", async () => {
     const s = await scenario("emptied", {
       team: { emails: ["leaver"] },

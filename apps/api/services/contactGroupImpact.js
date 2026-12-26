@@ -3,6 +3,7 @@
 const {
   unreachableContactGroups,
 } = require("../../../packages/recipient-verification/groupReach");
+const { planAllowsWebhooks } = require("./planLimits");
 
 /**
  * Contact groups that a removal leaves without anybody to alert, with the
@@ -15,15 +16,17 @@ async function contactGroupRemovalImpact(
   { workspaceId, contactId = null, webhookName = null },
 ) {
   const { rows } = await queryable.query(
-    `SELECT contact_groups, default_contact_group_id, webhook_urls,
-            email_alerts_enabled
-       FROM workspace_settings WHERE workspace_id = $1`,
+    `SELECT ws.contact_groups, ws.default_contact_group_id, ws.webhook_urls,
+            ws.email_alerts_enabled, w.plan
+       FROM workspace_settings ws
+       JOIN workspaces w ON w.id = ws.workspace_id
+      WHERE ws.workspace_id = $1`,
     [workspaceId],
   );
   const settings = rows[0] || {};
   const list = (value) => (Array.isArray(value) ? value : []);
   const groups = list(settings.contact_groups).filter((g) => g?.id != null);
-  const webhooks = list(settings.webhook_urls);
+  const webhooks = planAllowsWebhooks(settings.plan) ? list(settings.webhook_urls) : [];
   const without = (ids) =>
     list(ids).filter(
       (id) => String(id).toLowerCase() !== String(contactId).toLowerCase(),

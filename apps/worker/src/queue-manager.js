@@ -199,47 +199,30 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
          t.created_at,
          t.imported_at,
          t.name AS token_name,
-         COALESCE(t.workspace_id, wf.id, wj.id) AS workspace_id,
-         COALESCE(w.name, wf.name, wj.name) AS workspace_name,
+         w.id AS workspace_id,
+         w.name AS workspace_name,
          t.expiration::date AS expiration,
          COALESCE(assigned_groups.assigned_ids, ARRAY[]::text[]) AS assigned_ids,
-         COALESCE(w.created_by, wf.created_by, wj.created_by, t.user_id) AS owner_user_id,
+         COALESCE(w.created_by, t.user_id) AS owner_user_id,
          u.email AS owner_email,
-         COALESCE(ws.alert_thresholds, wsf.alert_thresholds, wjj.alert_thresholds) AS alert_thresholds,
-         COALESCE(ws.webhook_urls, wsf.webhook_urls, wjj.webhook_urls) AS webhook_urls,
-         COALESCE(ws.contact_groups, wsf.contact_groups, wjj.contact_groups) AS contact_groups,
-         COALESCE(ws.default_contact_group_id, wsf.default_contact_group_id, wjj.default_contact_group_id) AS default_contact_group_id,
-         COALESCE(ws.email_alerts_enabled, wsf.email_alerts_enabled, wjj.email_alerts_enabled) AS ws_email_alerts_enabled,
-         COALESCE(ws.webhooks_alerts_enabled, wsf.webhooks_alerts_enabled, wjj.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
-         COALESCE(ws.delivery_window_start, wsf.delivery_window_start, wjj.delivery_window_start) AS delivery_window_start,
-         COALESCE(ws.delivery_window_end, wsf.delivery_window_end, wjj.delivery_window_end) AS delivery_window_end,
-         COALESCE(ws.delivery_window_tz, wsf.delivery_window_tz, wjj.delivery_window_tz) AS delivery_window_tz,
+         ws.alert_thresholds AS alert_thresholds,
+         ws.webhook_urls AS webhook_urls,
+         ws.contact_groups AS contact_groups,
+         ws.default_contact_group_id AS default_contact_group_id,
+         ws.email_alerts_enabled AS ws_email_alerts_enabled,
+         COALESCE(ws.webhooks_alerts_enabled, FALSE) AS webhooks_alerts_enabled,
+         ws.delivery_window_start AS delivery_window_start,
+         ws.delivery_window_end AS delivery_window_end,
+         ws.delivery_window_tz AS delivery_window_tz,
          t.cert_lifecycle_status
        FROM tokens t
-       LEFT JOIN workspaces w ON w.id = t.workspace_id
-       LEFT JOIN LATERAL (
-         SELECT w2.*
-         FROM workspaces w2
-         WHERE w2.created_by = t.user_id
-         ORDER BY w2.created_at ASC
-         LIMIT 1
-       ) wf ON TRUE
-       LEFT JOIN LATERAL (
-         SELECT w3.*
-         FROM workspaces w3
-         JOIN workspace_memberships wm3 ON wm3.workspace_id = w3.id AND wm3.user_id = t.user_id
-         WHERE wm3.role IN ('admin','workspace_manager')
-         ORDER BY w3.created_at ASC
-         LIMIT 1
-       ) wj ON TRUE
+       LEFT JOIN workspaces w ON w.id = ${alertEligibility.resolvedTokenWorkspaceSql("t")}
        LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
-       LEFT JOIN workspace_settings wsf ON wsf.workspace_id = wf.id
-       LEFT JOIN workspace_settings wjj ON wjj.workspace_id = wj.id
-       LEFT JOIN users u ON u.id = COALESCE(w.created_by, wf.created_by, wj.created_by, t.user_id)
+       LEFT JOIN users u ON u.id = COALESCE(w.created_by, t.user_id)
        LEFT JOIN LATERAL (
          SELECT COALESCE(array_agg(tcg.contact_group_id), ARRAY[]::text[]) AS assigned_ids
          FROM token_contact_groups tcg
-         WHERE tcg.token_id = t.id AND tcg.workspace_id = t.workspace_id
+         WHERE tcg.token_id = t.id AND tcg.workspace_id = w.id
        ) assigned_groups ON TRUE
        WHERE t.expiration IS NOT NULL
          AND (t.source_dimensions->>'kvDeadline') IS DISTINCT FROM 'needed'`,
