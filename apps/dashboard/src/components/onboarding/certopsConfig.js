@@ -431,6 +431,13 @@ export function agentConfigCopyCommandFor(os) {
     : `sudo cp -p ${path} ${path}.bak`;
 }
 
+export function agentConfigRestoreCommandFor(os) {
+  const path = agentConfigPathFor(os);
+  return os === 'windows'
+    ? `Copy-Item ${path}.bak ${path}`
+    : `sudo cp -p ${path}.bak ${path}`;
+}
+
 /**
  * Shows whether the agent stayed up, and its last log lines. A restart command
  * succeeds even when the agent then refuses its file, so this waits first.

@@ -25,6 +25,7 @@ import {
   agentCheckCommandFor,
   agentConfigCopyCommandFor,
   agentConfigPathFor,
+  agentConfigRestoreCommandFor,
   agentRestartCommandFor,
 } from '../../src/components/onboarding/certopsConfig.js';
 import {
@@ -425,7 +426,7 @@ describe('RevocationOriginsPanel', () => {
     refresh();
     await screen.findByText(/^No new report since /);
     expect(
-      screen.getByText(/repeat step 4: an error in the file keeps the agent/)
+      screen.getByText(/may keep the agent stopped: repeat step 4/)
     ).toBeTruthy();
     expect(address().checked).toBe(true);
     expect(block().observedRevocation.allowedOrigins).toEqual([ORIGIN]);
@@ -480,7 +481,9 @@ describe('RevocationOriginsPanel', () => {
       'Not in the file:',
       agentRestartCommandFor(os),
       agentCheckCommandFor(os),
-      `Expect ${running}. Any other state, such as ${stopped}, means`,
+      `${running}: the agent runs. Its log may still show older errors.`,
+      `Any other state, such as ${stopped}:`,
+      agentConfigRestoreCommandFor(os),
       'scans its certificates when it starts',
     ].map(text => {
       expect(change).toHaveTextContent(text);
@@ -509,6 +512,7 @@ describe('RevocationOriginsPanel', () => {
       for (const command of [
         agentConfigCopyCommandFor(os),
         agentConfigPathFor(os),
+        agentConfigRestoreCommandFor(os),
         agentRestartCommandFor(os),
         agentCheckCommandFor(os),
       ])
@@ -546,6 +550,74 @@ describe('CertificateRevocationSection', () => {
     expect(get).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Review addresses' }));
     await screen.findByTestId('revocation-origins');
+  });
+
+  it('says how to turn the checks on again for approved addresses', async () => {
+    answer(
+      agent({
+        monitoring: 'disabled',
+        approvedOriginCount: 1,
+        origins: [origin({ approval: 'approved' })],
+      })
+    );
+    show(
+      <CertificateRevocationSection
+        certificate={{
+          ...certificate,
+          observedRevocation: { verdict: 'disabled' },
+        }}
+        workspaceId='w1'
+        canManage
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Review addresses' }));
+    const address = await screen.findByRole('checkbox', {
+      name: /crl\.internal/,
+    });
+    // Nothing is left to approve, so the advice must name the switch.
+    expect(address.checked).toBe(true);
+    expect(screen.queryByTestId('revocation-change')).toBeNull();
+    const name = 'Check revocation on this agent';
+    expect(screen.getByTestId('revocation-check')).toHaveTextContent(
+      `Select Review addresses, then turn on ${name}.`
+    );
+    expect(guide).toContain(
+      `Select **Review addresses** and turn on **${name}**.`
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name }));
+    expect(screen.getByTestId('revocation-change')).toHaveTextContent(
+      'Turns on revocation checks'
+    );
+    expect(block().observedRevocation).toEqual({
+      enabled: true,
+      allowedOrigins: [ORIGIN],
+    });
+  });
+
+  it.each([
+    ['revoked', 'Revoked'],
+    ['issuer_revoked', 'CA revoked'],
+    ['good', 'Revocation checked'],
+  ])('gives the result and its time for a %s verdict', (verdict, label) => {
+    const checkedAt = new Date(Date.now() - 3600000).toISOString();
+    show(
+      <CertificateRevocationSection
+        certificate={{
+          ...certificate,
+          observedRevocation: {
+            verdict,
+            chainStatus: 'valid',
+            checkedAt,
+            validUntil: new Date(Date.now() + 3600000).toISOString(),
+          },
+        }}
+        workspaceId='w1'
+        canManage
+      />
+    );
+    const section = screen.getByTestId('revocation-check');
+    expect(within(section).getByText(label)).toBeTruthy();
+    expect(section).toHaveTextContent(`Checked: ${formatDateTime(checkedAt)}.`);
   });
 
   it('tells a viewer the reason without requesting addresses', () => {

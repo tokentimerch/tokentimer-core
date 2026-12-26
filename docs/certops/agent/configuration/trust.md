@@ -68,8 +68,8 @@ certificate, and administrator access to the agent host.
      its other settings, and any approved address that the console counts but
      cannot list. Do not add a second `observedRevocation`: the agent uses only
      the last one.
-   - **Not in the file:** paste the whole setting on a new line, directly after
-     the first `{`.
+   - **Not in the file:** paste the whole setting, with its last comma, on a
+     new line directly after the first `{`.
 
    ```json
      "observedRevocation": {
@@ -97,10 +97,12 @@ certificate, and administrator access to the agent host.
    Start-Sleep 3; Get-Service TokenTimerAgent; Get-Content C:\ProgramData\TokenTimerAgent\state\host.log -Tail 5
    ```
 
-   Expect `active` on Linux or `Running` on Windows. For any other state, see
-   [The agent does not restart](#the-agent-does-not-restart). A log line about
-   OBSERVE-ONLY mode is not an error: the agent checks revocation in that mode
-   too.
+   - **`active` on Linux or `Running` on Windows:** the agent runs. Its log may
+     still show older errors. A line about OBSERVE-ONLY mode is normal: the agent
+     checks revocation in that mode too.
+   - **Any other state:** see
+     [The agent does not restart](#the-agent-does-not-restart).
+
 7. The agent scans its certificates when it starts. Wait a minute, then select
    **Refresh**: the console says whether the agent applied the change. A scan of
    hundreds of certificates, or an address that does not answer, takes longer.
@@ -113,7 +115,8 @@ both base and delta CRLs, and of every CA in the chain except the root.
 To remove an origin, clear it in **Review addresses**, then apply the new
 setting with steps 4 to 7. To stop all checks, turn off **Check revocation on
 this agent** and apply the setting the same way. The agent still lists
-addresses, but contacts none, even those that stay approved.
+addresses, but contacts none, even those that stay approved. To start checks
+again, turn the same setting on.
 
 A revocation confirmed earlier stays visible until a later check replaces it.
 
@@ -143,7 +146,7 @@ Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json.bak C:\ProgramData\To
 
 | Message | Cause | Action |
 |---------|-------|--------|
-| **Revocation checks are turned off** | The agent configuration turns these checks off. | Select **Review addresses** and approve the addresses you recognize. This also turns the checks on. |
+| **Revocation checks are turned off** | The agent configuration turns these checks off. | Select **Review addresses** and turn on **Check revocation on this agent**. Approving a new address also turns it on. |
 | **No address approved** | The checks are turned on, but `allowedOrigins` is empty. | Select **Review addresses** and approve the addresses you recognize. |
 | **Address not approved** | The certificate or its chain uses another origin. | Select **Review addresses** and approve it if you recognize it. |
 | **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |

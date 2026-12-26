@@ -21,11 +21,15 @@ import {
   agentCheckCommandFor,
   agentConfigCopyCommandFor,
   agentConfigPathFor,
+  agentConfigRestoreCommandFor,
   agentRestartCommandFor,
 } from '../onboarding/certopsConfig.js';
 import { StatusPanel } from '../onboarding/panels.jsx';
 import CertOpsBadge from './CertOpsBadge.jsx';
-import { formatDateTime } from './certopsFormat.js';
+import {
+  formatDateTime,
+  observedRevocationDescriptor,
+} from './certopsFormat.js';
 import { listRevocationOrigins } from './certopsRevocationApi.js';
 import {
   MAX_APPROVED_ORIGINS,
@@ -215,8 +219,8 @@ function ChangeInstructions({ agent, plan }) {
           <code>observedRevocation</code>: the agent uses only the last one.
         </li>
         <li>
-          <strong>Not in the file:</strong> paste all of this on a new line,
-          directly after the first <code>{'{'}</code>.
+          <strong>Not in the file:</strong> paste all of this, with its last
+          comma, on a new line directly after the first <code>{'{'}</code>.
         </li>
       </Box>
       <CopyBlock
@@ -240,16 +244,27 @@ function ChangeInstructions({ agent, plan }) {
         label={`Check the agent${shell}`}
         text={agentCheckCommandFor(os)}
       />
-      <Text fontSize='sm'>
-        Expect <strong>{os === 'windows' ? 'Running' : 'active'}</strong>. Any
-        other state, such as{' '}
-        <strong>{os === 'windows' ? 'Stopped' : 'activating'}</strong>, means
-        that an error in the file keeps the agent stopped, and its renewals with
-        it. The log names the error and a line: look there and on the line
-        above. Correct the file or put the copy back, then repeat steps 3 and 4.
-        A log line about OBSERVE-ONLY mode is not an error: the agent checks
-        revocation in that mode too.
-      </Text>
+      <Box as='ul' pl={5} fontSize='sm'>
+        <li>
+          <strong>{os === 'windows' ? 'Running' : 'active'}:</strong> the agent
+          runs. Its log may still show older errors. A line about OBSERVE-ONLY
+          mode is normal: the agent checks revocation in that mode too.
+        </li>
+        <li>
+          <strong>
+            Any other state, such as{' '}
+            {os === 'windows' ? 'Stopped' : 'activating'}:
+          </strong>{' '}
+          an error in the file keeps the agent stopped, and its renewals with
+          it. The log names the error and a line: look there and on the line
+          above. Correct the file or put the copy back, then repeat steps 3 and
+          4.
+        </li>
+      </Box>
+      <CopyBlock
+        label={`Only after an error: put the copy back${shell}`}
+        text={agentConfigRestoreCommandFor(os)}
+      />
       <Text fontSize='sm'>
         5. The agent scans its certificates when it starts. Wait a minute, then
         select <strong>Refresh</strong> to see what it reports.
@@ -282,7 +297,7 @@ function RefreshOutcome({ outcome, agent, pending }) {
     <StatusPanel status='info' title={`No new report since ${reported}`}>
       The agent reports again shortly after it restarts.
       {pending
-        ? ' If this stays the same for a few minutes, repeat step 4: an error in the file keeps the agent stopped.'
+        ? ' If this stays the same for a few minutes, an error in the file may keep the agent stopped: repeat step 4.'
         : ''}
     </StatusPanel>
   );
@@ -644,7 +659,7 @@ export function CertificateRevocationSection({
     .toLowerCase();
   const canPrepare =
     canManage && Boolean(workspaceId) && /^[a-f0-9]{64}$/.test(fingerprint);
-  // A healthy or revoked certificate needs no explanation, and a viewer has
+  // A viewer already sees a healthy or revoked status in the header, and has
   // nothing to prepare.
   if (!explanation && !canPrepare) return null;
   return (
@@ -652,6 +667,7 @@ export function CertificateRevocationSection({
       <CertificateRevocationContent
         key={`${workspaceId}-${fingerprint}`}
         explanation={explanation}
+        status={observedRevocationDescriptor(certificate?.observedRevocation)}
         confirmedAt={lastKnownRevocationAt(certificate?.observedRevocation)}
         fingerprint={fingerprint}
         workspaceId={workspaceId}
@@ -665,6 +681,7 @@ export function CertificateRevocationSection({
 
 function CertificateRevocationContent({
   explanation,
+  status,
   confirmedAt,
   fingerprint,
   workspaceId,
@@ -675,11 +692,14 @@ function CertificateRevocationContent({
   const [open, setOpen] = useState(false);
   return (
     <VStack align='stretch' spacing={3} py={2} data-testid='revocation-check'>
-      {explanation ? (
-        <Text fontSize='sm' fontWeight='semibold'>
-          {explanation.title}
+      <Text fontSize='sm' fontWeight='semibold'>
+        {explanation ? explanation.title : status.label}
+      </Text>
+      {explanation ? null : (
+        <Text fontSize='sm' maxW='65ch' overflowWrap='anywhere'>
+          {status.help}
         </Text>
-      ) : null}
+      )}
       {explanation ? (
         <Text fontSize='sm' maxW='65ch'>
           {explanation.cause}{' '}
