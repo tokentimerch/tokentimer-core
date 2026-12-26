@@ -656,6 +656,8 @@ function App() {
   const [categoryOffsets, setCategoryOffsets] = useState({}); // { [category]: number }
   const [categoryHasMore, setCategoryHasMore] = useState({}); // { [category]: boolean }
   const [categoryLoading, setCategoryLoading] = useState({}); // { [category]: boolean }
+  // Failed loads, kept until the same category of the same workspace loads.
+  const [categoryErrors, setCategoryErrors] = useState({}); // { [`${workspaceId}:${category}`]: message }
   const [categoryCounts, setCategoryCounts] = useState({}); // { [category]: number }
   const [limit] = useState(500);
   const [_offset, setOffset] = useState(0);
@@ -1065,14 +1067,15 @@ function App() {
       const { workspaceId: workspaceOverride } =
         opts && typeof opts === 'object' ? opts : {};
       if (categoryLoading?.[categoryValue]) return;
+      const urlParams = new URLSearchParams(window.location.search);
+      const selectedWorkspaceId =
+        workspaceOverride != null && String(workspaceOverride).trim() !== ''
+          ? String(workspaceOverride).trim()
+          : urlParams.get('workspace') || null;
+      const errorKey = `${selectedWorkspaceId}:${categoryValue}`;
       try {
         setCategoryLoading(prev => ({ ...prev, [categoryValue]: true }));
         setIsRefreshing(true);
-        const urlParams = new URLSearchParams(window.location.search);
-        const selectedWorkspaceId =
-          workspaceOverride != null && String(workspaceOverride).trim() !== ''
-            ? String(workspaceOverride).trim()
-            : urlParams.get('workspace') || null;
         const selectedSection = urlParams.get('section') || '__all__';
         const params = {
           limit,
@@ -1119,6 +1122,7 @@ function App() {
             ...prev,
             [categoryValue]: total || 0,
           }));
+          setCategoryErrors(prev => ({ ...prev, [errorKey]: '' }));
         }
       } catch (error) {
         logger.error(
@@ -1126,6 +1130,7 @@ function App() {
           categoryValue,
           error
         );
+        setCategoryErrors(prev => ({ ...prev, [errorKey]: error.message }));
       } finally {
         setCategoryLoading(prev => ({ ...prev, [categoryValue]: false }));
         setTimeout(() => setIsRefreshing(false), 150);
@@ -1444,6 +1449,24 @@ function App() {
     tokensReloadTick,
     showProductTour,
   ]);
+
+  const inventoryLoadError = useMemo(() => {
+    const workspaceId =
+      new URLSearchParams(location.search).get('workspace') || null;
+    const shownCategories =
+      selectedCategories.length > 0
+        ? selectedCategories
+        : TOKEN_CATEGORIES.map(c => c.value);
+    return (
+      shownCategories
+        .map(category => categoryErrors[`${workspaceId}:${category}`])
+        .find(Boolean) || ''
+    );
+  }, [categoryErrors, location.search, selectedCategories]);
+  const retryInventoryLoad = useCallback(
+    () => setTokensReloadTick(tick => tick + 1),
+    []
+  );
 
   // Listen for token updates from other views (e.g., transfers) and trigger a throttled reload while on dashboard
   useEffect(() => {
@@ -2859,6 +2882,10 @@ function App() {
                                         : tokens
                                     }
                                     tokensLoading={tokensLoading}
+                                    inventoryLoadError={
+                                      showProductTour ? '' : inventoryLoadError
+                                    }
+                                    onRetryInventoryLoad={retryInventoryLoad}
                                     contactGroups={
                                       showProductTour
                                         ? TOUR_MOCK_CONTACT_GROUPS
@@ -3009,6 +3036,8 @@ function DashboardWrapper({
   session,
   tokens,
   tokensLoading,
+  inventoryLoadError,
+  onRetryInventoryLoad,
   contactGroups,
   workspaceContacts = [],
   formData,
@@ -3191,6 +3220,8 @@ function DashboardWrapper({
             _session={session}
             tokens={tokens}
             tokensLoading={tokensLoading}
+            inventoryLoadError={inventoryLoadError}
+            onRetryInventoryLoad={onRetryInventoryLoad}
             contactGroups={contactGroups || []}
             workspaceContacts={workspaceContacts}
             formData={formData}
@@ -3405,6 +3436,8 @@ function DashboardView({
   _session,
   tokens,
   tokensLoading,
+  inventoryLoadError,
+  onRetryInventoryLoad,
   contactGroups,
   workspaceContacts = [],
   formData,
@@ -5105,6 +5138,8 @@ function DashboardView({
           paginationControls={renderAssetPaginationControls()}
           visibleCount={sortedVisibleTokens.length}
           tokensLoading={tokensLoading}
+          loadError={inventoryLoadError}
+          onRetryLoad={onRetryInventoryLoad}
           allTokensCount={tokens.length}
           sortedVisibleCount={sortedVisibleTokens.length}
           isViewer={isViewer}

@@ -34,9 +34,13 @@ import {
   MoreVertical,
   Trash2,
 } from 'lucide-react';
-import { FiActivity, FiExternalLink } from 'react-icons/fi';
+import { FiActivity, FiExternalLink, FiRefreshCw } from 'react-icons/fi';
 import { AccessibleSpinner } from './Accessibility';
-import { DashboardState } from './DashboardPrimitives';
+import {
+  DashboardActionButton,
+  DashboardErrorAlert,
+  DashboardState,
+} from './DashboardPrimitives';
 import TruncatedText from './TruncatedText';
 import {
   isRetiredCertificate,
@@ -1175,6 +1179,8 @@ export default function AssetInventoryTable({
   paginationControls = null,
   visibleCount = 0,
   tokensLoading = false,
+  loadError = '',
+  onRetryLoad,
   allTokensCount = 0,
   sortedVisibleCount = 0,
   emptyMessage,
@@ -1248,9 +1254,36 @@ export default function AssetInventoryTable({
       ? 'No tokens in this workspace.'
       : 'No tokens found. Create your first token above.');
 
+  // A failed load says nothing about how many assets exist, so the empty
+  // messages and the "0 of 0" controls stay hidden until a load succeeds.
+  const nothingLoaded = Boolean(loadError) && tokens.length === 0;
+
   return (
     <>
-      {(visibleCount > 0 || paginationControls) && (
+      {loadError ? (
+        <Box mb={nothingLoaded ? 0 : 4}>
+          <DashboardErrorAlert>
+            <Text fontWeight='semibold'>
+              {allTokensCount === 0
+                ? 'Assets could not be loaded'
+                : 'Some assets could not be loaded'}
+            </Text>
+            <Text fontSize='sm'>{loadError}</Text>
+          </DashboardErrorAlert>
+          <DashboardActionButton
+            leftIcon={<FiRefreshCw />}
+            mt={3}
+            variant='outline'
+            onClick={onRetryLoad}
+            isLoading={Object.values(categoryLoading).some(Boolean)}
+            loadingText='Retrying'
+          >
+            Try again
+          </DashboardActionButton>
+        </Box>
+      ) : null}
+
+      {!nothingLoaded && (visibleCount > 0 || paginationControls) && (
         <Flex
           align={{ base: 'stretch', md: 'center' }}
           justify='space-between'
@@ -1271,7 +1304,7 @@ export default function AssetInventoryTable({
         <Flex justify='center' p={{ base: 4, md: 8 }} overflowX='hidden'>
           <AccessibleSpinner size='lg' aria-label='Loading tokens' />
         </Flex>
-      ) : allTokensCount === 0 ? (
+      ) : nothingLoaded ? null : allTokensCount === 0 ? (
         <DashboardState
           title='No assets yet'
           description={resolvedEmptyMessage}

@@ -13,6 +13,7 @@ import { trackEvent } from '../utils/analytics';
 import { logger } from '../utils/logger';
 import { readSessionLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
 import { SELF_HOSTED_DOCS_BASE } from '../utils/docsUrls';
+import { isTourCompleted } from '../utils/tourStorage.js';
 
 /** Chakra lg breakpoint: sidebar/topbar vs legacy nav drawer split */
 const LAYOUT_LG_BREAKPOINT_PX = 992;
@@ -1090,9 +1091,6 @@ export default function ProductTour({
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const key = `tt_tour_${tourType}`;
-    const hasCompleted = localStorage.getItem(key) === 'true';
-
     // If parent didn't ask to run the tour, keep it stopped.
     if (!run) {
       setIsRunning(false);
@@ -1100,7 +1098,7 @@ export default function ProductTour({
     }
 
     // If tour has already completed and we don't force it, don't start.
-    if (!forceRun && hasCompleted) {
+    if (!forceRun && isTourCompleted(tourType)) {
       setIsRunning(false);
       return;
     }
