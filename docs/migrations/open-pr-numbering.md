@@ -64,9 +64,9 @@ are reservations, not no-op migrations. They do not install another feature.
 | 137 | certops_agent_log_disabled_reason | Record why an attempt could not stream agent output |
 | 138 | certops_store_only_connector | Pin the Windows Store connector to each distribution approval and snapshot |
 | 139 | certops_identity_restore | Require an audited action to restore a decommissioned identity |
-| 140 | certops_acme_file_issuance_receipts | Preserve claim-bound file issuance receipts; also applied after 142 |
-| 141 | workspace_automation_tokens | Workspace tokens for scans, imports and renewals |
-| 142 | automation_renewal_requests | Renewal requests made with an automation token |
+| 140 | certops_acme_file_issuance_receipts | Preserve claim-bound file issuance receipts, including upgrades from version 142 |
+| 141 | workspace_automation_tokens | Store workspace automation tokens and link optional inventory records |
+| 142 | automation_renewal_requests | Bind renewal plans and requests to workspace automation tokens |
 
 Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 142. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation.
 

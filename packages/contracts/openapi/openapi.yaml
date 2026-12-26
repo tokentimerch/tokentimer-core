@@ -4764,7 +4764,7 @@ paths:
           $ref: "#/components/responses/InternalError"
   /api/v1/workspaces/{workspaceId}/automation-tokens:
     parameters:
-      - $ref: "#/components/parameters/workspaceIdParam"
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [Integrations]
       summary: List workspace automation tokens
@@ -4829,7 +4829,7 @@ paths:
           $ref: "#/components/responses/NotFound"
   /api/v1/workspaces/{workspaceId}/automation-tokens/{tokenId}:
     parameters:
-      - $ref: "#/components/parameters/workspaceIdParam"
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
       - name: tokenId
         in: path
         required: true
@@ -17602,6 +17602,12 @@ components:
           type: string
           maxLength: 128
           nullable: true
+        requestedViaAutomationToken:
+          type: boolean
+          description: True when an automation token requested this renewal.
+        isAutomationTokenCreator:
+          type: boolean
+          description: True when the current user created the requesting token.
         requestedByUserId:
           type: integer
           nullable: true
@@ -18063,6 +18069,12 @@ components:
           type: string
           maxLength: 128
           nullable: true
+        requestedViaAutomationToken:
+          type: boolean
+          description: True when an automation token requested this renewal.
+        isAutomationTokenCreator:
+          type: boolean
+          description: True when the current user created the requesting token.
         requestedByUserId:
           type: integer
           nullable: true
@@ -20225,7 +20237,7 @@ components:
       properties:
         items:
           type: array
-          minItems: 1
+          description: Select at least one scan result unless cleanup is enabled.
           items:
             type: object
             additionalProperties: true
@@ -20240,19 +20252,29 @@ components:
           $ref: "#/components/schemas/IntegrationScanFilterRules"
         scan_id:
           type: string
+          format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Also accepted nested
-            as cleanup.scanId or cleanup.scan_id.
+            Automation tokens require the top-level scan_id from a completed
+            scan in this workspace, even without cleanup. Any nested scan ID
+            must match. Sessions can instead supply cleanup.scanId or cleanup.scan_id.
         cleanup:
           type: object
-          description: >-
-            Obsolete-item cleanup driven by a completed backend scan.
-            Accepts scanId or scan_id.
+          description: Obsolete-item cleanup requires a completed scan. Automation tokens need both import and cleanup scopes.
           properties:
+            enabled:
+              type: boolean
+              default: false
+              description: Set to true to remove obsolete items in eligible scan scopes.
+            provider:
+              type: string
+              enum: [github, gitlab, vault, aws, azure, azure-ad, gcp]
+              description: Required when cleanup is enabled. Must match the scan provider.
             scanId:
               type: string
+              format: uuid
             scan_id:
               type: string
+              format: uuid
         contact_group_id:
           type: string
           nullable: true

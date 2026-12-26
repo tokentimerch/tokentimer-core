@@ -445,11 +445,10 @@ export default function ExecutorJobsPanel({
                 : '';
             const advisory = jobListAdvisory(job);
             const selfRequested =
-              currentUserId !== null &&
-              currentUserId !== undefined &&
-              job.requestedByUserId !== null &&
-              job.requestedByUserId !== undefined &&
-              String(job.requestedByUserId) === String(currentUserId);
+              job.isAutomationTokenCreator ||
+              (currentUserId != null &&
+                job.requestedByUserId != null &&
+                String(job.requestedByUserId) === String(currentUserId));
             const targetLine = [agentLabel, subject]
               .filter(Boolean)
               .join(' · ');
@@ -529,6 +528,9 @@ export default function ExecutorJobsPanel({
                         </Text>
                       </Tooltip>
                     ) : null}
+                    {job.requestedViaAutomationToken ? (
+                      <Text fontSize='xs'>Automation token request</Text>
+                    ) : null}
                     {job.requestedByConnectionId ? (
                       <Text fontSize='xs'>Assistant request</Text>
                     ) : null}
@@ -589,8 +591,9 @@ export default function ExecutorJobsPanel({
                   selfRequested &&
                   !canReviewSolo ? (
                     <Text ml={6} mt={1} fontSize='xs' color={muted}>
-                      A different workspace manager or admin must approve your
-                      request.
+                      {job.isAutomationTokenCreator
+                        ? 'A different manager or admin must approve requests made with your token.'
+                        : 'A different workspace manager or admin must approve your request.'}
                     </Text>
                   ) : null}
                   {!isOpen && advisory ? (

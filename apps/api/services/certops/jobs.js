@@ -284,6 +284,28 @@ const JOB_LOG_EVENT_TYPES = Object.freeze([
 ]);
 const JOB_LOG_EVENT_TYPE_SET = new Set(JOB_LOG_EVENT_TYPES);
 
+// Derive origin from the workspace-scoped request, even after revocation.
+// Keep machine jobs unattributed to a human and never return creator or token IDs.
+const AUTOMATION_REQUEST_CREATORS = `
+  ARRAY(
+    SELECT t.created_by
+      FROM operator_action_requests r
+      JOIN workspace_automation_tokens t
+        ON t.workspace_id = r.workspace_id AND t.id = r.automation_token_id
+     WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+       AND r.automation_token_id IS NOT NULL
+  ) AS automation_request_creators`;
+
+function automationRequestOrigin(row, viewerUserId) {
+  if (!row.automation_request_creators?.length) return {};
+  return {
+    requestedViaAutomationToken: true,
+    isAutomationTokenCreator: viewerUserId != null && row.automation_request_creators.some(
+      id => id != null && String(id) === String(viewerUserId),
+    ),
+  };
+}
+
 const SAFE_JOB_SELECT_FIELDS = `
   id,
   workspace_id,
@@ -1462,7 +1484,8 @@ async function resolveManagedCertificateJobDefaults({
             mc.deployed_agent_id,
             mc.public_metadata->'controllerObservation'->>'agentId'
               AS discovery_agent_id,
-            cp.status AS profile_status
+            cp.status AS profile_status,
+            cp.issuer_id AS profile_issuer_id
        FROM managed_certificates mc
        LEFT JOIN certificate_profiles cp
          ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id
@@ -1528,6 +1551,13 @@ async function resolveManagedCertificateJobDefaults({
         "job cannot be created for it",
       CERTOPS_RENEWAL_AUTO_RENEW_DISABLED,
     );
+  }
+
+  // The ACME store creator binds renewals to the original agent. Include
+  // that same routing in a preview, including certificates issued by an agent.
+  if (source === "api" && operation === "renew" && payload?.target?.type === "windows-cert-store" &&
+      row.profile_status && !row.profile_issuer_id && row.deployed_agent_id) {
+    return { autoAssignedAgentId: row.deployed_agent_id };
   }
 
   // Windows store/IIS observations already persist the reporting agent's row
@@ -1754,7 +1784,7 @@ async function preflightManualRenewalRouting({ client, workspaceId, certificateI
   return resolveExecutorKindAndRouting({}, "api", payload, autoAssignedAgentId);
 }
 
-function jobFromRow(row) {
+function jobFromRow(row, viewerUserId = null) {
   if (!row) return null;
   const job = {
     id: row.id,
@@ -1768,6 +1798,7 @@ function jobFromRow(row) {
     requestedByUserId: row.requested_by_user_id,
     requestedByApiTokenId: row.requested_by_api_token_id,
     requestedByConnectionId: row.requested_by_connection_id ?? null,
+    ...automationRequestOrigin(row, viewerUserId),
     idempotencyKey: row.idempotency_key,
     creationRequestHash: row.creation_request_hash,
     subjectType: row.subject_type,
@@ -1888,16 +1919,16 @@ function jobLogFromRow(row) {
   };
 }
 
-async function getJobById(db, workspaceId, jobId) {
+async function getJobById(db, workspaceId, jobId, viewerUserId) {
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE workspace_id = $1
         AND id = $2
       LIMIT 1`,
     [workspaceId, jobId],
   );
-  return jobFromRow(result.rows[0] || null);
+  return jobFromRow(result.rows[0] || null, viewerUserId);
 }
 
 async function getJobByIdempotencyKey(db, workspaceId, idempotencyKey) {
@@ -2562,6 +2593,7 @@ async function getCertificateJobById(options) {
     db,
     normalizeWorkspaceId(options.workspaceId),
     normalizeRequiredId(options.jobId),
+    options.viewerUserId,
   );
   if (!job) return null;
   const [withPending] = await attachJobPendingReasons({
@@ -2803,7 +2835,7 @@ async function listCertificateJobs(options) {
 
   params.push(limit, offset);
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE ${conditions.join(" AND ")}
       ORDER BY created_at DESC, id ASC
@@ -2814,7 +2846,7 @@ async function listCertificateJobs(options) {
   const withPending = await attachJobPendingReasons({
     db,
     workspaceId,
-    jobs: result.rows.map(jobFromRow),
+    jobs: result.rows.map(row => jobFromRow(row, options.viewerUserId)),
     env: options.env,
   });
   const items = await attachUserDisplayNames({
@@ -3052,6 +3084,8 @@ async function listCertificateJobLog(options) {
 }
 
 module.exports = {
+  AUTOMATION_REQUEST_CREATORS,
+  automationRequestOrigin,
   CERTOPS_JOB_INVALID,
   CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
   CERTOPS_CERTIFICATE_NOT_FOUND,
