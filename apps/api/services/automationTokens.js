@@ -50,7 +50,8 @@ async function transaction(operation) {
 function parseCreation(body = {}) {
   const { scopes, expires_in_days: days = 90, track_inventory: track = true } = body;
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (name.length < 3 || name.length > 100 || /[\u0000-\u001f]/u.test(name) || family.containsEmbedded(name)) return null;
+  const length = Array.from(name).length;
+  if (length < 3 || length > 100 || /[\u0000-\u001f]/u.test(name) || family.containsEmbedded(name)) return null;
   if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((scope) => SCOPES.includes(scope))) return null;
   if (!Number.isInteger(days) || days < 1 || days > 365 || typeof track !== "boolean") return null;
   return { name, scopes: [...new Set(scopes)], days, track };
@@ -110,7 +111,17 @@ async function revokeAutomationToken({ workspaceId, tokenId, userId }) {
       [token.id],
     );
     if (token.inventory_token_id) {
-      await client.query("DELETE FROM tokens WHERE workspace_id = $1 AND id = $2", [workspaceId, token.inventory_token_id]);
+      const { rows: [deleted] } = await client.query(
+        "DELETE FROM tokens WHERE workspace_id = $1 AND id = $2 RETURNING id, name",
+        [workspaceId, token.inventory_token_id],
+      );
+      if (deleted) {
+        await writeAudit({
+          client, workspaceId, actorUserId: userId,
+          action: "TOKEN_DELETED", targetType: "token", targetId: deleted.id,
+          metadata: { name: deleted.name, reason: "automation_token_revoked" },
+        });
+      }
     }
     await writeAudit({
       client, workspaceId, actorUserId: userId,
