@@ -5502,6 +5502,12 @@ migrations.push({
 });
 
 migrations.push({
+  version: 140,
+  name: "certops_acme_file_issuance_receipts",
+  sql: fs.readFileSync(require("path").join(__dirname, "140-certops-acme-file-issuance-receipts.sql"), "utf8"),
+});
+
+migrations.push({
   version: 141,
   name: "workspace_automation_tokens",
   sql: fs.readFileSync(require("path").join(__dirname, "141-workspace-automation-tokens.sql"), "utf8"),

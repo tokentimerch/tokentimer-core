@@ -56,6 +56,13 @@ import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { useWorkspace } from '../../utils/WorkspaceContext.jsx';
 import { showError, showSuccess } from '../../utils/toast.js';
 
+// A CA revocation is not available by default, so its two filters appear only
+// once the workspace has one.
+const CA_REVOCATION_OPERATIONS = [
+  'revoke-from-issuer',
+  'verify-issuer-revocation',
+];
+
 const JOB_SOURCE_OPTIONS = [
   'api',
   'executor',
@@ -145,6 +152,10 @@ export default function ExecutorJobsPanel({
     activeFilterLabels,
     hasActiveFilters,
   } = useCertOpsListUrlState({ filters: CERTOPS_JOB_FILTERS });
+  const { jobs: caRevocations } = useCertOpsJobs({
+    limit: 1,
+    operation: CA_REVOCATION_OPERATIONS[0],
+  });
   const { jobs, pagination, loading, error, refresh } = useCertOpsJobs({
     limit,
     offset,
@@ -154,6 +165,15 @@ export default function ExecutorJobsPanel({
     q: filters.q || undefined,
     createdSince: filters.createdSince || undefined,
   });
+  const hasCaRevocation = [...caRevocations, ...jobs].some(job =>
+    CA_REVOCATION_OPERATIONS.includes(job.operation)
+  );
+  const operationOptions = CERTOPS_JOB_OPERATIONS.filter(
+    value =>
+      hasCaRevocation ||
+      value === filters.operation ||
+      !CA_REVOCATION_OPERATIONS.includes(value)
+  );
   const visibleFilterLabels = activeFilterLabels.filter(
     entry => entry.key !== 'q'
   );
@@ -315,7 +335,7 @@ export default function ExecutorJobsPanel({
           aria-label='Filter by job operation'
         >
           <option value=''>All operations</option>
-          {CERTOPS_JOB_OPERATIONS.map(value => (
+          {operationOptions.map(value => (
             <option key={value} value={value}>
               {jobOperationLabel(value)}
             </option>
