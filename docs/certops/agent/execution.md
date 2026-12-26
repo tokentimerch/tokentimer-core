@@ -136,7 +136,9 @@ For `renew` (`executeRenewJob`):
    `<keysDir>/<jobId>.cert.pem`. **Scope (current):** external command
    adapters only — there is no embedded ACME client, no step-ca
    integration, and no CA/profile model beyond the allowlisted `caEndpoint`
-   URL, optional EAB refs, and the tool's own on-host account state. DNS-01 is wired through the shipped
+   URL, optional EAB refs, and the tool's own on-host account state. HTTP-01 uses
+   Certbot's `--webroot` mode with a [locally configured directory](dns-and-acme.md#use-http-01-through-a-webroot).
+   DNS-01 is wired through the shipped
    `certops-dns-hook` (certbot `--manual-auth-hook` /
    `--manual-cleanup-hook`, acme.sh `--dns` pointing at `dns_certops.sh`).
    No private key and no DNS/EAB credentials ever appear in argv; credentials

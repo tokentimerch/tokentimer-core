@@ -31,6 +31,7 @@ const { validateValidationTimeoutSeconds } = require("../issuers/adcs-validation
 const { normalizeRuleConstraints } = require("../issuers/adcs-enrollment-rules");
 const { normalizePropagationConfig } = require("../dns/propagate.js");
 const { validateObservedRevocation } = require("../revocation/config.js");
+const { validateAcmeWebroots } = require("../acme/http01-webroot.js");
 const {
   applyRestrictivePermissions,
   assertRestrictivePermissions,
@@ -991,6 +992,7 @@ function validateExecutionObject(execution, configDir) {
  *   pinnedSigningKey: {signingKeyId: string, publicKeyPem: string}|null,
  *   dnsProviders: object|null,
  *   acmeAccounts: object|null,
+ *   acmeWebroots: object|null,
  *   dnsPropagation: object,
  *   adcs: {enrollmentRules: Array<{caConfig: string, template: string, operatorAttested?: boolean}>},
  * }}
@@ -1177,6 +1179,7 @@ function loadAgentConfig({ configDir } = {}) {
   // Opaque ACME account / EAB credential refs (ca.accountRef / ca.eabRef).
   // Paths only here; secrets stay in 0600 files via resolveAcmeAccountCredentials.
   const acmeAccounts = validateAcmeAccountsObject(fileConfig.acmeAccounts);
+  const acmeWebroots = validateAcmeWebroots(fileConfig.acmeWebroots);
   let issuerRevocationMappings = null;
   if (fileConfig.issuerRevocationMappings !== undefined) {
     const configPath = path.join(resolvedDir, CONFIG_FILE_NAME);
@@ -1213,6 +1216,7 @@ function loadAgentConfig({ configDir } = {}) {
     pinnedSigningKey,
     dnsProviders,
     acmeAccounts,
+    acmeWebroots,
     issuerRevocationMappings,
     materialStores: fileConfig.materialStores || null,
     materialBindings: fileConfig.materialBindings || null,

@@ -1067,6 +1067,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       parts.push(...formatWindowsTargetParts(md));
       if (md.dnsProvider) parts.push(`DNS: ${md.dnsProvider}`);
       if (md.dnsZone) parts.push(`Zone: ${md.dnsZone}`);
+      if (md.webrootRef) parts.push(`HTTP-01 webroot: ${md.webrootRef}`);
       if (md.renewBeforeDays != null)
         parts.push(`Renew before: ${md.renewBeforeDays} days`);
       if (md.changes && typeof md.changes === 'object') {

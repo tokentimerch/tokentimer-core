@@ -18,6 +18,7 @@ const { queueCertRenewalFailedAlert } = require("../../apps/api/services/certops
 const { listRenewalAlertTimeline } = require("../../apps/api/services/certops/renewalAlertTimeline");
 const { createAutomationToken, transaction } = require("../../apps/api/services/automationTokens");
 const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
+const { webrootRefusal } = require("../../packages/agent/src/issuers");
 
 const hex = (bytes) => crypto.randomBytes(bytes).toString("hex");
 const TARGET = { type: "endpoint", reference: "host/web", certPath: "/etc/ssl/certs/app.pem", reloadService: "nginx" };
@@ -77,7 +78,7 @@ async function claim(job) {
 }
 
 // The step the agent reports tells an order failure from a later one.
-async function agentReports(job, { status = "failed", step = "acme", exitCode = 1 } = {}) {
+async function agentReports(job, { status = "failed", step = "acme", exitCode = 1, code, evidence } = {}) {
   const claimId = await claim(job);
   const deps = { assertCurrentAgentCredential: async () => {}, enforceAgentSequence: async () => {} };
   if (step) {
@@ -87,13 +88,16 @@ async function agentReports(job, { status = "failed", step = "acme", exitCode = 
       jobId: job.id,
       claimId,
       envelope: {},
-      evidenceItems: [{
-        evidenceId: `evidence:${hex(6)}`,
+      evidenceItems: (evidence ?? [{
         eventType: "validation.failed",
         observedAt: new Date().toISOString(),
         summary: `Step ${step} failed.`,
-        metadata: [{ name: "step", value: step }, { name: "exitCode", value: exitCode }],
-      }],
+        metadata: [
+          { name: "step", value: step },
+          { name: "exitCode", value: exitCode },
+          ...(code ? [{ name: "code", value: code }] : []),
+        ],
+      }]).map((item) => ({ ...item, evidenceId: `evidence:${hex(6)}` })),
       deps,
     });
   }
@@ -274,6 +278,34 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     }
     await sweep();
     await newestJob(3);
+  });
+
+  it("retries an HTTP-01 renewal, except when Certbot was killed", async () => {
+    const { dns: _dns, ...profile } = renewalProfile({ challenge: { type: "http-01", webrootRef: "site" } });
+    await pool.query("UPDATE certificate_profiles SET public_metadata=$2::jsonb WHERE id=$1",
+      [profileId, JSON.stringify({ renewalProfile: profile })]);
+    await pool.query("UPDATE managed_certificates SET deployed_agent_id=$2 WHERE id=$1", [certificateId, agent.id]);
+    await sweep();
+    let job = await newestJob(1);
+    assert.equal(job.payload.challengeType, "http-01");
+    // The CA refused, then the agent found a problem before it started Certbot.
+    const refusals = ["HTTP01_WEBROOT_READ_ONLY", "HTTP01_CLIENT_BUSY"].map((code) => ({
+      evidence: webrootRefusal({ code, detail: code }, job.id).evidence,
+    }));
+    const reports = [{ code: "HTTP01_PORT80_UNREACHABLE" }, ...refusals];
+    for (const [index, report] of reports.entries()) {
+      await agentReports(job, report);
+      await endedHoursAgo(job, RETRY_DELAYS_HOURS[index]);
+      await sweep();
+      const next = await newestJob(index + 2);
+      assert.deepEqual(next.payload, job.payload);
+      assert.equal(next.assigned_agent_id, agent.id, "the webroot belongs to this host");
+      job = next;
+    }
+    await agentReports(job, { code: "HTTP01_PORT80_UNREACHABLE", exitCode: null });
+    await endedHoursAgo(job, 24 * 30);
+    await sweep();
+    await newestJob(reports.length + 1);
   });
 
   it("does not order again once a certificate was issued or the cause is unknown", async () => {

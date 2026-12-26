@@ -58,6 +58,7 @@ Architecture decisions are accepted but amendable before GA through ADRs.
 | [0015](0015-certops-material-providers-and-windows-consumers.md) | CertOps material providers and Windows consumers | Proposed |
 | [0017](0017-mcp-operator-interface.md) | MCP operator interface | Proposed |
 | [0018](0018-certops-acme-ca-revocation.md) | CA-backed revocation for agent-issued ACME certificates | Accepted |
+| [0020](0020-certops-acme-http01-webroot.md) | ACME HTTP-01 through a local webroot | Proposed |
 
 ### Alerting
 

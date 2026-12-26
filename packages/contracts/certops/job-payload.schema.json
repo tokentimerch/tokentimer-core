@@ -425,6 +425,18 @@
       "pattern": "^[A-Za-z0-9_.:-]+$",
       "description": "Forward-compatible: DNS provider identifier for DNS-01 challenges. Names an agent-local provider config; never carries credentials."
     },
+    "challengeType": {
+      "type": "string",
+      "enum": ["http-01"],
+      "description": "ACME challenge. Absent means DNS-01. http-01 requires webrootRef, Certbot and a certificate installed as files on a Linux host."
+    },
+    "webrootRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:-]+$",
+      "description": "Name of a webroot in the agent's local configuration, used only with challengeType http-01. Never a path: the agent resolves the name and checks it against its own policy."
+    },
     "sans": {
       "type": "array",
       "minItems": 1,
@@ -715,6 +727,21 @@
     {
       "if": { "required": ["certbotAccount"] },
       "then": { "properties": { "action": { "const": "renew" }, "issuerKind": { "const": "acme" }, "acmeKind": { "const": "certbot" }, "keyMode": { "const": "agent-local" } } }
+    },
+    {
+      "description": "An HTTP-01 job carries no DNS field. An incomplete challenge is invalid rather than a DNS-01 job.",
+      "if": { "anyOf": [ { "required": ["challengeType"] }, { "required": ["webrootRef"] } ] },
+      "then": {
+        "required": ["challengeType", "webrootRef"],
+        "properties": {
+          "action": { "const": "renew" },
+          "issuerKind": { "const": "acme" },
+          "acmeKind": { "const": "certbot" },
+          "sans": { "items": { "not": { "pattern": "[*]" } } },
+          "target": { "not": { "required": ["type"], "properties": { "type": { "enum": ["windows-iis", "windows-cert-store"] } } } }
+        },
+        "not": { "anyOf": [ { "required": ["dnsProvider"] }, { "required": ["dnsZone"] }, { "required": ["publication"] } ] }
+      }
     },
     {
       "if": { "required": ["action"], "properties": { "action": { "const": "adcs-installation-proof" } } },

@@ -1689,6 +1689,45 @@ jobs:
             grype-results-k8s-controller.sarif
           if-no-files-found: ignore
 
+  acme_http01:
+    name: ACME HTTP-01 on an installed Linux agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.28.8"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check issuance, renewal and failures against a test CA
+        run: node tests/e2e/http01-webroot/run.js
+      - name: Install Certbot
+        run: |
+          sudo python3 -m venv /opt/certbot
+          sudo /opt/certbot/bin/pip install certbot==4.2.0
+      - name: Start the application
+        run: docker compose -f deploy/compose/docker-compose.test.yml up --detach --build --wait api
+      - name: Check the installed service through the API
+        env:
+          NODE_ENV: test
+          CERTOPS_ENABLED: "true"
+          CERTOPS_CSR_DISPOSABLE_STACK: "1"
+          CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+        run: sudo --preserve-env env "PATH=$PATH" node --test tests/e2e/http01-webroot/installed-agent.js
+      - name: Show service logs
+        if: failure()
+        run: |
+          sudo journalctl --unit tokentimer-agent.service --no-pager --lines 200
+          docker compose -f deploy/compose/docker-compose.test.yml logs --no-color --tail 60 api
+      - name: Stop the application
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.test.yml down --volumes --remove-orphans
+
   # The package built here is unsigned. These jobs test it and never qualify a release.
   windows_bundle_build:
     name: Build unsigned Windows bundled package

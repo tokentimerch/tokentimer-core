@@ -10,7 +10,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { createAcmeAdapter, resolveCertificateOutputPaths } = require("../acme");
+const { createAcmeAdapter, resolveAcmeStatePaths, resolveCertificateOutputPaths } = require("../acme");
+const { withWebrootChallenge } = require("../acme/http01-challenge");
 const { buildEvidenceItem } = require("../evidence");
 
 /** Evidence metadata values cap at 512 chars (evidence/index.js
@@ -73,12 +74,39 @@ function readStagedCertificateChain(paths) {
 }
 
 /**
+ * Maps an HTTP-01 problem found before Certbot ran onto an issuer outcome.
+ * `clientStarted: false` proves that no order exists, so the control plane may
+ * retry an automatic renewal.
+ */
+function webrootRefusal({ code, detail, rejectionReason }, jobId) {
+  if (rejectionReason) return { outcome: "refused", rejectionReason, detail };
+  return {
+    outcome: "failed",
+    detail,
+    evidence: [
+      buildEvidenceItem({
+        eventType: "validation.failed",
+        observedAt: new Date().toISOString(),
+        summary: `ACME HTTP-01 check failed for job ${jobId} before contacting the CA.`,
+        metadata: [
+          { name: "step", value: "acme" },
+          { name: "clientStarted", value: false },
+          { name: "code", value: code },
+        ],
+      }),
+    ],
+  };
+}
+
+/**
  * @param {object} params
  * @param {string} params.acmeKind "certbot" | "acme.sh"
  * @param {string[]} params.argv command profile argv the policy engine resolved
  * @param {string} params.caEndpoint ACME directory URL
  * @param {string|null} [params.preferredChain]
  * @param {{ eabKid: string, eabHmacKey: string }|null} [params.eabCredentials]
+ * @param {{ webroot: object, protectedPaths: string[] }|null} [params.http01] webroot
+ *   selected for an HTTP-01 order; null runs DNS-01
  * @param {string} params.stateDir agent state dir; ACME account state nests under it
  * @param {string} params.scratchDir directory for the job-scoped CSR and staged chain
  * @param {string} params.jobId names the scratch files and log lines
@@ -93,6 +121,7 @@ function createAcmeIssuer({
   preferredChain = null,
   certbotAccountId,
   eabCredentials = null,
+  http01 = null,
   stateDir,
   scratchDir,
   jobId,
@@ -111,11 +140,12 @@ function createAcmeIssuer({
       info(
         `job ${jobId}: starting ACME order (${acmeKind}) against ${caEndpoint} for ${domains.join(", ")}`,
       );
+      const orderSignal = signal && operationSignal ? AbortSignal.any([signal, operationSignal]) : signal || operationSignal;
       const adapter = createAcmeAdapter({
         kind: acmeKind,
         commandProfile: { argv },
         execFileImpl,
-        signal: signal && operationSignal ? AbortSignal.any([signal, operationSignal]) : signal || operationSignal,
+        signal: orderSignal,
       });
       const renewalOpts = {
         caEndpoint,
@@ -133,7 +163,17 @@ function createAcmeIssuer({
         renewalOpts.eabKid = eabCredentials.eabKid;
         renewalOpts.eabHmacKey = eabCredentials.eabHmacKey;
       }
-      const renewal = await adapter.runRenewal(renewalOpts);
+      let renewal;
+      if (http01) {
+        const challenge = await withWebrootChallenge(
+          { ...http01, certbotConfigDir: resolveAcmeStatePaths(stateDir).certbotConfigDir, signal: orderSignal },
+          (challengeArgs) => adapter.runRenewal({ ...renewalOpts, challengeArgs }),
+        );
+        if (!challenge.ok) return webrootRefusal(challenge, jobId);
+        renewal = challenge.value;
+      } else {
+        renewal = await adapter.runRenewal(renewalOpts);
+      }
       if (renewal.allowed === false) {
         return {
           outcome: "refused",
@@ -144,7 +184,8 @@ function createAcmeIssuer({
       if (renewal.renewed !== true) {
         return {
           outcome: "failed",
-          detail: `acme step failed with exit code ${renewal.exitCode}: ${acmeFailureDetail(renewal)}`,
+          detail: renewal.challengeFailure?.detail ??
+            `acme step failed with exit code ${renewal.exitCode}: ${acmeFailureDetail(renewal)}`,
           evidence: [
             buildEvidenceItem({
               eventType: "validation.failed",
@@ -153,6 +194,7 @@ function createAcmeIssuer({
               metadata: [
                 { name: "step", value: "acme" },
                 { name: "exitCode", value: renewal.exitCode },
+                ...(renewal.challengeFailure ? [{ name: "code", value: renewal.challengeFailure.code }] : []),
                 { name: "stderrExcerpt", value: boundMetadataExcerpt(renewal.stderrExcerpt) },
                 { name: "stdoutExcerpt", value: boundMetadataExcerpt(renewal.stdoutExcerpt) },
               ],
@@ -190,4 +232,4 @@ function createAcmeIssuer({
   return Object.freeze({ kind: "acme", step: "acme", submit });
 }
 
-module.exports = { createAcmeIssuer };
+module.exports = { createAcmeIssuer, webrootRefusal };
