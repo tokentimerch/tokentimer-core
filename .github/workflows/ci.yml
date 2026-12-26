@@ -23,6 +23,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_issuer_revocation:
+        description: Also revoke through a disposable ACME CA with an installed Linux agent
+        required: false
+        default: false
+        type: boolean
       native_windows_bundle:
         description: Also install the unsigned Windows package with bundled Node.js on disposable Servers
         required: false
@@ -36,7 +41,7 @@ permissions:
 
 concurrency:
   # Keep the push run required by Release independent of manual CI and Windows qualification.
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}${{ inputs.native_windows_bundle && '-bundle' || '' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ inputs.native_windows_revocation && '-revocation' || '' }}${{ inputs.native_windows_material && '-material' || '' }}${{ inputs.native_issuer_revocation && '-issuer-revocation' || '' }}${{ inputs.native_windows_bundle && '-bundle' || '' }}
   cancel-in-progress: true
 
 env:
@@ -603,6 +608,7 @@ jobs:
               await client.query('CREATE DATABASE certops_viewer_ci_test');
               await client.query('CREATE DATABASE acme_renewal_retry_ci_test');
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
+              await client.query('CREATE DATABASE issuer_revocation_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
               await client.query('CREATE DATABASE pagerduty_ci_issue364_test');
               for (const history of ['78','80','81','82','92','94','legacy79','legacy81']) {
@@ -724,6 +730,13 @@ jobs:
           node apps/api/migrations/migrate.js
           # These files share a database; the creator-deletion test alters tables.
           node --test --test-force-exit --test-concurrency=1 tests/postgres/workspace-delete-certops.test.js tests/postgres/certops-period-creator-delete.test.js tests/postgres/retired-identity-periods.test.js tests/postgres/distribution-claim-locking.test.js
+      - name: Bind ACME issuance receipts and revocation authority on isolated PostgreSQL
+        env:
+          DB_NAME: issuer_revocation_ci_test
+          CERTOPS_ENABLED: "true"
+        run: |
+          node apps/api/migrations/migrate.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/acme-issuance-receipts.test.js tests/postgres/acme-renewal-account-evidence.test.js tests/postgres/issuer-revocation-authority.test.js tests/postgres/issuer-revocation-lifecycle.test.js tests/postgres/issuer-revocation-records.test.js tests/postgres/issuer-revocation-verification.test.js
       - name: Replay all supported immutable migration histories
         run: pnpm exec mocha --no-config tests/integration/certops-distribution-upgrade.test.js tests/integration/certops-distribution-compatibility.test.js --timeout 120000 --exit
       - name: Verify material provider version pins and retained-version rollback
@@ -1898,3 +1911,104 @@ jobs:
               if ($startedService) { Stop-Service -Name $service.Name -ErrorAction Stop }
             }
           }
+
+  issuer_revocation_native:
+    name: Installed agent issuer revocation (${{ matrix.status }}, ${{ matrix.architecture }})
+    if: github.event_name == 'workflow_dispatch' && inputs.native_issuer_revocation == true
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The OCSP run covers every scenario after an upgrade from the published
+        # release. The CRL run repeats the confirmation with a signed CRL.
+        status: [ocsp, crl]
+        architecture: [x64, arm64]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: acceptance
+          POSTGRES_PASSWORD: synthetic-release-acceptance-only
+          POSTGRES_DB: issuer_revocation_lab_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U acceptance -d issuer_revocation_lab_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the exact candidate
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]] || { echo "Candidate SHA mismatch"; exit 1; }
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: ./.github/actions/certops-node-setup
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Match the release package toolchain, including the observed-revocation helper.
+          go-version: '1.26.12'
+          cache: false
+      - name: Test the revocation helper
+        working-directory: packages/agent/reference/observed-revocation
+        run: go vet ./... && go test -count=1 ./...
+      - name: Install the ACME client and the disposable CA
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq certbot postgresql-client-16
+          GOBIN="$RUNNER_TEMP/pebble" go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+          node tests/e2e/helpers/build-issuer-revocation-pebble.js "$RUNNER_TEMP/pebble" ${{ matrix.status }}
+      - name: Build the shipped archive and the candidate that enables the capability
+        run: |
+          cp -r packages/agent "$RUNNER_TEMP/shipped-source"
+          node "$RUNNER_TEMP/shipped-source/scripts/pack-release.js" --out-dir "$RUNNER_TEMP/shipped"
+          node scripts/certops-agent-package.js packages/agent "$RUNNER_TEMP/candidate" "$GITHUB_SHA" issuer-acme-revocation-v1,certbot-account-evidence-v1
+          # Both archives carry the reviewed helper, and differ only by the capability list.
+          mkdir "$RUNNER_TEMP/unpacked-shipped" "$RUNNER_TEMP/unpacked-candidate"
+          tar xzf "$RUNNER_TEMP"/shipped/*.tgz -C "$RUNNER_TEMP/unpacked-shipped"
+          find "$RUNNER_TEMP/candidate" -name '*.tgz' -exec tar xzf {} -C "$RUNNER_TEMP/unpacked-candidate" \;
+          for arch in amd64 arm64; do
+            helper="bin/tokentimer-observed-revocation-linux-$arch"
+            git show "HEAD:packages/agent/$helper" | cmp - "$RUNNER_TEMP/unpacked-candidate/package/$helper"
+          done
+          diff -rq "$RUNNER_TEMP/unpacked-shipped" "$RUNNER_TEMP/unpacked-candidate" > "$RUNNER_TEMP/archive-differences" || true
+          cat "$RUNNER_TEMP/archive-differences"
+          test "$(wc -l < "$RUNNER_TEMP/archive-differences")" = 2
+          test "$(grep -c 'src/capabilities/qualified-capabilities' "$RUNNER_TEMP/archive-differences")" = 2
+      - name: Prepare the published release to upgrade from
+        if: matrix.status == 'ocsp'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --depth 1 origin refs/tags/v0.23.0:refs/tags/v0.23.0
+          mkdir "$RUNNER_TEMP/baseline"
+          git archive v0.23.0 | tar x -C "$RUNNER_TEMP/baseline"
+          (cd "$RUNNER_TEMP/baseline" && pnpm install --frozen-lockfile)
+          gh release download v0.23.0 --pattern tokentimer-agent-0.23.0.tgz --dir "$RUNNER_TEMP"
+          echo "TT_LAB_BASELINE_TREE=$RUNNER_TEMP/baseline" >> "$GITHUB_ENV"
+          echo "TT_LAB_BASELINE_ARCHIVE=$RUNNER_TEMP/tokentimer-agent-0.23.0.tgz" >> "$GITHUB_ENV"
+      - name: Revoke through the installed agent
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          DB_NAME: issuer_revocation_lab_test
+          DB_USER: acceptance
+          DB_PASSWORD: synthetic-release-acceptance-only
+          CERTOPS_CSR_DISPOSABLE_STACK: "1"
+          TT_ISSUER_REVOCATION_DISPOSABLE_HOST: "1"
+          TT_LAB_STATUS: ${{ matrix.status }}
+          TT_LAB_CANDIDATE: ${{ runner.temp }}/candidate
+          TT_LAB_SHIPPED: ${{ runner.temp }}/shipped
+          TT_LAB_REPORT: ${{ github.workspace }}/qualification-results/issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}.json
+        run: sudo --preserve-env env "PATH=$RUNNER_TEMP/pebble:$PATH" node tests/e2e/issuer-revocation-installed.js
+      - name: Keep the scenario results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}
+          path: qualification-results/issuer-revocation-${{ matrix.status }}-${{ matrix.architecture }}.json
+          if-no-files-found: error

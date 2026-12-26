@@ -87,8 +87,8 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(withRetirement.find(x => x.name === "certops_material_reconciliation").version, 121);
   const previous = composeMigrations(migrations.filter(({ version }) => version < 136), withRetirement);
   const upgraded = composeMigrations(migrations, withRetirement);
-  assert.deepEqual(upgraded.slice(0, -6), previous);
-  const [digest, logReason, storeOnly, restore, tokens, renewals] = upgraded.slice(-6);
+  assert.deepEqual(upgraded.slice(0, -7), previous);
+  const [digest, logReason, storeOnly, restore, receipts, tokens, renewals] = upgraded.slice(-7);
   assert.equal(digest.name, "workspace_weekly_digest_day");
   assert.equal(digest.version, previous.at(-1).version + 1);
   assert.equal(logReason.name, "certops_agent_log_disabled_reason");
@@ -97,8 +97,10 @@ test("reviewed rotation preview remains exact and rejects gaps or swapped rows",
   assert.equal(storeOnly.version, logReason.version + 1);
   assert.equal(restore.name, "certops_identity_restore");
   assert.equal(restore.version, storeOnly.version + 1);
+  assert.equal(receipts.name, "certops_acme_file_issuance_receipts");
+  assert.equal(receipts.version, restore.version + 1);
   assert.equal(tokens.name, "workspace_automation_tokens");
-  assert.equal(tokens.version, restore.version + 1);
+  assert.equal(tokens.version, receipts.version + 1);
   assert.equal(renewals.name, "automation_renewal_requests");
   assert.equal(renewals.version, tokens.version + 1);
   for (let length = withRetirement.length; length <= upgraded.length; length++) {

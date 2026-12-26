@@ -41,6 +41,8 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
         "material-cleanup-vault-kv2-v1",
         "material-cleanup-openbao-kv2-v1",
         "material-consumer-staging-v1",
+        "certbot-account-evidence-v1",
+        "issuer-acme-revocation-v1",
       ],
     );
   });
@@ -52,6 +54,10 @@ describe("qualified-capabilities manifest gate (ADR-0012 decision 14)", () => {
 
   it("does not advertise explicit-IP IIS support before qualification", () => {
     assert.deepEqual(filterQualifiedCapabilities(["iis-explicit-ip-v1"]), []);
+  });
+
+  it("keeps ACME account evidence and issuer revocation unadvertised before qualification", () => {
+    assert.deepEqual(filterQualifiedCapabilities(["certbot-account-evidence-v1", "issuer-acme-revocation-v1"]), []);
   });
 
   it("advertises AD CS and distribution capabilities once the manifest qualifies them", () => {

@@ -95,6 +95,26 @@ function baseRenewalInputs(overrides = {}) {
   };
 }
 
+test("explicit Certbot account is passed to issuance without changing defaults", async () => {
+  const exec = makeExecStub();
+  const adapter = certbotAdapter(exec);
+  const account = "0123456789abcdef0123456789abcdef";
+  await adapter.runRenewal(baseRenewalInputs({ certbotAccountId: account }));
+  const args = exec.calls[0].args;
+  assert.equal(args[args.indexOf("--account") + 1], account);
+  await adapter.runRenewal(baseRenewalInputs());
+  assert.equal(exec.calls[1].args.includes("--account"), false);
+});
+
+test("invalid account IDs and other clients fail before spawning", async () => {
+  const exec = makeExecStub();
+  for (const account of ["", "--server", "../account", "A".repeat(32)]) {
+    await assert.rejects(certbotAdapter(exec).runRenewal(baseRenewalInputs({ certbotAccountId: account })), /certbotAccountId/);
+  }
+  await assert.rejects(acmeShAdapter(exec).runRenewal(baseRenewalInputs({ certbotAccountId: "a".repeat(32) })), /certbotAccountId/);
+  assert.equal(exec.calls.length, 0);
+});
+
 // ---------------------------------------------------------------------------
 // listSupportedAdapters
 // ---------------------------------------------------------------------------

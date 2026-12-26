@@ -38,6 +38,7 @@ The generic package uses the Node.js installed on the server. The bundled packag
 - [Supporting database runner](../../../scripts/certops-integration-qualification.js): exact named integration groups and bounded reporting.
 - [Windows qualification sources](../../../packages/agent/scripts/host) and [E2E helpers](../../../tests/e2e/helpers): host fixtures, safety boundaries and cleanup.
 - [Native and browser E2E tests](../../../tests/e2e): public API, installed agents, independent TLS and UI journeys.
+- [Installed issuer revocation](../../../tests/e2e/issuer-revocation-installed.js): the Linux agent archive against a disposable ACME CA with signed OCSP and CRL status. Dispatch `ci.yml` with `native_issuer_revocation` and `expected_sha`.
 - [Distribution guide](qualification/distribution/README.md): shared disposable lab operation; scenario details are beside its tests.
 - [AD CS lab guide](../../../infra/certops-adcs/README.md): protected environment setup, ownership and independent TTL cleanup.
 - [Release collector](../../../scripts/certops-release-qualification.js) and [skip mapper](../../../scripts/certops-skip-qualification.js): evidence validation and inventory maintenance.

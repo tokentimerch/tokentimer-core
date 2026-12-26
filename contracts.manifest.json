@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "71a8d24c6ea0c2a6a0283c41ec66e58d1037ebfea93ea5cedac52b91bb98e99e"
+          "sha256": "66a0dae048c4bbc38e7539c9ff67a90c380e9a78bf08037bb378385061704aef"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "71a8d24c6ea0c2a6a0283c41ec66e58d1037ebfea93ea5cedac52b91bb98e99e"
+          "sha256": "66a0dae048c4bbc38e7539c9ff67a90c380e9a78bf08037bb378385061704aef"
         },
         {
           "id": "auth-route-compat-contract",
@@ -184,7 +184,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "1a06b9b1b10b10e09fc038778a20ff1294c5472424c9f11811ac43e0d9c2dc4f"
+          "sha256": "32f1f828a3c811dea65509713e98727a87562072b978b9171ec48e31e7f055fa"
         },
         {
           "id": "certops-renewal-profile-schema",
@@ -218,11 +218,23 @@
           "status": "existing"
         },
         {
+          "id": "certops-issuer-revocation-payload-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/issuer-revocation-payload.schema.json",
+          "status": "existing"
+        },
+        {
+          "id": "certops-issuer-revocation-check-payload-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/issuer-revocation-check-payload.schema.json",
+          "status": "existing"
+        },
+        {
           "id": "certops-signed-job-validator-module",
           "kind": "module",
           "path": "packages/contracts/certops/validate-signed-job.cjs",
           "status": "existing",
-          "sha256": "386489ed4a0441f66d992e534da0ae5c909213445ab088d1c5b9fab2d1d61666"
+          "sha256": "05923ff01e9ca5efe1a0f3d97002da4c1e0dccd2321666b573feaed2d1d87188"
         },
         {
           "id": "certops-evidence-schema",
@@ -253,7 +265,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "c2f34bc4fc8d9197d3153b10f99c4e4d77f03c25f0ea4ad6afb48b8c1630faab"
+          "sha256": "9ff42c1abd727329dcb4b1d14b749a1fa5c4bb5740c7740de8cd54901d8cd658"
         },
         {
           "id": "certops-trust-job-payload-schema",

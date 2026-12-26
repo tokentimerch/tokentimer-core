@@ -208,6 +208,7 @@ describe("CertOps route hardening", () => {
       "GET /api/v1/workspaces/:id/certops/certificates",
       "GET /api/v1/workspaces/:id/certops/certificates/:certId",
       "GET /api/v1/workspaces/:id/certops/certificates/:certId/instances",
+      "GET /api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
       "GET /api/v1/workspaces/:id/certops/certificates/:certId/observations",
       "GET /api/v1/workspaces/:id/certops/csrs",
       "GET /api/v1/workspaces/:id/certops/csrs/:csrId",
@@ -238,6 +239,9 @@ describe("CertOps route hardening", () => {
       "POST /api/v1/workspaces/:id/certops/certificate-identities/:identityId/retire",
       "POST /api/v1/workspaces/:id/certops/certificates",
       "POST /api/v1/workspaces/:id/certops/certificates/:certId/renewal-setup",
+      "POST /api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
+      "POST /api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/check",
+      "POST /api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/confirm",
       "POST /api/v1/workspaces/:id/certops/certificates/:certId/retire",
       "POST /api/v1/workspaces/:id/certops/csrs",
       "POST /api/v1/workspaces/:id/certops/csrs/:csrId/acknowledge-names",
@@ -899,6 +903,9 @@ describe("CertOps route hardening", () => {
   it("runs private-key rejection before rollout gating and authorization on write routes", () => {
     for (const [method, routePath] of [
       ["post", "/api/v1/workspaces/:id/certops/certificates"],
+      ["post", "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation"],
+      ["post", "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/check"],
+      ["post", "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/confirm"],
       ["post", "/api/v1/workspaces/:id/certops/certificates/:certId/retire"],
       ["post", "/api/v1/workspaces/:id/certops/imports"],
       ["put", "/api/v1/workspaces/:id/certops/settings"],

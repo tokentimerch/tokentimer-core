@@ -1796,3 +1796,30 @@ test("rotation acknowledgement retries with the candidate bearer without exposin
   assert.equal(calls[0].init.headers.authorization, `Bearer ${NEW_ROTATION_CREDENTIAL}`);
   assert.equal(calls[0].init.headers.authorization, calls[1].init.headers.authorization);
 });
+
+test("reportResult preserves claim-bound file ACME receipt", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { X509Certificate, createHash } = require("node:crypto");
+  const chain = fs.readFileSync(path.join(__dirname, "../verify/fixtures/chain-leaf-fullchain.crt.pem"), "utf8").match(/-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g);
+  const leaf = new X509Certificate(chain[0]), issuer = new X509Certificate(chain[1]);
+  const digest = (certificate) => createHash("sha256").update(certificate.raw).digest("hex");
+  const receipt = { operationId: "job-1", accountId: "a".repeat(32), accountUri: "https://ca.test/acct/1", directoryUrl: "https://ca.test/directory", certificatePem: leaf.toString(), certificateSha256: digest(leaf), issuerPem: issuer.toString(), issuerSha256: digest(issuer) };
+  const calls = stubFetch([{ status: 202, json: { accepted: true } }]);
+  const client = createProtocolClient({ serverUrl: "https://example.test", agentId: "agent-1", protocolVersion: "1.0.0", getCredential: () => CREDENTIAL });
+  await client.reportResult({ jobId: "job-1", attemptId: "attempt-1", claimId: "claim-1", status: "succeeded", fileAcmeIssuanceReceipt: receipt });
+  assert.deepEqual(calls[0].parsedBody.body.fileAcmeIssuanceReceipt, receipt);
+  assert.equal(calls[0].parsedBody.body.claimId, "claim-1");
+  assert.match(calls[0].init.headers.authorization || calls[0].init.headers.Authorization, /^Bearer /);
+});
+
+test("reportResult carries issuer submission without asserting certificate status", async () => {
+  const calls = stubFetch([{ status: 202, json: { accepted: true } }]);
+  const client = createProtocolClient({
+    serverUrl: "https://example.test", agentId: "agent-1", protocolVersion: "1.0.0", getCredential: () => CREDENTIAL,
+  });
+  const result = { jobId: "job-1", attemptId: "attempt-1", claimId: "claim-1", status: "orphaned_unknown_effect" };
+  await client.reportResult({ ...result, issuerRevocationResult: { outcome: "outcome_unknown" } });
+  assert.deepEqual(calls[0].parsedBody.body.issuerRevocationResult, { outcome: "outcome_unknown" });
+  assert.equal(calls[0].parsedBody.body.claimId, "claim-1");
+});
