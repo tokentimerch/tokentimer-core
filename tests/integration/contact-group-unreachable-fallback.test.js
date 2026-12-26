@@ -354,6 +354,33 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal(["everyone", "successor"]);
   });
 
+  it("discards an old threshold the fallback does not use and sends its next one", async () => {
+    const s = await scenario("oldthreshold", {
+      team: { emails: ["original"] },
+      fallback: { emails: ["later"] },
+    });
+    await setGroup(s, "default", { thresholds: [1] });
+    await queue();
+    const [queued] = await alerts(s);
+    expect(queued.threshold_days).to.equal(7);
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await deliver();
+    await deliver();
+    const [discard] = await rows(
+      "SELECT status, error_message, next_attempt_at FROM alert_queue WHERE id = $1", [queued.id],
+    );
+    expect(discard).to.deep.equal({
+      status: "sent", next_attempt_at: null,
+      error_message: "Discarded: default contact group does not use this threshold",
+    });
+    expect(mailedTo(s)).to.deep.equal([]);
+    expect(await rows("SELECT 1 FROM alert_delivery_log WHERE alert_queue_id=$1", [queued.id])).to.deep.equal([]);
+    await reachThreshold(s, 1);
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["later"]);
+  });
+
   it("uses the group again when it is repaired before delivery", async () => {
     const s = await scenario("repaired", {
       team: { emails: ["first"] },
@@ -449,7 +476,23 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal(["mailbox"]);
     const open = await warnings(s);
     expect(open).to.have.length(1);
-    expect(open[0].message).to.include("WhatsApp is not configured");
+    expect(open[0].message).to.include("WhatsApp sender and message template");
+  });
+
+  it("uses fallback thresholds when only the post-expiry WhatsApp template is set", async () => {
+    const s = await scenario("missingtemplate", {
+      team: { phones: ["+41790001124"] },
+      fallback: { emails: ["backup"] },
+    });
+    await setGroup(s, "default", { thresholds: [1] });
+    await queue({
+      TWILIO_ACCOUNT_SID: "AC-test", TWILIO_AUTH_TOKEN: "fixture",
+      TWILIO_WHATSAPP_FROM: "+41790001125",
+      TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRES: "",
+      TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRED: "HX-test",
+    });
+    expect(await alerts(s)).to.deep.equal([]);
+    expect((await warnings(s))[0].message).to.include("message template");
   });
 
   const enforce = { RECIPIENT_VERIFICATION_MODE: "enforce" };
@@ -542,9 +585,8 @@ describe("Contact groups that cannot alert anybody", function () {
       "contact_group_unreachable:default",
       "contact_group_unreachable:team",
     ]);
-    open.forEach((warning) =>
-      expect(warning.message).to.include("Nobody is alerted"),
-    );
+    expect(open[0].message).to.include("no working fallback");
+    expect(open[1].message).to.include("Nobody is alerted");
     // Later runs change nothing: no retry loop, no new warning.
     const settled = await activity(s);
     await queue();
@@ -567,9 +609,22 @@ describe("Contact groups that cannot alert anybody", function () {
     });
   });
 
-  it("warns about a group that only an agent uses", async () => {
-    const s = await scenario("agentonly", {
+  it("excludes retired certificates from removal impact", async () => {
+    const s = await scenario("retired", {
       team: { emails: ["operator"] },
+      fallback: { emails: ["office"] },
+    });
+    await TestUtils.execQuery(
+      "UPDATE tokens SET cert_lifecycle_status = 'revoked' WHERE id = $1", [s.tokenId],
+    );
+    const impact = await as("get", `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`)
+      .query({ contact_id: s.groups[0].email_contact_ids[0] }).expect(200);
+    expect(impact.body.groups[0]).to.include({ id: "team", assets: 0 });
+  });
+
+  it("warns when an agent loses email even if WhatsApp can reach the group", async () => {
+    const s = await scenario("agentonly", {
+      team: { emails: ["operator"], phones: ["+41790001123"] },
       fallback: { emails: ["office"] },
     });
     const operator = s.groups[0].email_contact_ids[0];
@@ -602,9 +657,10 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(impact.body.groups[0]).to.include({ id: "team", assets: 0, agents: 1 });
 
     await setGroup(s, "team", { email_contact_ids: [] });
-    await queue();
+    await queue({ WHATSAPP_DRY_RUN: "true" });
     let open = await warnings(s);
     expect(open).to.have.length(1);
+    expect(open[0].message).to.include("Agents cannot use WhatsApp");
     expect(open[0].message).to.match(/^Alerts go to the default contact group, Everyone\./);
 
     // The saved default was deleted: nobody can take over.
@@ -617,9 +673,22 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(open).to.have.length(1);
     expect(open[0].message).to.include("the workspace has no default contact group");
 
-    // Nothing uses the group any more: nothing to repair.
+    // Even without downtime alerts, new certificates still use the agent's groups.
     await TestUtils.execQuery(
       "UPDATE certops_agents SET downtime_alerts_enabled = FALSE WHERE id = $1",
+      [agent.rows[0].id],
+    );
+    await setGroup(s, "team", { email_contact_ids: [operator], whatsapp_contact_ids: [] });
+    const discoveryImpact = await as(
+      "get", `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`,
+    ).query({ contact_id: operator }).expect(200);
+    expect(discoveryImpact.body.groups[0]).to.include({ id: "team", agents: 1 });
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await queue();
+    expect(await warnings(s)).to.have.length(1);
+
+    await TestUtils.execQuery(
+      "DELETE FROM certops_agent_contact_groups WHERE agent_id = $1",
       [agent.rows[0].id],
     );
     await queue();

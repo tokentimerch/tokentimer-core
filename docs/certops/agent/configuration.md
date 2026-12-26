@@ -96,7 +96,7 @@ See [revocation checks](configuration/trust.md#check-revocation) for responder U
 In **Certificate Management → Agents**, workspace managers and admins can choose **Contact groups** in **Deploy an agent** or **Edit alerting**, even with downtime alerts off. These groups apply to downtime alerts and newly discovered certificates.
 
 - The first agent to discover a certificate sets its groups. Rediscovery, rotation and later agent changes preserve them. Edit the certificate to change its groups.
-- Without an assigned group that still has a contact or webhook, discovery uses the workspace default.
+- Without an assigned group that still has a contact or webhook, discovery uses the workspace default. After repairing an empty group, edit the certificates discovered while it was empty to assign them to it.
 - If no assigned group can receive alerts, [the default group takes over](../../CONFIGURATION_BASICS.md#unreachable-group) at its own thresholds, leaving assignments intact. Check its weekly digest settings too.
 
 ## Related

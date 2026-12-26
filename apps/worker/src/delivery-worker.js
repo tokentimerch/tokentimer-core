@@ -1975,28 +1975,51 @@ export async function deliveryWorkerJob({
         // channels snapshot stored at enqueue. A reassignment from an
         // email group to a WhatsApp group before send must add WhatsApp.
         const assignedIds = assignedIdsFromRow(alert.assigned_ids);
+        const singleShot = isSingleShotAlert(alert);
+        const unreachableGroups = await groupReach.unreachableGroupsForAsset(client, {
+          workspaceId: alert.workspace_id,
+          settings: alert,
+          assignedIds,
+          whatsapp: whatsAppAllowedForAlertKey(alert.alert_key),
+          whatsappTemplate: singleShot ? null : groupReach.expiryTemplate(alert.expiration),
+        });
         const resolvedGroups = resolveContactGroupsForAsset({
           contactGroups: alert.contact_groups,
           assignedIds,
           defaultContactGroupId: alert.default_contact_group_id,
-          unreachableGroups: await groupReach.unreachableGroupsForAsset(client, {
-            workspaceId: alert.workspace_id,
-            settings: alert,
-            assignedIds,
-            whatsapp: whatsAppAllowedForAlertKey(alert.alert_key),
-          }),
+          unreachableGroups,
         });
         const workspaceThresholds = Array.isArray(alert.alert_thresholds)
           ? alert.alert_thresholds.filter((n) => Number.isFinite(n))
           : [];
         // Endpoint/agent/renewal store threshold_days=0; that is not an expiry window.
-        const eligibleGroups = isSingleShotAlert(alert)
+        const eligibleGroups = singleShot
           ? resolvedGroups
           : unionGroupsForThresholdWindow(
               resolvedGroups,
               workspaceThresholds,
               alert.threshold_days,
             );
+        // A queued threshold can belong only to the original groups. The
+        // fallback receives its own thresholds when discovery reaches them.
+        if (!singleShot && eligibleGroups.length === 0 && resolvedGroups.length === 1 &&
+            String(resolvedGroups[0].id) === String(alert.default_contact_group_id) &&
+            assignedIds.length && assignedIds.every((id) => unreachableGroups.has(String(id))) &&
+            !unreachableGroups.has(String(alert.default_contact_group_id))) {
+          const discarded = await client.query(
+            `UPDATE alert_queue SET status = 'sent', last_attempt = NOW(),
+                    error_message = 'Discarded: default contact group does not use this threshold',
+                    next_attempt_at = NULL, delivery_claim_id = NULL, updated_at = NOW()
+              WHERE id = $1 AND delivery_claim_id = $2 AND status <> 'partial'
+                AND NOT EXISTS (SELECT 1 FROM alert_delivery_log
+                                 WHERE alert_queue_id = $1 AND status = 'success')`,
+            [alert.id, claimId],
+          );
+          if (discarded.rowCount) {
+            await resolveOperationalNotification(client, alert.workspace_id, `delivery_blocked:${alert.id}`);
+            continue;
+          }
+        }
         const { contactGroupId, contactGroupName } = contactGroupAuditFields(
           assignedIds,
           resolvedGroups,
