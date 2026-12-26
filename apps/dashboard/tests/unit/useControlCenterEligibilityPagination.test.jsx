@@ -143,6 +143,7 @@ describe('Control Center eligibility paging', () => {
     expect(result.current.eligibilitySummary).toEqual({
       outside_threshold: 1,
       due: 1,
+      blocked: 0,
       suppressed: 1,
     });
   });
@@ -209,6 +210,7 @@ describe('Control Center eligibility paging', () => {
     expect(result.current.eligibilitySummary).toEqual({
       outside_threshold: 14,
       due: 0,
+      blocked: 0,
       suppressed: 0,
     });
     expect(getTokensMock).toHaveBeenCalledWith({
@@ -233,6 +235,7 @@ describe('Control Center eligibility paging', () => {
     expect(result.current.eligibilitySummary).toEqual({
       outside_threshold: 11,
       due: 2,
+      blocked: 0,
       suppressed: 1,
     });
 

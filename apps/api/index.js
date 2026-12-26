@@ -361,6 +361,7 @@ app.use((error, req, res, next) => {
 // ahead of the global limiter so unauthenticated Twilio callbacks are not
 // delayed by speedLimiter or double-counted against GLOBAL_RATE_LIMIT_MAX.
 app.use(require("./routes/contacts"));
+app.use(require("./routes/contactGroupImpact"));
 app.use(require("./routes/whatsapp"));
 app.use(require("./routes/recipientVerification"));
 

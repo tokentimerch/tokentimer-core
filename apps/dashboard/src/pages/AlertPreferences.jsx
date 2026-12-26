@@ -110,6 +110,9 @@ import {
 } from 'react-icons/fi';
 import TestWhatsappButton from '../components/TestWhatsappButton.jsx';
 import ThresholdDaysEditor from '../components/ThresholdDaysEditor.jsx';
+import ContactGroupRemovalImpact, {
+  useContactGroupRemovalImpact,
+} from '../components/ContactGroupRemovalImpact.jsx';
 import {
   DEFAULT_ALERT_THRESHOLDS,
   getGroupThresholdInheritHint,
@@ -962,6 +965,12 @@ export default function AlertPreferences({
     direction: 'asc',
   });
   const [contactDeleteTarget, setContactDeleteTarget] = useState(null);
+  const removalImpact = useContactGroupRemovalImpact(
+    workspaceId,
+    contactDeleteTarget
+      ? { contactId: contactDeleteTarget.id }
+      : { webhookName: webhookDeleteTarget?.webhook?.name }
+  );
   const [newContactFirstName, setNewContactFirstName] = useState('');
   const [newContactLastName, setNewContactLastName] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
@@ -5170,6 +5179,10 @@ export default function AlertPreferences({
                   longer receive alerts. This change is saved immediately.
                 </AlertDescription>
               </Alert>
+              <ContactGroupRemovalImpact
+                state={removalImpact}
+                dashboard={dashboard}
+              />
 
               {webhookDeleteTarget?.webhook ? (
                 <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -5236,6 +5249,7 @@ export default function AlertPreferences({
               <Button
                 minW={{ base: '100%', sm: '128px' }}
                 onClick={confirmWebhookDelete}
+                isDisabled={removalImpact.status === 'loading'}
                 {...dangerButtonProps}
               >
                 Delete Webhook
@@ -5284,6 +5298,10 @@ export default function AlertPreferences({
                   immediately.
                 </AlertDescription>
               </Alert>
+              <ContactGroupRemovalImpact
+                state={removalImpact}
+                dashboard={dashboard}
+              />
 
               {contactDeleteTarget ? (
                 <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -5363,6 +5381,7 @@ export default function AlertPreferences({
               <Button
                 minW={{ base: '100%', sm: '128px' }}
                 onClick={confirmContactDelete}
+                isDisabled={removalImpact.status === 'loading'}
                 {...dangerButtonProps}
               >
                 Remove Contact

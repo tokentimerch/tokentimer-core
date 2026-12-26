@@ -132,7 +132,7 @@ async function probe() {
     ]);
     // Session-local tables exercise production queries without changing application data.
     await client.query(`
-      CREATE TEMP TABLE workspaces (id uuid, created_by int, created_at timestamptz, is_frozen boolean);
+      CREATE TEMP TABLE workspaces (id uuid, created_by int, created_at timestamptz, is_frozen boolean, plan text NOT NULL);
       CREATE TEMP TABLE workspace_memberships (workspace_id uuid, user_id int, role text);
       CREATE TEMP TABLE workspace_settings (
         workspace_id uuid, alert_thresholds jsonb, webhook_urls jsonb, contact_groups jsonb,
@@ -155,8 +155,8 @@ async function probe() {
       );
     `);
     await client.query(
-      "INSERT INTO workspaces VALUES ($1, 42, '2026-01-01Z', false)",
-      [workspaceId],
+      "INSERT INTO workspaces VALUES ($1, 42, '2026-01-01Z', false, $2)",
+      [workspaceId, apiRoot === "apps/api" ? "oss" : "pro"],
     );
     await client.query(
       "INSERT INTO workspace_memberships VALUES ($1, 42, 'admin')",

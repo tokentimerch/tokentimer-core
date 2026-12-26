@@ -88,14 +88,53 @@ function ItemsCovered({ items, goal }) {
   );
 }
 
-function makeReaches(settings, contacts) {
+function makeReaches(settings, contacts, summary, items, enforce) {
+  // The summary checks delivery for saved selections and the default. Local
+  // contacts alone cannot tell us about consent, and can be redacted.
+  const checked = new Map();
+  for (const item of items) {
+    const allowed = summary?.references?.tokenGroups?.[item.id];
+    if (!Array.isArray(allowed)) continue;
+    for (const id of item.groupIds) checked.set(id, allowed.includes(id));
+  }
+  const facts = summary?.alerts?.contactGroups;
+  if (facts?.defaultId && typeof facts.defaultHasRecipient === 'boolean') {
+    checked.set(String(facts.defaultId), facts.defaultHasRecipient);
+  }
+  // For unticked groups, respect explicit withdrawals only in enforce mode.
+  // Do not infer a refusal from missing or redacted verification data.
+  const withdrawn = (contact, channel) =>
+    enforce &&
+    ['revoked', 'opted_out'].includes(contact.verification?.[channel]?.status);
   const emailIds = new Set(
-    contacts.filter(c => c.details?.email).map(c => String(c.id))
+    contacts
+      .filter(
+        c =>
+          settings.email_alerts_enabled !== false &&
+          c.details?.email &&
+          !withdrawn(c, 'email')
+      )
+      .map(c => String(c.id))
+  );
+  const whatsappIds = new Set(
+    contacts
+      .filter(
+        c =>
+          settings.whatsapp_available !== false &&
+          c.phone_e164 &&
+          !withdrawn(c, 'whatsapp')
+      )
+      .map(c => String(c.id))
   );
   const webhookNames = new Set(
     (settings.webhook_urls || []).filter(w => w?.name).map(w => w.name)
   );
-  return group => groupReaches(group, webhookNames, emailIds);
+  return group =>
+    checked.get(String(group.id)) ??
+    (groupReaches(group, webhookNames, emailIds) ||
+      (group.whatsapp_contact_ids || []).some(id =>
+        whatsappIds.has(String(id))
+      ));
 }
 
 function DeleteDialog({ target, defaultName, busy, onCancel, onConfirm }) {
@@ -182,14 +221,29 @@ export function RecipientsStep({ ctx, reviewing = false }) {
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const plural = useContactGroupPluralWrites();
-  const ticks = useSessionGroupTicks({ ctx, plural });
+  const [check, setCheck] = useState('ready');
+  const checkRecipients = async () => {
+    setCheck('pending');
+    try {
+      await ctx.refresh();
+      setCheck('ready');
+    } catch {
+      setCheck('failed');
+    }
+  };
+  const ticks = useSessionGroupTicks({
+    ctx: { ...ctx, refresh: checkRecipients },
+    plural,
+  });
   const load = useCallback(async () => {
     try {
-      const [settings, contacts] = await Promise.all([
+      const [settings, list] = await Promise.all([
         onboardingActions.getAlertSettings(ctx.workspaceId),
         onboardingActions.listContacts(ctx.workspaceId),
       ]);
-      setState({ loading: false, settings, contacts });
+      const contacts = Array.isArray(list) ? list : list.items || [];
+      const enforce = list.verification_summary?.mode === 'enforce';
+      setState({ loading: false, settings, contacts, enforce });
       return { settings, contacts };
     } catch (e) {
       setState({ loading: false, error: e.message });
@@ -205,7 +259,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
     setEditing(null);
     await load();
     ticks.reload();
-    await ctx.refresh();
+    await checkRecipients();
   };
 
   const confirmDelete = async () => {
@@ -269,6 +323,8 @@ export function RecipientsStep({ ctx, reviewing = false }) {
     progress: ctx.session?.progress,
     reality: ctx.summary,
   });
+  // The tick readback can arrive before the summary of reachable groups.
+  const stale = Boolean(ticks.saving) || check !== 'ready';
   // A website gets its certificate record at its first check, a certificate
   // appears when a profile is attached, an agent reports or a job finishes:
   // keep reading while something is expected and the ticks will appear by
@@ -276,6 +332,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
   useSummaryPolling(
     ctx.refresh,
     !reviewing &&
+      !stale &&
       !stepDone &&
       recipientsNeedPolling({
         goal: sessionGoal,
@@ -362,7 +419,13 @@ export function RecipientsStep({ ctx, reviewing = false }) {
     ? settings.contact_groups
     : [];
   const defaultId = String(settings.default_contact_group_id || '');
-  const reaches = makeReaches(settings, contacts);
+  const reaches = makeReaches(
+    settings,
+    contacts,
+    ctx.summary,
+    stale ? [] : ticks.items,
+    state.enforce
+  );
   const defaultGroup = groups.find(g => String(g.id) === defaultId);
   const defaultReaches = defaultGroup ? reaches(defaultGroup) : false;
   const goal = ctx.session?.intent?.goal;
@@ -440,16 +503,24 @@ export function RecipientsStep({ ctx, reviewing = false }) {
       ? adcsGap({ summary: ctx.summary, progress: ctx.session?.progress }) ||
         'attach'
       : null;
+  const unavailableSelection =
+    canTick &&
+    groups.some(g => tickState(g.id, ticks.items) !== 'none' && !reaches(g));
+  const fallback = defaultReaches
+    ? `If none can, the workspace default group "${defaultGroup.name}" takes over.`
+    : 'If none can, nobody receives the alert.';
   const sentence =
     ticks.status === 'blocked' || defaultOnly || adcsMissing
       ? ''
-      : describeTicks({
-          goal,
-          items: ticks.items,
-          defaultName: defaultGroup?.name,
-          noToken: ticks.noToken,
-          existingIds,
-        });
+      : unavailableSelection
+        ? `Only selected groups that can receive expiry alerts are used for each item. ${fallback}`
+        : describeTicks({
+            goal,
+            items: ticks.items,
+            defaultName: defaultGroup?.name,
+            noToken: ticks.noToken,
+            existingIds,
+          });
 
   return (
     <StepFrame
@@ -471,7 +542,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
               <PrimaryButton
                 onClick={confirm}
                 isLoading={confirming}
-                isDisabled={!defaultReaches}
+                isDisabled={stale || !defaultReaches}
               >
                 Use these groups
               </PrimaryButton>
@@ -480,10 +551,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
               <PrimaryButton
                 onClick={goOn}
                 isLoading={confirming}
-                isDisabled={
-                  (needsConfirm ? !stepDone : !canContinue) ||
-                  Boolean(ticks.saving)
-                }
+                isDisabled={(needsConfirm ? !stepDone : !canContinue) || stale}
               >
                 Continue
               </PrimaryButton>
@@ -492,12 +560,17 @@ export function RecipientsStep({ ctx, reviewing = false }) {
         )
       }
       actionHint={
-        !reviewing && needsConfirm && !defaultReaches ? (
+        stale ? null : !reviewing && needsConfirm && !defaultReaches ? (
           <ContinueHint>set a default group that has a recipient.</ContinueHint>
         ) : !reviewing && ticksGoal && !needsConfirm ? (
           canContinue ? (
             <ContinueHint plain>
               Continue when the groups are right.
+            </ContinueHint>
+          ) : unavailableSelection && defaultReaches ? (
+            <ContinueHint plain>
+              Tick a working group for every item to continue, or choose Skip
+              for now to keep the fallback.
             </ContinueHint>
           ) : (
             <ContinueHint>
@@ -576,6 +649,17 @@ export function RecipientsStep({ ctx, reviewing = false }) {
                     Reading the groups of your items
                   </Text>
                 </HStack>
+              ) : stale ? (
+                <Text
+                  fontSize='xs'
+                  color={muted}
+                  role='status'
+                  data-testid='tick-sentence'
+                >
+                  {check === 'failed'
+                    ? 'Could not check expiry alert recipients.'
+                    : 'Checking expiry alert recipients…'}
+                </Text>
               ) : sentence ? (
                 <Text fontSize='xs' color={muted} data-testid='tick-sentence'>
                   {sentence}
@@ -607,6 +691,15 @@ export function RecipientsStep({ ctx, reviewing = false }) {
               {describeNoToken(ticks.noToken, goal, defaultGroup?.name)}
             </Text>
           ) : null}
+          {check === 'failed' ? (
+            <DashboardActionButton
+              leftIcon={<FiRefreshCw />}
+              variant='outline'
+              onClick={checkRecipients}
+            >
+              Check again
+            </DashboardActionButton>
+          ) : null}
           {ticks.notice ? (
             <DashboardErrorAlert>{ticks.notice}</DashboardErrorAlert>
           ) : null}
@@ -618,7 +711,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
                 group={g}
                 who={describeGroup(g, contacts)}
                 isDefault={id === defaultId}
-                reachesAnyone={reaches(g)}
+                reachesAnyone={stale || reaches(g)}
                 deletePlan={planGroupDelete({ group: g, groups, defaultId })}
                 onEdit={() => setEditing(g)}
                 onDelete={() =>
@@ -632,7 +725,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
                     ? {
                         state: tickState(id, ticks.items),
                         busy: ticks.saving === id,
-                        disabled: Boolean(ticks.saving),
+                        disabled: Boolean(ticks.saving) || check === 'pending',
                         onToggle: add => ticks.toggle(id, add),
                       }
                     : null

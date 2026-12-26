@@ -6295,14 +6295,84 @@ paths:
                     type: integer
                   counts:
                     type: object
-                    required: [outside_threshold, due, suppressed]
+                    required: [outside_threshold, due, blocked, suppressed]
                     properties:
                       outside_threshold:
                         type: integer
                       due:
                         type: integer
+                      blocked:
+                        type: integer
+                        description: Threshold reached, but no contact group can alert anybody.
                       suppressed:
                         type: integer
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/contact-groups/removal-impact:
+    get:
+      tags: [Workspaces]
+      summary: Check contact groups before removing a contact or webhook
+      operationId: getContactGroupRemovalImpact
+      description: >-
+        Lists the contact groups that could no longer alert anybody without the
+        contact or webhook, with the assets, agents and certificate distributions
+        that have no other working group. Read-only. Requires workspace admin or manager role. Provide
+        exactly one of contact_id and webhook_name.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - name: contact_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: webhook_name
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Contact groups that lose their last way to alert
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, default_group]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, is_default, assets, agents, distributions]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        is_default:
+                          type: boolean
+                        assets:
+                          type: integer
+                        agents:
+                          type: integer
+                        distributions:
+                          type: integer
+                  default_group:
+                    type: object
+                    nullable: true
+                    description: Group that receives the alerts instead. Null when it cannot alert anybody.
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
@@ -19370,7 +19440,7 @@ components:
       properties:
         status:
           type: string
-          enum: [outside_threshold, due, suppressed]
+          enum: [outside_threshold, due, blocked, suppressed]
         reason:
           type: string
           enum: [threshold_not_reached, threshold_reached, post_expiry_threshold_not_configured, stale_import_threshold, retired_certificate, no_eligible_channels, invalid_expiration]
@@ -19410,6 +19480,23 @@ components:
         contact_group_name:
           type: string
           nullable: true
+        unreachable_contact_group:
+          type: object
+          nullable: true
+          description: >-
+            Contact group of the asset, or the workspace default, when it cannot
+            alert anybody. The alert uses the workspace default when that group
+            can. Otherwise status is blocked once a threshold is reached.
+          required: [id, name, reason]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+              nullable: true
+            reason:
+              type: string
+              enum: [no_recipient, whatsapp_unavailable, email_disabled, recipients_not_confirmed]
         metadata:
           type: object
           additionalProperties: true

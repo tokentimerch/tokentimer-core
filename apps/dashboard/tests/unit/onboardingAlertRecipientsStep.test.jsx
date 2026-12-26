@@ -215,6 +215,160 @@ describe('RecipientsStep layout', () => {
       getComputedStyle(skip).backgroundColor
     );
   });
+  it('keeps a saved group ticked when expiry alerts use the default', async () => {
+    const ctx = makeCtx({ websiteIds: [11] });
+    store.tokens[11] = token(11, ['billing']);
+    ctx.summary.references.tokenGroups = { 11: [] };
+    ctx.summary.alerts = {
+      contactGroups: { defaultId: 'ops', defaultHasRecipient: true },
+    };
+    mount(ctx);
+    expect(await box('Billing')).toHaveAttribute('aria-checked', 'true');
+    expect(within(row('billing')).getByText('Reaches nobody')).toBeVisible();
+    expect(await screen.findByTestId('tick-sentence')).toHaveTextContent(
+      'workspace default group "Ops"'
+    );
+    expect(screen.getByTestId('tick-sentence')).not.toHaveTextContent(
+      'Ticked groups receive alerts'
+    );
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(actions.setTokenContactGroups).not.toHaveBeenCalled();
+    ctx.refresh.mockImplementationOnce(() => {
+      ctx.summary.references.tokenGroups = { 11: ['ops'] };
+      return Promise.resolve(ctx.summary);
+    });
+    fireEvent.click(await box('Ops'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+    );
+    expect(await box('Billing')).toHaveAttribute('aria-checked', 'true');
+    expect(await box('Ops')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('follows a reachable group without exposing a contact address', async () => {
+    const ctx = makeCtx({ websiteIds: [11] });
+    ctx.summary.references.tokenGroups = { 11: ['ops'] };
+    store.settings.contact_groups[0] = group('ops', 'Ops', []);
+    mount(ctx);
+    await box('Ops');
+    expect(within(row('ops')).queryByText('Reaches nobody')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  });
+
+  it('checks a newly ticked group before judging delivery', async () => {
+    const ctx = makeCtx({ websiteIds: [11] });
+    store.tokens[11] = token(11);
+    ctx.summary.references.tokenGroups = { 11: [] };
+    let finish;
+    const pending = new Promise(resolve => {
+      finish = resolve;
+    });
+    ctx.refresh.mockReturnValueOnce(pending);
+    mount(ctx);
+    fireEvent.click(await box('Billing'));
+    await waitFor(() => expect(ctx.refresh).toHaveBeenCalled());
+    expect(await box('Billing')).toHaveAttribute('aria-checked', 'true');
+    expect(within(row('billing')).queryByText('Reaches nobody')).toBeNull();
+    expect(screen.getByTestId('tick-sentence')).toHaveTextContent(
+      'Checking expiry alert recipients'
+    );
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+
+    await act(async () => {
+      ctx.summary.references.tokenGroups = { 11: ['billing'] };
+      finish(ctx.summary);
+      await pending;
+    });
+    expect(within(row('billing')).queryByText('Reaches nobody')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  });
+
+  it('rechecks a saved selection without writing twice after a failed refresh', async () => {
+    const ctx = makeCtx({ websiteIds: [11] });
+    ctx.summary.references.tokenGroups = { 11: ['ops'] };
+    ctx.refresh.mockRejectedValueOnce(new Error('unavailable'));
+    mount(ctx);
+    fireEvent.click(await box('Ops'));
+    const retry = await screen.findByRole('button', { name: 'Check again' });
+    expect(await box('Ops')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    ctx.refresh.mockImplementationOnce(() => {
+      ctx.summary.references.tokenGroups = { 11: [] };
+      return Promise.resolve(ctx.summary);
+    });
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(actions.setTokenContactGroups).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['enforce', 'revoked', true],
+    ['enforce', 'opted_out', true],
+    ['shadow', 'revoked', false],
+    ['off', 'opted_out', false],
+  ])(
+    'checks unticked contacts in %s without naming %s',
+    async (mode, status, blocked) => {
+      const ctx = makeCtx({ websiteIds: [11] });
+      ctx.summary.references.tokenGroups = { 11: ['ops'] };
+      actions.listContacts.mockResolvedValue({
+        verification_summary: { mode },
+        items: [
+          {
+            id: 'c2',
+            details: { email: 'bill@example.com' },
+            verification: { email: { status } },
+          },
+        ],
+      });
+      mount(ctx);
+      expect(await box('Billing')).toHaveAttribute('aria-checked', 'false');
+      expect(
+        Boolean(within(row('billing')).queryByText('Reaches nobody'))
+      ).toBe(blocked);
+      expect(row('billing')).not.toHaveTextContent(status);
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+    }
+  );
+
+  it.each([
+    ['verified', true, false],
+    ['revoked', true, true],
+    ['opted_out', true, true],
+    ['verified', false, true],
+  ])(
+    'checks each channel before labelling an unticked group (%s, available %s)',
+    async (status, available, blocked) => {
+      const ctx = makeCtx({ websiteIds: [11] });
+      ctx.summary.references.tokenGroups = { 11: ['ops'] };
+      store.settings.whatsapp_available = available;
+      store.settings.contact_groups[1].whatsapp_contact_ids = ['c2'];
+      actions.listContacts.mockResolvedValue({
+        verification_summary: { mode: 'enforce' },
+        items: [
+          {
+            id: 'c2',
+            details: { email: 'bill@example.com' },
+            phone_e164: '+41790000000',
+            verification: {
+              email: { status: 'revoked' },
+              whatsapp: { status },
+            },
+          },
+        ],
+      });
+      mount(ctx);
+      await box('Billing');
+      expect(
+        Boolean(within(row('billing')).queryByText('Reaches nobody'))
+      ).toBe(blocked);
+      expect(row('billing')).not.toHaveTextContent(
+        /revoked|opted_out|41790000000/
+      );
+    }
+  );
+
   it('keeps the Default and Reaches nobody badges', async () => {
     store.settings.contact_groups = [
       group('ops', 'Ops'),
@@ -1711,6 +1865,27 @@ describe('RecipientsStep AD CS renewal profile coverage', () => {
       await box('Ops');
       await advance(60000);
       expect(ctx.refresh).not.toHaveBeenCalled();
+    });
+
+    it('pauses polling while checking a tick, then resumes', async () => {
+      const ctx = mountAdcs({
+        certificates: [profileCert(31), profileCert(null, 'p2')],
+      });
+      let finish;
+      const pending = new Promise(resolve => {
+        finish = resolve;
+      });
+      ctx.refresh.mockReturnValueOnce(pending);
+      fireEvent.click(await box('Billing'));
+      await waitFor(() => expect(ctx.refresh).toHaveBeenCalledOnce());
+      await advance(10000);
+      expect(ctx.refresh).toHaveBeenCalledOnce();
+      await act(async () => {
+        finish();
+        await pending;
+      });
+      await advance(10000);
+      expect(ctx.refresh).toHaveBeenCalledTimes(2);
     });
 
     it('keeps reading while a certificate has no inventory record', async () => {

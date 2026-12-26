@@ -1,6 +1,7 @@
 import { pagerDutyDestinationId } from "./webhookDestinations.js";
 import { resolveContactGroupsForAsset, getWebhookNames } from "./contactGroups.js";
 import crypto from "node:crypto";
+import groupReach from "../../../../packages/recipient-verification/groupReach.js";
 
 const retryMs = attempt => Math.min(60_000 * 2 ** Math.max(0, attempt - 1), 3_600_000);
 const lockName = (incidentId, destinationId) => `distribution-pagerduty:${incidentId}:${destinationId}`;
@@ -84,13 +85,15 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
       if (queue.metadata?.pagerdutyRecoveryRequeued === true && String(queue.error_message || "").includes("No webhook names defined in the selected contact group") &&
           (JSON.stringify(ledger) === '["webhooks"]' || (JSON.stringify(ledger?.required) === '["webhooks"]' &&
           ['[]','["webhooks"]'].includes(JSON.stringify(ledger?.retry)) && JSON.stringify(ledger?.outcomes?.webhooks?.endpoints) === '{}'))) {
-        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,policy.policy
+        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,ws.email_alerts_enabled,policy.policy
           FROM certops_distribution_incidents i
           JOIN certops_distribution_policies policy ON policy.workspace_id=i.workspace_id AND policy.group_id=i.group_id
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
           WHERE i.workspace_id=$1 AND i.id::text=$2`,[queue.workspace_id,queue.metadata?.incidentId])).rows[0];
         const groups = resolveContactGroupsForAsset({contactGroups:settings?.contact_groups,
-          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id});
+          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id,
+          unreachableGroups:await groupReach.unreachableGroupsForAsset(client,{workspaceId:queue.workspace_id,settings,
+            assignedIds:settings?.policy?.alerts?.contactGroupIds})});
         const names = new Set(groups.flatMap(group => getWebhookNames(group)));
         const recovered = await client.query(`SELECT destination_id FROM certops_distribution_pagerduty
           WHERE workspace_id=$1 AND incident_id::text=$2 AND resolved_at IS NOT NULL`,[queue.workspace_id,queue.metadata?.incidentId]);
@@ -114,13 +117,15 @@ async function settleRecoveredDistributionAlerts(client, batchSize, canRecover) 
         if (ledger.length !== 1 || ledger[0] !== "webhooks" || queue.metadata?.pagerdutyRecoveryRequeued === true) {
           await client.query("COMMIT"); continue;
         }
-        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,policy.policy
+        const settings = (await client.query(`SELECT ws.contact_groups,ws.default_contact_group_id,ws.webhook_urls,ws.email_alerts_enabled,policy.policy
           FROM certops_distribution_incidents i
           JOIN certops_distribution_policies policy ON policy.workspace_id=i.workspace_id AND policy.group_id=i.group_id
           JOIN workspace_settings ws ON ws.workspace_id=i.workspace_id
           WHERE i.workspace_id=$1 AND i.id::text=$2`,[queue.workspace_id,queue.metadata?.incidentId])).rows[0];
         const groups = resolveContactGroupsForAsset({contactGroups:settings?.contact_groups,
-          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id});
+          assignedIds:settings?.policy?.alerts?.contactGroupIds,defaultContactGroupId:settings?.default_contact_group_id,
+          unreachableGroups:await groupReach.unreachableGroupsForAsset(client,{workspaceId:queue.workspace_id,settings,
+            assignedIds:settings?.policy?.alerts?.contactGroupIds})});
         const names = new Set(groups.flatMap(group => getWebhookNames(group)));
         const hooks = Array.isArray(settings?.webhook_urls) ? settings.webhook_urls : [];
         const selectedNames = new Set(hooks.map(hook => String(hook?.name || "").trim()).filter(name => names.has(name)));
