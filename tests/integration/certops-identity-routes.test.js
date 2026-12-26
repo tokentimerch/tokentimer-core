@@ -166,6 +166,21 @@ describe("CertOps identity HTTP authorization and admission", function () {
     await TestUtils.execQuery("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [ws, cert]);
     await TestUtils.execQuery("DELETE FROM certificate_targets WHERE workspace_id=$1 AND id=$2", [ws, target]);
   });
+  it("lists revocation responder addresses for managers only", async () => {
+    const read = (who, query = "", workspaceId = ws) =>
+      request(BASE)
+        .get(path(`revocation-origins${query}`, workspaceId))
+        .set("Cookie", who.cookie);
+    const listed = await read(manager, `?fingerprintSha256=${A}`).expect(200);
+    assert.deepEqual(listed.body, { items: [], truncated: false });
+    const invalid = await read(manager, "?fingerprintSha256=nope").expect(400);
+    assert.equal(invalid.body.code, "VALIDATION_ERROR");
+    const denied = await read(viewer).expect(403);
+    assert.equal(denied.body.code, "INSUFFICIENT_ROLE");
+    assert.notEqual((await read(outsider)).status, 200);
+    await request(BASE).get(path("revocation-origins")).expect(401);
+  });
+
   it("rejects every management/lifecycle write from viewers", async () => {
     await post(`management-periods/${firstPeriod}/stop`, viewer).expect(403);
     await post(`sources/${mc}/readd`, viewer, {
