@@ -36,7 +36,7 @@ kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scrip
   --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
 ```
 
-On success, the command prints the workspace and user IDs, and the person can manage the workspace at once. If the creator's account was deleted, the new owner also becomes the recorded creator. The [audit history](../audit-events.md#workspaces-and-membership) of the workspace records `WORKSPACE_ADMIN_RECOVERED` with your reason, so leave out sensitive details.
+The command records the new owner as the workspace creator. The previous creator keeps any existing membership until you change or remove it. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
 
 The command stops with `ACTIVE_ADMIN_EXISTS` while the workspace has an owner whose account was not deleted. This includes a creator without a membership, who still has owner access. No option overrides this check.
 
@@ -100,7 +100,7 @@ Also review the workspace automation tokens. They keep working after their creat
 
 ## Account deletion
 
-People delete their own account in **Account Settings**. TokenTimer then handles their workspaces as follows:
+People delete their own account in **Account Settings**. Deletion disconnects their assistants, revokes unused setup codes and cancels certificate requests their assistants made that have not started. Jobs already claimed by an agent continue.
 
 - A workspace they created is deleted when they are its only member.
 - Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.

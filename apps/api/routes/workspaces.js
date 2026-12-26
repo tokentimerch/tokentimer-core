@@ -473,25 +473,22 @@ router.delete(
           code: "FORBIDDEN",
         });
       }
-      // Record audit without a hard FK to avoid race/FK issues. Persist workspaceId in metadata.
-      try {
-        await writeAudit({
-          actorUserId: userId,
-          subjectUserId: userId,
-          action: "WORKSPACE_DELETED",
-          targetType: "workspace",
-          workspaceId: null,
-          metadata: { name: ws.name, workspaceId: ws.id },
-        });
-      } catch (_err) {
-        logger.warn("Audit write failed (WORKSPACE_DELETED)", {
-          error: _err.message,
-        });
-      }
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        await deleteWorkspaces(client, [ws.id]);
+        const deleted = await deleteWorkspaces(client, [ws.id]);
+        if (deleted) {
+          // The event must commit with the deletion and survive its FK cascade.
+          await writeAudit({
+            client,
+            actorUserId: userId,
+            subjectUserId: userId,
+            action: "WORKSPACE_DELETED",
+            targetType: "workspace",
+            workspaceId: null,
+            metadata: { name: ws.name, workspaceId: ws.id },
+          });
+        }
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});

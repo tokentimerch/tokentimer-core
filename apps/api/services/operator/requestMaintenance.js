@@ -97,9 +97,13 @@ async function endOrphanedRequests(client, workspaceId = null) {
                  WHERE r.state_override IS NULL
                    AND r.connection_id IS NOT NULL
                    AND j.status IN ('pending_approval', 'approved', 'pending')
-                   -- A membership row decides; with none, the workspace creator is an admin.
+                   -- Without a membership, only a current creator can act as admin.
                    -- No role at all, or a role below manager, means the request has lost its basis.
-                   AND COALESCE(m.role, CASE WHEN w.created_by = r.user_id THEN 'admin' END, 'none')
+                   AND COALESCE(m.role, CASE WHEN w.created_by = r.user_id AND EXISTS (
+                         SELECT 1 FROM users u WHERE u.id = w.created_by
+                           AND u.email NOT LIKE '%@example.invalid'
+                           AND u.display_name IS DISTINCT FROM 'Deleted Account'
+                       ) THEN 'admin' END, 'none')
                        NOT IN ('workspace_manager', 'admin')
                    AND ($1::uuid IS NULL OR r.workspace_id = $1::uuid)
                  FOR UPDATE OF r SKIP LOCKED`,
