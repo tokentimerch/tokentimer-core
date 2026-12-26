@@ -53,7 +53,8 @@ test("issuer revocation keeps the revoked issuer only when it is a valid fingerp
 });
 
 test("disabled and not configured report their state with the attempt time", () => {
-  assert.deepEqual(norm({ state: "disabled" }), { certificateSha256: leafSha, issuerSha256: issuerSha, verdict: "disabled", chainStatus: "unknown", checkedAt: attemptedAt });
+  // Addresses that the checker read from the certificate stay on the agent.
+  assert.deepEqual(norm({ state: "disabled", endpoints: [{ url: "http://pki.example.test/ca.crl" }], endpointCount: 1, approvedOriginCount: 0 }), { certificateSha256: leafSha, issuerSha256: issuerSha, verdict: "disabled", chainStatus: "unknown", checkedAt: attemptedAt });
   assert.equal(norm({ state: "not_configured" }).verdict, "not_configured");
 });
 

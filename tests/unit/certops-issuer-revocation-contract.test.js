@@ -126,3 +126,30 @@ test("signed Certbot account tuple is optional and limited to file ACME renewal"
     x => { x.keyMode = "os-store-managed"; },
   ]) { const invalid = structuredClone(job); mutation(invalid); assert.equal(validateSignedJob(invalid).valid, false); }
 });
+
+test("a revocation is offered by self-hosted Core only, before any database access", async () => {
+  const jobs = require("../../apps/api/services/certops/issuerRevocationJobs");
+  const { readIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationRead");
+  const { requestStatusCheck, sweepIssuerRevocations } = require("../../apps/api/services/certops/issuerRevocationVerification");
+  for (const env of [{}, { TT_MODE: "core" }, { TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted" }]) {
+    assert.equal(jobs.isCoreIssuerRevocationDeployment(env), true, JSON.stringify(env));
+  }
+  const unexpected = { query() { throw new Error("unexpected query"); }, connect() { throw new Error("unexpected connection"); } };
+  const agent = { id: "agent-1" };
+  const job = { requested_by_user_id: 1, source: "api", assigned_agent_id: agent.id, subject_id: "123e4567-e89b-12d3-a456-426614174000",
+    payload: { issuerRevocation: { reason: 1, certificateSha256: "a".repeat(64) } } };
+  await assert.rejects(jobs.authorizeIssuerRevocation(unexpected, job, agent, { TT_MODE: "core" }), /unexpected query/);
+  for (const env of [
+    { TT_MODE: "enterprise" }, { TT_MODE: "cloud" }, { TT_MODE: "oss", TT_VARIANT: "enterprise" },
+    { TT_MODE: "core", TT_DEPLOYMENT: "cloud" }, { TT_DEPLOYMENT: "hosted" }, { TT_MODE: "unrecognized" },
+  ]) {
+    assert.equal(jobs.isCoreIssuerRevocationDeployment(env), false, JSON.stringify(env));
+    const unavailable = { code: "CERTOPS_ISSUER_REVOCATION_UNAVAILABLE", statusCode: 404 };
+    await assert.rejects(jobs.requestIssuerRevocation({ env, userId: 1 }), unavailable);
+    await assert.rejects(jobs.confirmIssuerRevocationAgain({ env, userId: 1 }), unavailable);
+    await assert.rejects(readIssuerRevocation({ env, db: unexpected }), unavailable);
+    await assert.rejects(requestStatusCheck({ env, userId: 1 }), unavailable);
+    await assert.doesNotReject(sweepIssuerRevocations({ env, dbPool: unexpected }));
+    assert.deepEqual(await jobs.authorizeIssuerRevocation(unexpected, job, agent, env), { state: "unavailable" });
+  }
+});

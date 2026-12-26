@@ -1,6 +1,6 @@
 # First shared certificate distribution
 
-Publish one certificate version and install it on Linux consumers. Choose file delivery alone, or also reload and verify a service. The issuer owns issuance/renewal; consumers retrieve that exact version instead of issuing independently. TokenTimer stores public evidence, not the bundle's private key.
+Publish one certificate version and install it on Linux consumers. For Windows servers, prepare the store and issuer here, then follow [Windows Certificate Store](distribution-extensions.md#windows-certificate-store). Choose file delivery alone, or also reload and verify a service. The issuer owns issuance/renewal; consumers retrieve that exact version instead of issuing independently. TokenTimer stores public evidence, not the bundle's private key.
 
 ## Prepare
 
@@ -8,7 +8,7 @@ Prepare a Vault or OpenBao KV v2 mount or an Azure Key Vault Secrets vault reach
 
 **Operator action:** file-only delivery requires the matching API/worker migration 78 and updated consumer agents. Older agents reject the new `installed` policy before changing files; do not work around that by approving an empty reload command.
 
-Open the [setup guide](setup-guide.md) and choose **Share one certificate across servers → Linux server**. Select existing agents where appropriate. Preserve their identity, allowlists and local custody state.
+Open the [setup guide](setup-guide.md) and choose **Share one certificate across servers**, then **Linux server** or **Windows Server** for the destination. Select existing agents where appropriate. Preserve their identity, allowlists and local custody state.
 
 Complete **Turn on execution safely → Send a test job** for the issuing agent before **Configure material store**. Use the inline **Send a test job** control for each consumer as well, with `execution.enabled: true` and `execution.dryRun: true`. The guide shows the returned status, evidence and read-only Agent output. This checks dispatch/reporting, not later publication or deployment permissions. Do it before queuing real work: enabling polling with local dry-run protection can claim and block a queued real publication.
 

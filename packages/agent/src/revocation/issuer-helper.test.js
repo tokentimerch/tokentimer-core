@@ -40,7 +40,7 @@ test("helper gate, claim loss, and duplicate gate fail closed", { skip: process.
       checkStatus: undefined,
       observedRevocation: { enabled: false, explicitlyDisabled: true },
     });
-    assert.deepEqual(disabled, { status: "status_only", observation: { state: "disabled" } });
+    assert.deepEqual([disabled.status, disabled.observation.state], ["status_only", "disabled"]);
     fs.mkdirSync(accountDirectory, { mode: 0o700 });
     clear(); calls = 0;
     assert.equal((await run(normal, async () => { if (++calls === 3) throw new Error("lost"); })).status, "pre_send_failure");

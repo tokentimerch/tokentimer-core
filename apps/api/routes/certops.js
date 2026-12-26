@@ -25,6 +25,7 @@ const {
   readAgentFleetLog,
   readAgentJobLog,
 } = require("../services/certops/agentJobLogs");
+const viewer = require("../services/certops/viewerVisibility");
 const {
   CERTOPS_LIST_SORT_INVALID,
 } = require("../services/certops/listSorting");
@@ -283,70 +284,6 @@ function requireCertOpsWriteRole(req, res, next) {
 }
 
 /**
- * Strips `deployedCertPath` from certificate records before they reach a
- * viewer.
- *
- * The certificate list and single-certificate GET routes are intentionally
- * not manager-gated (a viewer can see the inventory), but a deployment
- * filesystem path is host reconnaissance, the same reasoning that keeps the
- * renewal-profile routes manager-only (see the comment above those routes
- * below). This keeps that line even though the two projections share
- * `toInventoryRecord`, rather than forking the projection itself.
- */
-function redactDeploymentPathForViewers(req, certificateOrList) {
-  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
-    return certificateOrList;
-  }
-  const strip = (certificate) =>
-    certificate ? { ...certificate, deployedCertPath: undefined } : certificate;
-  return Array.isArray(certificateOrList)
-    ? certificateOrList.map(strip)
-    : strip(certificateOrList);
-}
-
-function redactIdentityLocationsForViewers(req, items) {
-  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
-    return items;
-  }
-  return items.map((item) => ({ ...item,
-    keyReference: undefined,
-    sources: item.sources.map((source) => ({ ...source, sourceRef: undefined, targetHostname: undefined })),
-    restartableSources: (item.restartableSources || []).map((source) => ({ ...source, sourceRef: undefined, targetHostname: undefined })),
-    locations: item.locations.map((location) => ({ ...location,
-      sourceRef: undefined, deploymentReference: undefined, targetHostname: undefined,
-      previousObservations: (location.previousObservations || []).map((previous) => ({ ...previous,
-        sourceRef: undefined, deploymentReference: undefined, targetHostname: undefined })) })),
-  }));
-}
-
-// A viewer follows an issuer revocation without the names of agents, hosts and
-// deployment locations. The check detail follows the observation history rule.
-function redactIssuerRevocationForViewers(req, view) {
-  if (req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
-    return view;
-  }
-  return {
-    ...view,
-    certificate: view.certificate && { ...view.certificate, agentName: undefined },
-    deployments: { ...view.deployments, items: [] },
-    requests: view.requests.map((request) => ({ ...request,
-      confirmation: { ...request.confirmation,
-        lastObservation: request.confirmation.lastObservation &&
-          { ...request.confirmation.lastObservation, detail: undefined } } })),
-  };
-}
-
-// The signed request inside the job names the same agent.
-function redactIssuerRevocationJobForViewers(req, job) {
-  if (!job.payload?.issuerRevocation || req.isWorkerCall ||
-      hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager")) {
-    return job;
-  }
-  return { ...job, payload: { ...job.payload,
-    issuerRevocation: { ...job.payload.issuerRevocation, agentId: undefined } } };
-}
-
-/**
  * Strips `claimId` from a job-detail projection before it reaches anyone
  * below admin/owner.
  *
@@ -357,7 +294,7 @@ function redactIssuerRevocationJobForViewers(req, job) {
  * The job-detail read route is intentionally not manager-gated (any
  * workspace member can follow a job's timeline), so this keeps the same
  * viewer-can-read / value-can-be-sensitive split that
- * `redactDeploymentPathForViewers` uses for deployment paths, but at the
+ * services/certops/viewerVisibility.js uses for locations, but at the
  * stricter admin threshold: unlike a filesystem path, this value is
  * reusable proof of lease ownership for as long as the lease is open, so a
  * manager who can create jobs still isn't the right audience for it.
@@ -2654,7 +2591,7 @@ router.get(
     try {
       const result = await listCertificateJobs(jobListOptionsFromRequest(req));
       return res.json({
-        items: result.items.map(jobSummary),
+        items: viewer.forRole(req, result.items.map(jobSummary), viewer.jobForViewer),
         pagination: result.pagination,
       });
     } catch (err) {
@@ -2766,7 +2703,7 @@ router.get(
     const view = await require("../services/certops/issuerRevocationRead").readIssuerRevocation({
       ...target, viewerUserId: req.user?.id ?? null,
     });
-    return res.json(redactIssuerRevocationForViewers(req, view));
+    return res.json(viewer.forRole(req, view, viewer.issuerRevocationForViewer));
   }),
 );
 
@@ -3128,7 +3065,7 @@ router.get(
         offset: req.query.offset,
       });
       return res.json({
-        items: result.items.map(jobLogEntry),
+        items: viewer.forRole(req, result.items.map(jobLogEntry), viewer.jobLogEntryForViewer),
         pagination: result.pagination,
         alertItems: await listRenewalAlertTimeline({ client: pool, workspaceId: req.workspace.id, jobId }),
       });
@@ -3247,7 +3184,7 @@ router.get(
         offset: req.query.offset,
       });
       return res.json({
-        items: result.items.map(evidenceItem),
+        items: viewer.forRole(req, result.items.map(evidenceItem), viewer.evidenceForViewer),
         pagination: result.pagination,
       });
     } catch (err) {
@@ -3313,10 +3250,10 @@ router.get(
       }
 
       return res.json({
-        job: redactClaimIdForNonAdmins(req, {
-          ...redactIssuerRevocationJobForViewers(req, jobDetail(job, req.authz?.workspaceRole)),
+        job: redactClaimIdForNonAdmins(req, viewer.forRole(req, {
+          ...jobDetail(job, req.authz?.workspaceRole),
           claimedByAgentSigningKeyId,
-        }),
+        }, viewer.jobForViewer)),
       });
     } catch (err) {
       const handled = handleCertOpsError(res, err);
@@ -3838,7 +3775,7 @@ router.get(
         workspaceId: req.workspace.id, certificates: result.items,
       });
       return res.json({ ...result,
-        items: redactIdentityLocationsForViewers(req, enriched) });
+        items: viewer.forRole(req, enriched, viewer.identityForViewer) });
     } catch (err) {
       return handleCertOpsError(res, err) || res.status(500).json({
         error: "Failed to list certificate identities", code: "INTERNAL_ERROR" });
@@ -3859,7 +3796,7 @@ router.get(
       const enriched = await withRenewalState({
         workspaceId: req.workspace.id, certificates: result.items,
       });
-      return res.json({ certificate: redactIdentityLocationsForViewers(req, enriched)[0] });
+      return res.json({ certificate: viewer.forRole(req, enriched[0], viewer.identityForViewer) });
     } catch (err) {
       return handleCertOpsError(res, err) || res.status(500).json({
         error: "Failed to load certificate identity", code: "INTERNAL_ERROR" });
@@ -4059,12 +3996,13 @@ router.get(
       });
       return res.json({
         ...result,
-        items: redactDeploymentPathForViewers(
+        items: viewer.forRole(
           req,
           await withRenewalState({
             workspaceId: req.workspace.id,
             certificates: result.items,
-          })
+          }),
+          viewer.certificateForViewer,
         ),
       });
     } catch (err) {
@@ -4481,10 +4419,10 @@ router.get(
 
       return res.json({
         ...result,
-        items: await withInstanceAgentConnectivity({
+        items: viewer.forRole(req, await withInstanceAgentConnectivity({
           workspaceId: req.workspace.id,
           items: result.items,
-        }),
+        }), viewer.instanceForViewer),
       });
     } catch (err) {
       logger.error("CertOps certificate instances list failed", {
@@ -4524,10 +4462,10 @@ router.get(
       });
       return res.json({
         ...result,
-        items: await withInstanceAgentConnectivity({
+        items: viewer.forRole(req, await withInstanceAgentConnectivity({
           workspaceId: req.workspace.id,
           items: result.items,
-        }),
+        }), viewer.instanceForViewer),
       });
     } catch (err) {
       logger.error("CertOps certificate instances list failed", {
@@ -4555,7 +4493,10 @@ router.get(
         limit: req.query.limit,
         offset: req.query.offset,
       });
-      return res.json(result);
+      return res.json({
+        ...result,
+        items: viewer.forRole(req, result.items, viewer.targetForViewer),
+      });
     } catch (err) {
       logger.error("CertOps certificate targets list failed", {
         error: err.message,
@@ -4604,7 +4545,7 @@ router.get(
         includePreflight: true,
       });
       return res.json({
-        certificate: redactDeploymentPathForViewers(req, enriched || certificate),
+        certificate: viewer.forRole(req, enriched || certificate, viewer.certificateForViewer),
       });
     } catch (err) {
       logger.error("CertOps certificate detail failed", {

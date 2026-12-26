@@ -238,6 +238,15 @@
   },
   "sites": [
     {
+      "id": "cae3cc7aad8d8c524697",
+      "file": "packages/agent/scripts/host/outage-memory.test.js",
+      "line": 19,
+      "name": "a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "15cbbffb8d4b35c15603",
       "file": "packages/agent/scripts/host/windows-contained-process.test.js",
       "line": 13,
@@ -328,8 +337,17 @@
     {
       "id": "2766ca6f6620ef329694",
       "file": "packages/agent/scripts/install-agent-sh.test.js",
-      "line": 128,
+      "line": 129,
       "name": "install-agent.sh Linux systemd dry runs",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "70718b4d2cd8f4d45bf1",
+      "file": "packages/agent/scripts/install-agent-sh.test.js",
+      "line": 289,
+      "name": "packaged service memory limit",
       "kind": "describe(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
@@ -375,7 +393,7 @@
     {
       "id": "a0b75f0de8c699728470",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 229,
+      "line": 241,
       "name": "tracks install-agent.sh as executable in git (mode 100755)",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -384,7 +402,7 @@
     {
       "id": "efaa1f1fb388b4cd75cb",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 238,
+      "line": 250,
       "name": "assertExecutableEntries rejects a tarball whose installer lost the exec bit",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
@@ -620,6 +638,15 @@
       "line": 816,
       "name": "acme.sh wrapper uses the explicit runtime and never falls back to PATH",
       "reason": "prerequisite",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "871919488280c2129740",
+      "file": "packages/agent/src/acme/command.test.js",
+      "line": 61,
+      "name": "a POSIX client killed from outside explains itself, unlike one the agent stopped",
+      "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },
@@ -940,7 +967,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4476,
+      "line": 4527,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -1035,7 +1062,7 @@
     {
       "id": "fa3bcd874625c1befd31",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 487,
+      "line": 488,
       "name": "refuses a group/other-readable file on POSIX",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -1044,8 +1071,26 @@
     {
       "id": "e03762e2624a4efbd711",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 501,
+      "line": 502,
       "name": "enforces a real restricted ACL end to end on win32",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "0b3996b1b499149871b4",
+      "file": "packages/agent/src/platform/platform.test.js",
+      "line": 586,
+      "name": "gives the same decisions as Full Language Mode on real win32 files",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "b30fca90ce14e4bd7303",
+      "file": "packages/agent/src/platform/powershell-modules.test.js",
+      "line": 22,
+      "name": "uses only the modules of Windows on real win32 commands",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
       "workflowJob": "windows_agent_quality"
@@ -1386,7 +1431,7 @@
     {
       "id": "7b2ab3b4f83534cb1504",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 495,
+      "line": 497,
       "name": "happy path: register, heartbeat, claim, verify, result, idempotent duplicate ack",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1395,7 +1440,7 @@
     {
       "id": "3caaac79423f621511de",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 611,
+      "line": 613,
       "name": "tamper: mutating a signed field fails agent-side verification",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1404,7 +1449,7 @@
     {
       "id": "6429a45a3d220ddac5ba",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 625,
+      "line": 627,
       "name": "bootstrap token reuse is rejected with 401",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1413,7 +1458,7 @@
     {
       "id": "5858eb73c41787ba2fbf",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 643,
+      "line": 645,
       "name": "bad agent credential is rejected with 401",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1422,7 +1467,7 @@
     {
       "id": "95791b18f12fc411afa8",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 659,
+      "line": 661,
       "name": "retired agent gets 410 on heartbeat, claim, and results",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1431,7 +1476,7 @@
     {
       "id": "3a1aff6c52424cf713a9",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 694,
+      "line": 696,
       "name": "workspace kill switch blocks claims with 409",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1440,7 +1485,7 @@
     {
       "id": "dac270688885dadbf536",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 717,
+      "line": 719,
       "name": "evidence is accepted; private key material is rejected with 422",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1449,7 +1494,7 @@
     {
       "id": "8783b84579370930cc83",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 759,
+      "line": 761,
       "name": "second claim returns no jobs while the lease is held",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1458,7 +1503,7 @@
     {
       "id": "2d9f67c60fc3db22c132",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 781,
+      "line": 783,
       "name": "lease reaper defers, then requeues once the claiming agent goes silent",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1467,7 +1512,7 @@
     {
       "id": "536d9158d0e1632620bc",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 843,
+      "line": 845,
       "name": "lease reaper fails an expired job with exhausted retry budget",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -1476,7 +1521,7 @@
     {
       "id": "cb85f5d48f404a1d5905",
       "file": "tests/e2e/certops-agent-e2e.test.js",
-      "line": 898,
+      "line": 900,
       "name": "sequence enforcement: monotonic accepted, regression 409, re-register resets the generation, sequence-less accepted",
       "reason": "prerequisite",
       "environment": "core-protocol-stack",
@@ -2173,6 +2218,15 @@
       "line": 33,
       "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
       "kind": "it(..., { skip }) option-object",
+      "environment": "windows-material-iis",
+      "workflowJob": "windows_material_qualification"
+    },
+    {
+      "id": "0c8f1bb39bf8b96f914e",
+      "file": "tests/e2e/windows-store-import-real.test.js",
+      "line": 49,
+      "name": "real Windows store: a failed ${algorithm} import without effect does not block the next one, and a leftover key does",
+      "kind": "test(..., { skip }) option-object",
       "environment": "windows-material-iis",
       "workflowJob": "windows_material_qualification"
     },

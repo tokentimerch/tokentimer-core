@@ -23,6 +23,15 @@ remains available while its count loads or cannot be retrieved.
 Key references and deployment paths are searchable only for roles allowed to
 read them. Workspace viewers cannot infer those values through search results.
 
+## What each role sees
+
+Every workspace member can follow certificates, their state, jobs and error
+codes. Server and agent names, paths, certificate stores, bindings, cluster
+resources and messages written by agents are visible to workspace managers and
+admins. For a viewer the dashboard says that these details are hidden, and the
+API returns them as null or leaves them out. Certificate, location, target, job
+and audit records that lost a value carry `topologyRedacted: true`.
+
 ## Observed locations
 
 This section answers **“Where has this certificate been seen?”** Each endpoint,
@@ -44,8 +53,8 @@ Seeing a certificate does not by itself configure automatic renewal.
 Open **Observation history** under **Observed locations** and select a
 registration. Filter by verdict or date in local time. Managers can also search
 locations. History covers the current fingerprint across its management periods.
-Viewer API responses omit host and location details. Discovery gaps may leave
-the history empty, so use current evidence to verify removal or check results.
+Discovery gaps may leave the history empty, so use current evidence to verify
+removal or check results.
 
 ## Certificate management
 
@@ -133,7 +142,7 @@ does, **CA revocation** appears for file certificates whose
    **Jobs**.
 3. Follow **CA response**, then **Confirmed revocation**. An accepted request is
    not yet proof: only the published OCSP or CRL status confirms it. Viewers see
-   this section without agent and deployment names.
+   this section without the CA address, agent and deployment names.
 
 | Status | What to do |
 |--------|------------|

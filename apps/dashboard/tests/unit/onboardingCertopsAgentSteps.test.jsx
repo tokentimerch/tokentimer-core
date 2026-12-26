@@ -35,6 +35,7 @@ import {
   installerOptionsFor,
   installerOptionsKey,
   registrationNotesFor,
+  buildWindowsPackageLinks,
 } from '../../src/components/onboarding/certopsConfig.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -84,16 +85,6 @@ describe('package download and verification', () => {
     expect(cmd).toMatch(/&&\s*\n\s*tar -xzf/);
     expect(cmd).toMatch(/cd package$/);
     expect(cmd).toContain(`VERSION="${agentPackage.version}"`);
-  });
-
-  it('verifies the SHA-256 and the signed-file receipt before extracting (Windows)', () => {
-    const cmd = buildPackageCommand('windows');
-    expect(cmd).toContain('tokentimer-agent-$Version.tgz');
-    expect(cmd).toContain('(Get-FileHash $Archive -Algorithm SHA256).Hash');
-    expect(cmd).toContain("'Agent archive checksum mismatch'");
-    expect(cmd).toContain('windows-authenticode.json');
-    expect(cmd.indexOf('Get-FileHash')).toBeLessThan(cmd.indexOf('tar -xzf'));
-    expect(cmd).toContain('Set-Location package');
   });
 
   it('carries no secret and no em dash', () => {
@@ -153,11 +144,9 @@ describe('agent step', () => {
   it('presents the Windows checks, dry run and installation separately', () => {
     mount(AgentStep, makeCtx('certops_observe', windows, noAgents));
     const steps = screen.getByTestId('install-steps').textContent;
-    expect(steps).toMatch(/1\. Use an empty folder/);
-    expect(steps).toMatch(
-      /2\. Verify the archive and receipt before extraction/
-    );
-    expect(steps).toMatch(/3\. Check every Windows program and script/);
+    expect(steps).toMatch(/1\. Install machine-wide Node\.js/);
+    expect(steps).toMatch(/2\. Check who signed the verification script/);
+    expect(steps).toMatch(/3\. Check the package/);
     expect(steps).toMatch(/4\. Run the installer dry run/);
     expect(steps).toMatch(/5\. Create a one-time bootstrap token/);
     expect(steps).toMatch(/6\. Run the installation/);
@@ -166,36 +155,31 @@ describe('agent step', () => {
     const links = within(
       screen.getByTestId('windows-release-links')
     ).getAllByRole('link');
-    expect(links).toHaveLength(3);
-    expect(links.map(link => link.getAttribute('href'))).toEqual([
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz.sha256`,
-      `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}/windows-authenticode.json`,
-    ]);
+    expect(links.map(link => link.getAttribute('href'))).toEqual(
+      buildWindowsPackageLinks().map(link => link.url)
+    );
     const alternative = screen
       .getByText('Download with PowerShell instead')
       .closest('details');
     expect(alternative).not.toHaveAttribute('open');
     expect(
       within(alternative).getByRole('group', {
-        name: /Download the three release files/,
+        name: /Download the release files/,
         hidden: true,
       })
     ).toBeInTheDocument();
-    for (const [summary, label] of [
-      ['Show archive verification command', 'Verify the archive and extract'],
-      ['Show signature verification command', 'Verify Windows signatures'],
+    for (const [label, command] of [
+      ['Check the script signature', 'Get-AuthenticodeSignature'],
+      [
+        'Check the package',
+        `verify-agent.ps1 -Version ${AGENT_PACKAGE_VERSION}`,
+      ],
     ]) {
-      const control = screen.getByText(summary);
-      const section = control.closest('details');
-      expect(section).not.toHaveAttribute('open');
-      fireEvent.click(control);
-      expect(section).toHaveAttribute('open');
       expect(
-        within(section).getByRole('group', { name: new RegExp(label) })
-      ).toBeVisible();
+        screen.getByRole('group', { name: `${label} (command)` })
+      ).toHaveTextContent(command);
       expect(
-        within(section).getByRole('button', { name: `Copy ${label}` })
+        screen.getByRole('button', { name: `Copy ${label}` })
       ).toBeVisible();
     }
     expect(
@@ -205,13 +189,10 @@ describe('agent step', () => {
       screen.getByRole('group', { name: /Dry-run command/ })
     ).toHaveTextContent('--dry-run');
     expect(
-      screen.getByRole('group', { name: /Dry-run command/ })
-    ).toHaveTextContent('$TtSignatureVerified');
-    expect(
       screen.getByRole('group', {
         name: /Install command \(run as administrator\)/,
       })
-    ).toHaveTextContent('$TtDryRunPassed');
+    ).not.toHaveTextContent('--dry-run');
   });
 
   it('says the token lasts 24 hours and what to do when it is lost', () => {
@@ -659,7 +640,7 @@ describe('the guide follows the agent package', () => {
   it('gives the Windows and Linux commands that version, never a bundled archive', () => {
     const win = buildPackageCommand('windows');
     const lin = buildPackageCommand('linux');
-    expect(win).toContain(`$Version = '${AGENT_PACKAGE_VERSION}'`);
+    expect(win).toContain(`-Version ${AGENT_PACKAGE_VERSION}`);
     expect(lin).toContain(`VERSION="${AGENT_PACKAGE_VERSION}"`);
     for (const cmd of [win, lin]) {
       expect(cmd).not.toMatch(/-windows-(amd64|arm64)|bundled|launcher/i);

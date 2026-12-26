@@ -2,12 +2,12 @@
 
 Audit rows identify the action, timestamp, actor, subject, target, channel, workspace, and event details. A background process may have no user actor. For UUID-backed resources, look in `workspace_id` or metadata because `target_id` stores integers. Historical rows retain the metadata available when they were written. See [CertOps audit events](certops/audit-events.md) for certificate and agent activity.
 
-Open **Audit** in the dashboard and select **This workspace** to include machine activity. Enter an action name in **Exact audit action** and press Enter, then search by an identifier such as the management period ID to narrow the results. CSV and JSON exports use the active filters. CSV includes separate actor and subject user ID columns so you can identify who made a change and whose account it affected.
+Open **Audit** in the dashboard and select **This workspace** to include machine activity. Enter an action name in **Exact audit action** and press Enter, then search by an identifier such as the management period ID to narrow the results. For events authenticated with a workspace automation token, **User** shows the token name instead of a user account. CSV and JSON exports use the active filters. CSV includes separate actor and subject user ID columns so you can identify who made a change and whose account it affected.
 
 ## Authentication and account
 
 - `REGISTRATION` records an account created through an invitation. Metadata includes `method` and `invited_role`.
-- `LOGIN_SUCCESS` records the sign-in `method`. OIDC and SAML also record `provider_slug`. `LOGIN_SUCCESS_2FA` records the second `factor`.
+- `LOGIN_SUCCESS` and `LOGIN_SUCCESS_2FA` show the sign-in method under **Action**. Password sign-ins record `auth_transport: http_api`, which identifies the endpoint, not whether the dashboard or a direct client called it. OIDC and SAML record `auth_transport: browser_sso` and `provider_slug`. Two-factor sign-ins also record `factor`. Older rows without a method show **Unknown**.
 - `LOGIN_FAILED` records a `reason`. Password failures against a known account include `email`. For SSO, use `method` and `provider_slug` to investigate failures that occur before an account is identified.
 - `LOGOUT` records a session sign-out with `via`.
 - `TWO_FACTOR_ENABLED` and `TWO_FACTOR_DISABLED` record `factor` and `via`. Disabling can come from account settings or password reset.
@@ -25,11 +25,13 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `INVITATION_CANCELLED` records `email`, `role`, `workspace_name`, and `invitation_id`.
 - `WORKSPACE_MEMBERSHIP_ACCEPTED` records `role` and, for automatic setup, `kind`.
 - `MEMBER_ROLE_CHANGED` records `role` and `previous_role`. `MEMBER_REMOVED` records `removed_role` when a membership was deleted.
+- `WORKSPACE_ADMIN_RECOVERED` records an owner chosen with the [recovery command](authentication/administration.md#recover-a-workspace-without-an-owner). It has no actor. Metadata includes `role`, `previous_role`, `creator_changed`, `reason` and `via`.
 - `WORKSPACE_ALERT_SETTINGS_UPDATED` records `changed` and optional `contact_groups_changes`. Operator connections use `changed_fields` and can include `contact_group_id`.
 - `ALERT_PREFS_UPDATED` records which account preference keys `changed`.
 
 ## Tokens, integrations, and monitors
 
+- `AUTOMATION_TOKEN_CREATED` and `AUTOMATION_TOKEN_REVOKED` record `automation_token_id`, `automation_token_prefix`, and `automation_token_name`. Creation also records `scopes`, `expires_at`, and `inventory_token_id` when tracking is enabled. Scans, imports, cleanup and renewal requests that use the token show **Workspace automation token (HTTP API)** on the activity, not a `LOGIN_SUCCESS`. Their details include the same token identifiers, never its secret. Integration activity using a signed-in session or the internal worker also identifies that authentication method.
 - `TOKEN_CREATED` records `name`, `type`, and `category`. An operator inventory import records type and category with operator provenance.
 - `TOKEN_UPDATED` records `fields` and optional `changes`, `name`, or `bulk`. Integration refreshes may include `reason`, `name`, `type`, `category`, `source`, `mount`, and `path`.
 - `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. An obsolete-token removal uses `reason: import_cleanup`.
@@ -66,11 +68,31 @@ Delivery events include `alert_id` and `alert_key` when an alert exists. Workspa
 - `WEBHOOK_RENAMED` records `previousName` and `name`.
 - `PAGERDUTY_ACKNOWLEDGE_REQUESTED` and `PAGERDUTY_RESOLVE_REQUESTED` record `incident_id` when an operator queues the action. Resolution includes the operator's `reason`.
 
+## Workspace automation renewals
+
+- `AUTOMATION_RENEWAL_PREVIEWED` records the reviewed plan ID. `AUTOMATION_RENEWAL_REQUESTED` records the request record ID, caller request ID, state and job ID. Both identify the automation token by ID, name and prefix rather than a user. Replaying an accepted request does not write a second request event.
+- When a person approves or rejects the associated job, the approval event identifies that person. See the [CI renewal workflow](../examples/ci/README.md).
+
 ## Operator interface
 
 - `OPERATOR_CONNECTION_CREATED`, `OPERATOR_CONNECTION_REVOKED`, and `OPERATOR_CONNECTION_CREDENTIAL_ROTATED` record `connection_id`. Manual connection events include `name`, `scopes`, `role_ceiling`, `credential_prefix`, `status`, and `expires_at`. OAuth events use `transport`, with `scopes` and `client_id` at creation or `reason` at revocation.
 - `OPERATOR_ENROLLMENT_CREATED`, `OPERATOR_ENROLLMENT_REVOKED`, and `OPERATOR_ENROLLMENT_REDEEMED` record `enrollment_id`, `name`, `scopes`, `role_ceiling`, `connection_lifetime_days`, `status`, `expires_at`, and `connection_id` once available.
 - `OPERATOR_RENEW_REQUESTED` and `OPERATOR_REQUEST_WITHDRAWN` record `via`, `connection_id`, `request_record_id`, `request_id`, `state`, `job_id`, and `replayed`.
 - `OPERATOR_WRITES_ENABLED` and `OPERATOR_WRITES_DISABLED` record `previous` and `writes_enabled`. `OPERATOR_ISSUANCE_ENABLED` and `OPERATOR_ISSUANCE_DISABLED` record `previous` and `issuance_enabled`.
+- `OPERATOR_CONNECTION_INITIALIZED` records each successful connection handshake of a remote assistant, even seconds after the previous one. Metadata includes `via`, `connection_id`, `transport: oauth` and `handshake` (`initialize` or `server_discover`, depending on the client's protocol version). A token refresh, a refused sign-in or a rejected handshake records nothing.
+- `OPERATOR_READ_ACTIVITY` records that an assistant connection successfully read data. Metadata includes `via`, `connection_id`, `tool` (such as `tt_list_tokens`) and `transport`: `oauth` for remote sign-in or `connection_credential` for the local adapter.
+
+To follow one assistant, search the **Audit** page for its connection ID. **MCP assistants** does not show this ID. Copy it from `OPERATOR_CONNECTION_CREATED` for a remote sign-in or a connection created through the API, or from `OPERATOR_ENROLLMENT_REDEEMED` for a local adapter set up with a setup code. Both events name the represented user.
+
+Connection and read events also name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
+
+- **A handshake is not always a new session.** Clients that use the 2026-07-28 protocol version can reconnect without a handshake, which records no connection, or repeat it during a session, which records another one. Their reads are recorded either way.
+- **Repeated reads are grouped.** The first use of a tool is recorded, then the same tool on the same connection is not recorded again for one hour. A new handshake starts a new group. The event shows that the tool was used, not how many times. The limit is 24 events per tool and day for each connection, plus those that follow a new handshake.
+- **A local adapter's start is not visible.** Its handshake stays on the user's computer. Its first recorded read shows activity, not the start of a session.
+- **Disconnections are not recorded.** No event does not mean that an assistant is disconnected.
+- **Only successful reads are recorded.** Previews, listing the available tools and refused requests are not. One tool can appear with another: `tt_get_certificate` with a fingerprint also records `tt_list_certificates`.
+- **An audit problem does not refuse a read.** If the audit write fails, or has to wait too long for a database lock, the assistant still gets its answer, the event is not recorded and the API logs `Operator activity audit write failed`. Each database wait is limited to 250 ms. Changes keep their own events and are not saved without them.
+
+Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
 Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.

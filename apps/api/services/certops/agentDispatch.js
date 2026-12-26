@@ -3463,9 +3463,9 @@ async function ingestResult({
       // instead so an ordinary renewal of an already-active certificate still
       // advances its stored fingerprint/not_after. See
       // refreshRenewedCertificateEvidence for why this is required, not
-      // optional.
+      // optional. A revocation deploys nothing, so it has nothing to refresh.
       let refreshed = null;
-      if (!provisioned) {
+      if (!provisioned && !isIssuerRevocation) {
         refreshed = await refreshRenewedCertificateEvidence({
           client,
           workspaceId: agent.workspaceId,

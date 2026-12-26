@@ -10,20 +10,51 @@
 
 Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
+Workspaces created after the grant are added at the administrator's next sign-in. Inside a workspace, a system administrator has the permissions of their membership, usually Manager. The system admin role also lets them read and export audit events across the installation.
+
+## Workspace permissions
+
+| Action | Viewer | Manager | Owner |
+|--|--|--|--|
+| Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
+| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details or assistant connections and reads | Yes | Yes |
+| Open the **Audit** page and export audit events | No | Yes | Yes |
+| See deployment paths and agent log text | No | Yes | Yes |
+| Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |
+| Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
+| Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
+| Approve or reject a job requested by someone else | No | Yes | Yes |
+| Confirm your own job with **Confirm execution** | No | Only with [solo confirmation](../CONFIGURATION.md#certops-job-approval) | Only with [solo confirmation](../CONFIGURATION.md#certops-job-approval) |
+| Rename or delete the workspace | No | No | Yes |
+| Change **Job approval**, pause certificate operations, manage trust anchors | No | No | Yes |
+| Grant an **Administrator emergency exception** or use **Request cleanup approval** in certificate distribution | No | No | Yes |
+| See and revoke other members' connections in **MCP assistants** | No | No | Yes |
+| Register a diagnostic agent, or move all assets from one contact group to another (API only) | No | No | Yes |
+
+- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**.
+- **Solo confirmation** is off by default. A Manager or owner can confirm their own pending job only when the self-hosted installation enables it and workspace **Job approval** is off. Some jobs, such as exact-version cleanup and requests from assistants or machine tokens, always need another person. See [Job approval](../CONFIGURATION.md#certops-job-approval).
+- **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
+- **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
+- **A creator without a membership** keeps owner access through most workspace API endpoints, but the workspace does not appear in their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
+
 ## Default workspace on join
 
 When someone signs in without a workspace, Core checks for invitations and available workspaces.
 
 1. Pending invitations are accepted first.
 2. Otherwise they join the installation **Default workspace** (or the sole legacy workspace).
-3. Join role is always **workspace_manager** when Default already exists, even if `users.is_admin = TRUE`.
-4. Join role is **admin** only when this login creates a brand-new Default workspace (empty install).
+3. They join an existing Default as **Manager** (`workspace_manager`), even if they are a system administrator.
+4. They become **Owner** (`admin`) only when this login creates a new Default workspace. This happens on an empty installation, or when several workspaces exist and none is named `Default workspace`.
+
+Core finds this workspace by its name, so keep the name unchanged.
 
 ## What you cannot do from the UI
 
 - **Invite** someone as workspace owner (`admin` membership is rejected by the API).
 - **Promote** an existing member to workspace owner via the role dropdown (only Viewer and Manager).
 - **Demote or remove** a workspace owner via the Members tab (API blocks changes to `admin` membership rows).
+
+If a workspace has no owner left, an operator can [choose a new one](administration.md#recover-a-workspace-without-an-owner).
 
 See the [role roadmap](../../ROADMAP.md#v100----rbac-and-role-model-cleanup) for planned changes.
 

@@ -10,6 +10,7 @@
  *
  * CLI:
  *   node host-sandbox.js override --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]
+ *   node host-sandbox.js memory-override SIZE
  *   node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]
  *   node host-sandbox.js validate-path PATH
  *   node host-sandbox.js map-reload-service NAME
@@ -201,6 +202,33 @@ function buildSystemdOverride({ stateDir, writePaths = [], optionalWritePaths = 
   return lines.join("\n");
 }
 
+// Measured with Certbot: at 80 MiB the kernel kills the agent during a renewal or
+// after an outage, and at 96 MiB both complete with almost nothing to spare.
+const MIN_MEMORY_MIB = 128;
+
+/**
+ * Drop-in for an operator-selected memory ceiling. Kept out of the sandbox
+ * drop-in, which every installer run rewrites, so that it survives upgrades.
+ * @param {string} size whole mebibytes or gibibytes ("768M", "1G") from
+ *   MIN_MEMORY_MIB up, or "infinity" for no ceiling
+ * @returns {string}
+ */
+function buildMemoryOverride(size) {
+  if (typeof size !== "string" || !/^(?:[1-9][0-9]{0,6}[MG]|infinity)$/.test(size)) {
+    fail(`memory limit must look like 768M or 1G, or be infinity: ${JSON.stringify(size)}`);
+  }
+  if (size.endsWith("M") && Number.parseInt(size, 10) < MIN_MEMORY_MIB) {
+    fail(`memory limit must be at least ${MIN_MEMORY_MIB}M, or the agent could not renew a certificate: ${JSON.stringify(size)}`);
+  }
+  return [
+    "# Written by install-agent.sh --memory-max. Later runs without that option",
+    "# keep this file. Use --memory-max default to return to the packaged limit.",
+    "[Service]",
+    `MemoryMax=${size}`,
+    "",
+  ].join("\n");
+}
+
 /**
  * Map an operator-facing reload service name to a concrete systemd unit.
  * @param {string} name
@@ -349,6 +377,7 @@ function printUsage() {
   process.stdout.write(
     "Usage:\n" +
       "  node host-sandbox.js override --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]\n" +
+      "  node host-sandbox.js memory-override SIZE\n" +
       "  node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]\n" +
       "  node host-sandbox.js validate-path PATH\n" +
       "  node host-sandbox.js map-reload-service NAME\n" +
@@ -371,6 +400,7 @@ function parseArgs(argv) {
     path: "",
     service: "",
     family: "",
+    size: "",
   };
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -400,6 +430,8 @@ function parseArgs(argv) {
       options.reloadServices.push(arg.slice("--reload-service=".length));
     } else if (command === "validate-path" && !options.path) {
       options.path = arg;
+    } else if (command === "memory-override" && !options.size) {
+      options.size = arg;
     } else if (command === "map-reload-service" && !options.service) {
       options.service = arg;
     } else if (command === "check-polkit" && !options.version) {
@@ -435,6 +467,10 @@ function main(argv = process.argv.slice(2)) {
         optionalWritePaths: options.optionalWritePaths,
       }),
     );
+    return 0;
+  }
+  if (command === "memory-override") {
+    process.stdout.write(buildMemoryOverride(options.size));
     return 0;
   }
   if (command === "polkit") {
@@ -507,6 +543,7 @@ module.exports = {
   isSystemTrustStorePath,
   isTrustStoreRecursiveAclPath,
   buildSystemdOverride,
+  buildMemoryOverride,
   buildPolkitRule,
   planPolkitRule,
   parseExistingPolkitUnits,

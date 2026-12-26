@@ -62,18 +62,12 @@ function mount(goal, certops, items = []) {
 function assertWindowsSteps() {
   expect(
     within(screen.getByTestId('windows-release-links')).getAllByRole('link')
-  ).toHaveLength(3);
-  for (const label of [
-    'Show archive verification command',
-    'Show signature verification command',
-  ]) {
-    const details = screen.getByText(label).closest('details');
-    expect(details).not.toHaveAttribute('open');
-    fireEvent.click(screen.getByText(label));
-    expect(details).toHaveAttribute('open');
+  ).toHaveLength(6);
+  for (const label of ['Check the script signature', 'Check the package']) {
     expect(
-      within(details).getByRole('button', { name: /^Copy / })
+      screen.getByRole('group', { name: `${label} (command)` })
     ).toBeVisible();
+    expect(screen.getByRole('button', { name: `Copy ${label}` })).toBeVisible();
   }
   expect(screen.getByRole('group', { name: /Dry-run command/ })).toBeVisible();
   expect(

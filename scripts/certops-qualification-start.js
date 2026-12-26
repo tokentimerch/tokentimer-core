@@ -47,6 +47,7 @@ const PHASES = Object.freeze([
         workflow: "certops-windows-e2e.yml",
         inputs: {
           windows_server: "windows-2022",
+          windows_package: "generic",
           key_profile: "rsa-2048",
           historical_upgrade: "false",
           wer_probe: "false",

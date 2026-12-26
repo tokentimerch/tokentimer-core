@@ -39,17 +39,72 @@ successful signing attempt. Require `status: passed` and match `sourceSha`, `ver
 `runAttempt` and `archiveSha256` to the candidate and signing summary.
 The receipt records the SHA-256 and publisher certificate fingerprint for each
 file. Use the summary's `Windows-Agent-Artifact` annotation for the verified
-artifact. Hold the tag if evidence is missing, a signature fails, or any
+artifact. The same artifact contains `.inventory.json` and `.inventory.json.p7`,
+which cover the archive and every packaged file, and the signed
+[`verify-agent.ps1`](../../../scripts/verify-agent.ps1) that administrators run.
+A release without them fails.
+Before tagging, follow the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-the-package)
+on that artifact in elevated Windows PowerShell 5.1 and PowerShell 7 sessions.
+It must end with `Ready to install.` Delete the checked folder between the two runs.
+Hold the tag if evidence is missing, a signature fails, or any
 identity or digest differs. For a stable rehearsal and final tag, reuse the
 same verified bytes. A changed candidate requires fresh verification.
 
-If the release includes a bundled runtime and a standalone launcher, qualify
-that exact pair separately before publishing either asset. Verify the launcher's
-SHA-256 and timestamped publisher signature before execution, the bundled
-Node.js binary against its approved upstream digest and signature, and the
-archive and SBOM against the publisher-signed inventory. Exercise the supported
-Windows installation with that pair. The current publisher withholds these
-assets pending final qualification. Pilot evidence applies only to the bytes tested.
+## Qualify the Windows package with bundled Node.js
+
+`WINDOWS_BUNDLE_PUBLICATION` in [release.yml](../../workflows/release.yml) keeps
+this package out of releases. Signing, all three installations and the release
+tag must use the same `main` commit and the same bytes, so do not merge anything
+to `main` during these steps:
+
+1. Merge the reviewed change that sets the value to `enabled` and announces the
+   download. From then on, a release without a qualified package fails.
+2. After its push CI passes, run the [signing workflow](../../workflows/windows-agent-bundled-signing.yml)
+   and approve the `windows-agent-signing` environment:
+
+   ```bash
+   sha="$(gh api repos/tokentimerch/tokentimer-core/commits/main --jq .sha)"
+   gh workflow run windows-agent-bundled-signing.yml --ref main -f expected_main_sha="$sha"
+   ```
+
+3. From the signed commit, download the package with
+   `gh run download <run> -n windows-bundle-signed-attempt-N -D candidate`. Copy
+   `candidate`, `scripts/windows-bundle-acceptance.ps1` and
+   `scripts/windows-bundle-control-plane.js` into one folder on a disposable
+   Windows Server 2019 machine without Node.js. Add the signed `verify-agent.ps1`
+   of the generic package to `candidate`. In an elevated Windows PowerShell
+   session there, first follow the [published check](../../../docs/certops/agent/windows/verify-archive.md#check-a-package-with-bundled-nodejs)
+   in `candidate`. It must end with `Ready to install.` Then run:
+
+   ```powershell
+   Unblock-File .\windows-bundle-acceptance.ps1, .\windows-bundle-control-plane.js
+   $env:TT_WINDOWS_BUNDLE_DISPOSABLE_HOST = '1'
+   powershell -ExecutionPolicy RemoteSigned -File .\windows-bundle-acceptance.ps1 -CandidateDirectory .\candidate -Version X.Y.Z -SourceCommit <sha> -ReportPath .\windows-2019.json
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\windows-2019.json")) | Set-Content .\windows-2019.txt
+   ```
+
+   The test must end with `== Report: passed`. Delete the machine afterwards.
+4. Run the [qualification workflow](../../workflows/windows-agent-bundled-qualification.yml)
+   with the identity from the signing summary. It repeats the installation on
+   Windows Server 2022 and 2025. If a job fails, rerun all jobs together:
+
+   ```bash
+   gh workflow run windows-agent-bundled-qualification.yml --ref main \
+     -f bundle_artifact='<run>/<attempt>/<artifact> sha256:<digest>' -f server_2019_report="$(cat windows-2019.txt)"
+   ```
+
+5. Put both `Windows-Bundle-*` lines from its summary in the signed release tag,
+   below the `Windows-Agent-Artifact` line. Use `git tag -s vX.Y.Z <sha> -F tag.txt`
+   and tag within 30 days, before the artifacts expire.
+
+If a step fails, do not tag. A new commit needs a new signature and all three
+installations again. CI with `native_windows_bundle` installs an unsigned package
+from a reviewed branch before signing and never qualifies it.
+The optional [IIS renewal workflow](../../workflows/windows-agent-bundled-acme-iis.yml)
+renews one certificate with a local ACME server. Give it the signed identity from
+`main`, or leave it empty for an unsigned package. It adds nothing to the tag.
+The standalone launcher is not part of this package: it checks the publisher
+certificate at the current time, and that certificate lasts three days.
 
 ## Verify a published release
 

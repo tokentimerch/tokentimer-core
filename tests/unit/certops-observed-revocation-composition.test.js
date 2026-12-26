@@ -42,6 +42,8 @@ test("Windows Store, IIS and observed revocation use their shared canonical rese
       { version: 138, name: "certops_store_only_connector" },
       { version: 139, name: "certops_identity_restore" },
       { version: 140, name: "certops_acme_file_issuance_receipts" },
+      { version: 141, name: "workspace_automation_tokens" },
+      { version: 142, name: "automation_renewal_requests" },
     ]);
   }
 });
