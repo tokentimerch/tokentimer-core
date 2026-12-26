@@ -80,15 +80,17 @@ The report identifies people and workspaces by ID. It also contains roles, last 
 
 ## Account deletion
 
-People delete their own account in **Account Settings**. TokenTimer then handles their workspaces as follows:
+Delete your account in **Account Settings**. If you are the last system administrator, grant system administrator access to another active user first. This does not transfer workspace ownership. You cannot transfer ownership in **Members**. Cancel deletion if you need to keep a workspace listed for confirmation.
 
-- A workspace they created is deleted when they are its only member.
-- Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.
-- Every other workspace stays, and its members keep their access. If the deleted account created it, the workspace owner becomes its recorded creator.
+What happens to your workspaces depends on your role.
+
+- A workspace you created is deleted automatically if you are its only member.
+- Other workspaces you own appear in a confirmation prompt. Confirming deletes them and their data for everyone.
+- Other workspaces and member access stay intact. If you created a workspace you no longer own, its owner becomes its recorded creator.
 
 A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
 
-If a step fails, nothing is deleted and the person can try again. The API logs the cause as `Error deleting user account`.
+If a step fails, nothing is deleted and you can try again. The API logs the cause as `Error deleting user account`.
 
 ## Auth tuning
 

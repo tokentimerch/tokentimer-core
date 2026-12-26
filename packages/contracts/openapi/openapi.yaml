@@ -4948,12 +4948,22 @@ paths:
       tags: [Account]
       summary: Delete authenticated account
       operationId: deleteAccount
-      description: Deletes or anonymizes the authenticated account, with ownership safety checks.
+      description: |
+        Deletes the account. Workspaces created by the caller are deleted automatically
+        if the caller is their only member.
+        If the caller is the only administrator of other workspaces, review the list in
+        ONLY_ADMIN before retrying. Cancel to keep those workspaces and their data.
+        Granting system administrator access does not transfer workspace ownership.
       parameters:
         - in: query
           name: force
+          description: |
+            Permanently delete all workspaces where the caller is the only administrator,
+            including shared workspaces. Use only after explicit confirmation. The server
+            accepts true, 1 or yes. This cannot bypass LAST_SYSTEM_ADMIN.
           schema:
             type: boolean
+            default: false
       responses:
         "200":
           description: Account deletion completed
@@ -4964,12 +4974,50 @@ paths:
                 properties:
                   message:
                     type: string
-        "409":
-          description: Deletion blocked because user is sole admin in one or more workspaces
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfForbidden"
+        "404":
+          description: The authenticated user no longer exists.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                type: object
+                required: [error, code]
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [NOT_FOUND] }
+        "409":
+          description: |
+            ONLY_ADMIN lists workspaces that require deletion confirmation.
+            LAST_SYSTEM_ADMIN applies to self-hosted and Enterprise installations.
+            Grant system administrator access to another active user before retrying.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [error, code, workspaces]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [ONLY_ADMIN] }
+                      workspaces:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                  - type: object
+                    required: [error, code]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [LAST_SYSTEM_ADMIN] }
+        "429":
+          description: Rate limit exceeded
         "500":
           $ref: "#/components/responses/InternalError"
   /api/admin/users/{userId}/system-admin:
