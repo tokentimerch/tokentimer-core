@@ -323,7 +323,8 @@ jobs:
         with:
           go-version-file: packages/agent/reference/observed-revocation/go.mod
           cache: false
-      - run: pnpm --filter @tokentimer/agent install --frozen-lockfile
+      # Contract tests also exercise the API evidence and job log handlers.
+      - run: pnpm --filter @tokentimer/agent --filter "@tokentimer/api..." install --frozen-lockfile
       - run: pnpm run test:agent
 
   coverage_backend:
