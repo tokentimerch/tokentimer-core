@@ -35,6 +35,7 @@ describe("remote handshake observation", () => {
   });
 
   it("reports nothing for refused handshakes and other messages", async () => {
+    const seen = [];
     for (const body of [
       { ...initialize, params: {} },
       { ...initialize, id: undefined },
@@ -45,6 +46,9 @@ describe("remote handshake observation", () => {
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
       { jsonrpc: "2.0", method: "notifications/initialized" },
       null,
-    ]) await exchange(body, () => assert.fail(`unexpected event for ${JSON.stringify(body)}`));
+    ]) {
+      await exchange(body, () => seen.push(body));
+    }
+    assert.deepEqual(seen, []);
   });
 });

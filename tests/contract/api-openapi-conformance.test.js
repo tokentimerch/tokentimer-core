@@ -81,6 +81,28 @@ describe("API OpenAPI conformance contract", () => {
     assert.match(yaml.slice(start, end), /preflightExpiresAt:\s+type: string\s+format: date-time\s+nullable: true/);
   });
 
+  it("matches token management path parameters and import requirements", () => {
+    const yaml = fs.readFileSync(openApiPath, "utf8");
+    for (const suffix of ["", "/{tokenId}"]) {
+      const route = `  /api/v1/workspaces/{workspaceId}/automation-tokens${suffix}:`;
+      const start = yaml.indexOf(route);
+      assert.ok(start >= 0, route);
+      const params = yaml.slice(start, yaml.indexOf("\n  /", start + route.length));
+      assert.match(params, /name: workspaceId, in: path, required: true/);
+    }
+    const request = yaml.slice(yaml.indexOf("    IntegrationImportRequest:"), yaml.indexOf("    IntegrationImportResponse:"));
+    assert.match(request, /Automation tokens require the top-level scan_id/);
+    assert.match(request, /enabled:\s+type: boolean\s+default: false/);
+    assert.match(request, /provider:\s+type: string\s+enum: \[github, gitlab, vault, aws, azure, azure-ad, gcp\]/);
+    for (const schema of ["CertOpsJob", "CertOpsJobDetail"]) {
+      const start = yaml.indexOf(`    ${schema}:\n`);
+      assert.ok(start >= 0, schema);
+      const job = yaml.slice(start).split(/\n    \w/)[0];
+      assert.match(job, /requestedViaAutomationToken:\s+type: boolean/);
+      assert.match(job, /isAutomationTokenCreator:\s+type: boolean/);
+    }
+  });
+
   it("defines required core and integration paths in static OpenAPI", () => {
     const yaml = fs.readFileSync(openApiPath, "utf8");
     const requiredPaths = [

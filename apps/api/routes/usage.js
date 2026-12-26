@@ -609,7 +609,7 @@ router.get(
       } else if (scope === "workspace" && workspaceIdParam) {
         // Check membership and role
         const m = await pool.query(
-          "SELECT wm.role, w.created_by FROM workspace_memberships wm JOIN workspaces w ON w.id = wm.workspace_id WHERE wm.workspace_id=$1 AND wm.user_id=$2",
+          "SELECT role FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2",
           [workspaceIdParam, req.user.id],
         );
         if (m.rowCount === 0)
@@ -617,10 +617,7 @@ router.get(
             .status(403)
             .json({ error: "Forbidden: not a member of requested workspace" });
         const role = String(m.rows[0].role || "").toLowerCase();
-        const isOwner =
-          String(m.rows[0].created_by || "") === String(req.user.id);
-        const canExport =
-          role === "admin" || role === "workspace_manager" || isOwner;
+        const canExport = role === "admin" || role === "workspace_manager";
         if (!canExport)
           return res.status(403).json({
             error: "Forbidden: insufficient role to export workspace audit",

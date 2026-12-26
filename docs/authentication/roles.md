@@ -21,7 +21,7 @@ If no workspace is left, the person joins the [Default workspace](#default-works
 | Action | Viewer | Manager | Owner |
 |--|--|--|--|
 | Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
-| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details or assistant connections and reads | Yes | Yes |
+| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, except deployment details, `OPERATOR_CONNECTION_INITIALIZED` and `OPERATOR_READ_ACTIVITY`. Connection creation stays visible. | Yes | Yes |
 | Open the **Audit** page and export audit events | No | Yes | Yes |
 | See deployment paths and agent log text | No | Yes | Yes |
 | Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |

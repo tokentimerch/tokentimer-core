@@ -128,7 +128,10 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
          SET role = 'admin', source = 'manual', source_provider_slug = NULL`,
       [target.id, workspaceId],
     );
-    if (!creatorActive) {
+    // A creator without a membership is an implicit admin. Tie that authority
+    // to the recovered owner so removing a former member cannot restore it.
+    const creatorChanged = workspace.created_by !== target.id;
+    if (creatorChanged) {
       await client.query("UPDATE workspaces SET created_by = $2 WHERE id = $1", [workspaceId, target.id]);
     }
     await writeAudit({
@@ -141,7 +144,7 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
       metadata: {
         role: "admin",
         previous_role: previousRole,
-        creator_changed: !creatorActive,
+        creator_changed: creatorChanged,
         reason,
         via: "server_command",
       },
@@ -152,7 +155,7 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
       user_id: target.id,
       role: "admin",
       previous_role: previousRole,
-      creator_changed: !creatorActive,
+      creator_changed: creatorChanged,
     };
   } catch (error) {
     try {
