@@ -28,6 +28,7 @@ const {
   transferTokenAssociations,
 } = require("../services/workspaceTokenTransfer");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { lockWorkspaces } = require("../services/systemAdmin");
 const { auditMetadataForViewer } = require("../services/certops/viewerVisibility");
 const {
   CONNECTION_INITIALIZED,
@@ -583,7 +584,7 @@ router.post(
       await memberClient.query("BEGIN");
       memberTransaction = true;
       const lockedUsers = await memberClient.query("SELECT id FROM users WHERE id IN ($1,$2) OR LOWER(email)=$3 ORDER BY id FOR SHARE", [ws.created_by, userId, normalizedEmail]);
-      const lockedWorkspace = await memberClient.query("SELECT created_by,plan FROM workspaces WHERE id=$1 FOR SHARE", [ws.id]);
+      const lockedWorkspace = await memberClient.query("SELECT created_by,plan FROM workspaces WHERE id=$1 FOR UPDATE", [ws.id]);
       if (!lockedWorkspace.rows[0] || String(lockedWorkspace.rows[0].created_by) !== String(ws.created_by)) {
         return res.status(409).json({ error: "Workspace ownership changed", code: "WORKSPACE_CHANGED" });
       }
@@ -836,10 +837,16 @@ router.post(
     }
   },
 );
-async function withLockedWorkspaceMember(workspaceId, userId, change) {
+async function withLockedWorkspaceMember(workspaceId, { userId, actorUserId }, change) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // The audit event refers to both people. See the lock order in systemAdmin.js.
+    await client.query(
+      "SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE",
+      [actorUserId, userId],
+    );
+    await lockWorkspaces(client, "SELECT $1::uuid", [workspaceId]);
     const { rows } = await client.query(
       "SELECT role FROM workspace_memberships WHERE user_id=$1 AND workspace_id=$2 FOR UPDATE",
       [userId, workspaceId],
@@ -887,11 +894,30 @@ router.patch(
       }
       const outcome = await withLockedWorkspaceMember(
         ws.id,
-        targetUserId,
+        { userId: targetUserId, actorUserId: userId },
         async (client, currentRole) => {
           if (!currentRole) return "missing";
           if (currentRole === "admin") return "protected";
-          if (currentRole === nextRole) return "unchanged";
+          if (currentRole === nextRole) {
+            // Confirming access that the system admin role added makes it a role given here.
+            const confirmed = await client.query(
+              `UPDATE workspace_memberships
+                  SET system_admin_grant = NULL, source = 'manual', source_provider_slug = NULL
+                WHERE user_id = $1 AND workspace_id = $2 AND system_admin_grant IS NOT NULL`,
+              [targetUserId, ws.id],
+            );
+            if (confirmed.rowCount === 0) return "unchanged";
+            await writeAudit({
+              client,
+              actorUserId: userId,
+              subjectUserId: targetUserId,
+              action: "MEMBER_ROLE_CHANGED",
+              targetType: "workspace",
+              workspaceId: ws.id,
+              metadata: { role: nextRole, previous_role: currentRole, reason: "system_admin_access_confirmed" },
+            });
+            return "changed";
+          }
 
           const updated = await client.query(
             `UPDATE workspace_memberships
@@ -963,7 +989,7 @@ router.delete(
       }
       const outcome = await withLockedWorkspaceMember(
         ws.id,
-        targetUserId,
+        { userId: targetUserId, actorUserId: userId },
         async (client, targetRole) => {
           if (!targetRole) return "missing";
           if (targetRole === "admin") return "protected";

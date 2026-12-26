@@ -326,7 +326,7 @@ describe('observe session items', () => {
         defaultName: 'Ops',
       })
     ).toBe(
-      'No certificates found yet. Certificates your agent finds later use the workspace default group "Ops".'
+      'No certificates found yet. Certificates your agent finds later use its contact groups, or the workspace default group "Ops" if it has none.'
     );
   });
 

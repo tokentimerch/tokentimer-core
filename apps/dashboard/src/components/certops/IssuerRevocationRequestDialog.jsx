@@ -1,0 +1,258 @@
+import { useRef, useState } from 'react';
+import {
+  Alert,
+  AlertIcon,
+  Box,
+  Button,
+  Checkbox,
+  FormControl,
+  FormLabel,
+  Modal,
+  ModalBody,
+  ModalCloseButton,
+  ModalContent,
+  ModalFooter,
+  ModalHeader,
+  ModalOverlay,
+  Select,
+  Text,
+  VStack,
+} from '@chakra-ui/react';
+import {
+  confirmIssuerRevocation,
+  issuerRevocationErrorMessage,
+  requestIssuerRevocation,
+} from './certopsIssuerRevocationApi.js';
+import {
+  formatWhen,
+  ISSUER_REVOCATION_REASONS,
+  reasonLabel,
+  shortFingerprint,
+} from './issuerRevocationFormat.js';
+
+function newIdempotencyKey() {
+  return globalThis.crypto.randomUUID();
+}
+
+function Field({ label, value }) {
+  return (
+    <Box>
+      <Text as='dt' fontSize='xs' fontWeight='semibold'>
+        {label}
+      </Text>
+      <Text as='dd' fontSize='sm' overflowWrap='anywhere'>
+        {value || '--'}
+      </Text>
+    </Box>
+  );
+}
+
+/**
+ * Mounted only while open, so each opening gets its own idempotency key and
+ * a fresh form. `mode: 'review'` confirms an existing cleared request without
+ * changing its reason.
+ */
+export default function IssuerRevocationRequestDialog({
+  mode,
+  workspaceId,
+  certificateId,
+  overview,
+  request,
+  onClose,
+  onDone,
+}) {
+  const review = mode === 'review';
+  const certificate = review ? request?.certificate : overview?.certificate;
+  const fingerprint = certificate?.fingerprintSha256 || '';
+  const [idempotencyKey] = useState(newIdempotencyKey);
+  const [reason, setReason] = useState(review ? (request?.reason ?? 0) : 0);
+  const [confirmed, setConfirmed] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const submittingRef = useRef(false);
+
+  const deployments = overview?.deployments || { items: [], total: 0 };
+  const approvalRequired = overview?.eligibility?.approvalRequired === true;
+  const canSubmit = confirmed && !submitting;
+
+  const submit = async () => {
+    if (submittingRef.current || !confirmed) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    try {
+      if (review) {
+        await confirmIssuerRevocation(
+          workspaceId,
+          certificateId,
+          request.jobId,
+          {
+            expectedFingerprintSha256: fingerprint,
+          }
+        );
+      } else {
+        await requestIssuerRevocation(workspaceId, certificateId, {
+          expectedFingerprintSha256: fingerprint,
+          reason: Number(reason),
+          idempotencyKey,
+        });
+      }
+      submittingRef.current = false;
+      onDone();
+    } catch (failure) {
+      // Keep the idempotency key: a retry must not create a second request.
+      setError(
+        issuerRevocationErrorMessage(
+          failure,
+          'The request could not be sent. Check the details and try again.'
+        )
+      );
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const title = review
+    ? 'Confirm CA revocation again'
+    : 'Request CA revocation';
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      isCentered
+      scrollBehavior='inside'
+      size='lg'
+    >
+      <ModalOverlay />
+      <ModalContent aria-labelledby='issuer-revocation-dialog-title'>
+        <ModalHeader id='issuer-revocation-dialog-title'>{title}</ModalHeader>
+        <ModalCloseButton isDisabled={submitting} />
+        <ModalBody>
+          <VStack align='stretch' spacing={4}>
+            {review ? (
+              <Alert status='info' fontSize='sm'>
+                <AlertIcon />
+                Review mode: the reason stays as it was requested.
+                {request?.request?.clearedMessage
+                  ? ` ${request.request.clearedMessage}`
+                  : ''}
+              </Alert>
+            ) : null}
+
+            <Box as='dl' display='grid' gap={2} fontSize='sm'>
+              <Field label='Common name' value={certificate?.commonName} />
+              <Field label='SHA-256 fingerprint' value={fingerprint} />
+              <Field label='Serial number' value={certificate?.serialNumber} />
+              <Field label='Issuer' value={certificate?.issuer} />
+              <Field
+                label='Expires'
+                value={
+                  certificate?.notAfter ? formatWhen(certificate.notAfter) : ''
+                }
+              />
+              <Field
+                label='CA directory'
+                value={certificate?.directoryOrigin}
+              />
+              <Field label='Agent' value={certificate?.agentName} />
+              {review ? (
+                <Field label='Reason' value={reasonLabel(request?.reason)} />
+              ) : null}
+            </Box>
+
+            <Box fontSize='sm'>
+              <Text fontWeight='semibold'>
+                Known deployments: {deployments.total}
+              </Text>
+              {deployments.items?.length ? (
+                <Box
+                  as='ul'
+                  pl={5}
+                  maxH='10rem'
+                  overflowY='auto'
+                  tabIndex={0}
+                  aria-label='Known deployments'
+                >
+                  {deployments.items.map(item => (
+                    <li key={item.id}>{item.label || item.id}</li>
+                  ))}
+                </Box>
+              ) : null}
+              <Text color='dashboard.modal.muted'>
+                Deployments outside the inventory can exist. This list is never
+                proof that every copy is known.
+              </Text>
+            </Box>
+
+            <Alert status='warning' fontSize='sm' role='note'>
+              <AlertIcon />
+              <Text>
+                Revocation can interrupt service for clients that still use this
+                certificate. It cannot be undone. Certificate files, deployments
+                and renewal are not changed.
+              </Text>
+            </Alert>
+
+            {review ? null : (
+              <FormControl>
+                <FormLabel fontSize='sm'>Reason</FormLabel>
+                <Select
+                  size='sm'
+                  value={reason}
+                  onChange={event => setReason(Number(event.target.value))}
+                  isDisabled={submitting}
+                >
+                  {ISSUER_REVOCATION_REASONS.map(option => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              </FormControl>
+            )}
+
+            <Checkbox
+              isChecked={confirmed}
+              onChange={event => setConfirmed(event.target.checked)}
+              isDisabled={submitting}
+              size='sm'
+            >
+              <Text fontSize='sm'>
+                I understand that this asks the CA to revoke this exact
+                certificate ({shortFingerprint(fingerprint)}…) and that it
+                cannot be undone.
+              </Text>
+            </Checkbox>
+
+            <Text fontSize='sm' color='dashboard.modal.muted'>
+              {approvalRequired
+                ? 'Another person must approve this request before it is sent.'
+                : 'No second approval is required before the request is sent.'}
+            </Text>
+
+            {error ? (
+              <Alert status='error' fontSize='sm' role='alert'>
+                <AlertIcon />
+                {error}
+              </Alert>
+            ) : null}
+          </VStack>
+        </ModalBody>
+        <ModalFooter gap={3}>
+          <Button onClick={onClose} isDisabled={submitting} variant='ghost'>
+            Cancel
+          </Button>
+          <Button
+            colorScheme='red'
+            onClick={submit}
+            isDisabled={!canSubmit}
+            isLoading={submitting}
+          >
+            {review ? 'Confirm revocation request' : 'Request revocation'}
+          </Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}

@@ -1624,6 +1624,45 @@ describe(
       assert.equal((await incidentRows()).length, 2);
     });
 
+    it("resolves an incident of the default group after the asset's own group is repaired", async () => {
+      const other = { ...pd, name: "other", routingKey: keyB };
+      const team = { id: "team", name: "Team", webhook_names: [] };
+      await settings([pd, other], [group, team]);
+      await pool.query(
+        "INSERT INTO token_contact_groups(workspace_id,token_id,contact_group_id) VALUES ($1,$2,'team')",
+        [workspaceId, tokenId],
+      );
+      await queue();
+      await runWorker();
+      assert.deepEqual(
+        events.map((event) => event.body.routing_key),
+        [keyA],
+      );
+      await settings(
+        [pd, other],
+        [group, { ...team, webhook_names: ["other"] }],
+      );
+      const response = await request(app)
+        .put(`/api/tokens/${tokenId}`)
+        .send({ expiresAt: day(180) });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      await runWorker();
+      await due();
+      await runWorker();
+      assert.deepEqual(
+        events.map(({ body }) => [body.event_action, body.routing_key]),
+        [
+          ["trigger", keyA],
+          ["resolve", keyA],
+        ],
+      );
+      assert.equal(events[0].body.dedup_key, events[1].body.dedup_key);
+      assert.deepEqual(
+        (await incidentRows()).map((row) => row.state),
+        ["resolved"],
+      );
+    });
+
     it("correlates trigger, PagerDuty-side ACK, manual API renewal and one resolve on an empty queue", async () => {
       const state = new Map();
       const provider = async (url, body, kind) => {

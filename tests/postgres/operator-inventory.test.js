@@ -53,7 +53,7 @@ before(async () => {
   emailService.sendEmail = async () => ({ success: true });
   emailService.generateEmailTemplate = async () => ({ html: "synthetic", text: "synthetic", useEmbeddedLogo: false });
   app = express(); app.use(express.json({ limit: "256kb" })); app.use("/api", guardOperatorCredentials);
-  app.use((req, _res, next) => { if (req.path === `/api/v1/workspaces/${workspace}/members` && req.get("X-Fixture-Member-Actor") === run) { req.user = { id: manager, email: "manager" + run + "@example.test" }; req.isAuthenticated = () => true; } next(); });
+  app.use((req, _res, next) => { if ([workspace, otherWorkspace].some((id) => req.path === `/api/v1/workspaces/${id}/members`) && req.get("X-Fixture-Member-Actor") === run) { req.user = { id: manager, email: "manager" + run + "@example.test" }; req.isAuthenticated = () => true; } next(); });
   app.use(require("../../apps/api/routes/operator")); app.use(require("../../apps/api/routes/workspaces"));
 });
 after(async () => {
@@ -137,7 +137,8 @@ describe("operator token inventory on PostgreSQL", () => {
       if (oldDisabled === undefined) delete process.env.DISABLE_MANUAL_INVITES; else process.env.DISABLE_MANUAL_INVITES = oldDisabled;
     }
   });
-  it("shares the last member slot between an ordinary invitation and an MCP invitation", async () => {
+  for (const place of ["the same workspace", "another workspace of the owner"]) it(`shares the last member slot between an MCP invitation and an ordinary invitation to ${place}`, async () => {
+    const ordinaryWorkspace = place === "the same workspace" ? workspace : otherWorkspace;
     const limits = require("../../apps/api/services/planLimits").MEMBER_LIMITS;
     const plan = String((await pool.query("SELECT plan FROM workspaces WHERE id=$1", [workspace])).rows[0].plan || "oss").toLowerCase();
     const originalLimit = limits[plan], control = await pool.connect();
@@ -148,29 +149,37 @@ describe("operator token inventory on PostgreSQL", () => {
         (SELECT COUNT(DISTINCT wm.user_id)::int FROM workspaces w JOIN workspace_memberships wm ON wm.workspace_id=w.id WHERE w.created_by=$1) AS members,
         (SELECT COUNT(DISTINCT LOWER(wi.email))::int FROM workspaces w JOIN workspace_invitations wi ON wi.workspace_id=w.id WHERE w.created_by=$1 AND wi.accepted_at IS NULL) AS pending`, [owner])).rows[0];
       limits[plan] = counts.members + counts.pending + 1;
+      await pool.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES($1,$2,'workspace_manager') ON CONFLICT DO NOTHING", [ordinaryWorkspace, manager]);
       const raw = await credential(manager, ["mcp:members:invite"]);
       const preview = await post("members/preview", { invite: { email: assistantEmail } }, raw);
       assert.equal(preview.status, 200, JSON.stringify(preview.body));
       await control.query("BEGIN");
       const controlPid = (await control.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
       await control.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify(["operator-member-admission", String(owner)])]);
-      ordinary = request(app).post(`/api/v1/workspaces/${workspace}/members`).set("X-Fixture-Member-Actor", run).send({ email: ordinaryEmail, role: "viewer" }).then((response) => response);
+      ordinary = request(app).post(`/api/v1/workspaces/${ordinaryWorkspace}/members`).set("X-Fixture-Member-Actor", run).send({ email: ordinaryEmail, role: "viewer" }).then((response) => response);
       assistant = post("members/invite", { planId: preview.body.planId, planHash: preview.body.planHash, requestId: crypto.randomUUID() }, raw).then((response) => response);
-      let blocked = 0;
-      for (let n = 0; n < 100 && blocked < 2; n++) {
-        blocked = (await pool.query("SELECT COUNT(*)::int AS count FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))", [controlPid])).rows[0].count;
-        if (blocked < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+      // In the same workspace, the second invitation can wait for the workspace that the first one holds.
+      let blocked = {};
+      const expected = ordinaryWorkspace === workspace ? "total" : "admission";
+      for (let n = 0; n < 100 && blocked[expected] !== 2; n++) {
+        blocked = (await pool.query(`WITH RECURSIVE waiting AS (
+            SELECT pid,TRUE AS admission FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+            UNION
+            SELECT a.pid,FALSE FROM waiting w JOIN pg_stat_activity a ON a.datname=current_database() AND w.pid=ANY(pg_blocking_pids(a.pid)))
+          SELECT COUNT(DISTINCT pid)::int AS total,COUNT(DISTINCT pid) FILTER (WHERE admission)::int AS admission FROM waiting`, [controlPid])).rows[0];
+        if (blocked[expected] !== 2) await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      assert.equal(blocked, 2, "both invitation paths wait on the same organization admission lock");
+      assert.equal(blocked[expected], 2, "both invitations wait: " + JSON.stringify(blocked));
       await control.query("COMMIT");
       const responses = await Promise.all([ordinary, assistant]);
       assert.ok((responses[0].status === 201 && responses[1].status === 402) || (responses[0].status === 409 && responses[1].status === 200), JSON.stringify(responses.map((response) => ({ status: response.status, body: response.body }))));
-      assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM workspace_invitations WHERE workspace_id=$1 AND email=ANY($2::text[])", [workspace, [ordinaryEmail, assistantEmail]])).rows[0].count, 1);
+      assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM workspace_invitations WHERE email=ANY($1::text[])", [[ordinaryEmail, assistantEmail]])).rows[0].count, 1);
     } finally {
       await control.query("ROLLBACK").catch(() => {}); control.release();
       if (ordinary) await ordinary; if (assistant) await assistant;
       if (originalLimit === undefined) delete limits[plan]; else limits[plan] = originalLimit;
-      await pool.query("DELETE FROM workspace_invitations WHERE workspace_id=$1 AND email=ANY($2::text[])", [workspace, [ordinaryEmail, assistantEmail]]);
+      await pool.query("DELETE FROM workspace_invitations WHERE email=ANY($1::text[])", [[ordinaryEmail, assistantEmail]]);
+      await pool.query("DELETE FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2", [otherWorkspace, manager]);
     }
   });
   it("locks an existing invitee before the workspace on both invitation paths", async () => {

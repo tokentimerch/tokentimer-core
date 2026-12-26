@@ -297,7 +297,7 @@ describe("ensureInitialWorkspaceForUser (shared default workspace)", () => {
             return { rowCount: 0, rows: [] };
           }
           if (
-            text.includes("SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE")
+            text.includes("SELECT id FROM workspaces ORDER BY id FOR UPDATE")
           ) {
             return { rowCount: 1, rows: [{ id: "ws-legacy" }] };
           }
@@ -347,7 +347,7 @@ describe("ensureInitialWorkspaceForUser (shared default workspace)", () => {
             return { rowCount: 0, rows: [] };
           }
           if (
-            text.includes("SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE")
+            text.includes("SELECT id FROM workspaces ORDER BY id FOR UPDATE")
           ) {
             return {
               rowCount: 3,
@@ -462,7 +462,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
       "member",
     ]);
 
-    const claim = queryLog.find(({ text }) => text.includes("WITH claimed AS"));
+    const claim = queryLog.find(({ text }) => text.includes("claimed AS ("));
     assert.deepStrictEqual(claim.params, ["user-alias", inviteId, "member+tag@example.com"]);
     assert.match(claim.text, /DELETE FROM workspace_invitations\s+WHERE id = \$2 AND email = \$3 AND accepted_at IS NULL/);
     assert.match(claim.text, /INSERT INTO workspace_memberships[\s\S]*claimed\.role/);
@@ -478,10 +478,12 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
       "Accepted User",
     );
 
-    assert.strictEqual(
-      queryLog.some((q) => q.text.includes("INSERT INTO workspace_memberships")),
-      false,
-    );
+    // Only the system admin statement runs, and it selects nobody without that role.
+    const inserts = queryLog.filter((q) => q.text.includes("INSERT INTO workspace_memberships"));
+    assert.strictEqual(inserts.length, 1);
+    assert.deepStrictEqual(inserts[0].params, ["user-accepted"]);
+    assert.match(inserts[0].text, /FROM users WHERE id = \$1 AND is_admin = TRUE/);
+    assert.match(inserts[0].text, /FROM admin CROSS JOIN missing/);
     assert.strictEqual(
       queryLog.some((q) =>
         q.text.includes("UPDATE workspace_invitations SET accepted_at"),
@@ -519,7 +521,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
     assert.equal(audits.length, 1);
     assert.equal(audits[0].workspaceId, "invited-workspace");
     assert.equal(queryLog.length, 2);
-    assert.ok(queryLog[1].text.includes("WITH claimed AS"));
+    assert.ok(queryLog[1].text.includes("claimed AS ("));
   });
 
   it("audits a granted invitation before a later claim fails", async () => {
@@ -527,7 +529,7 @@ describe("ensureInitialWorkspaceForUser (pending invitation matching)", () => {
     const events = [];
     const pool = {
       async query(sql, params) {
-        if (sql.includes("WITH claimed AS")) {
+        if (sql.includes("claimed AS (")) {
           const inviteId = params[1];
           events.push("claim:" + inviteId);
           if (inviteId === "second") throw new Error("database unavailable");
