@@ -11,11 +11,13 @@ Use the target release notes to choose a supported transition. Keep the API, das
 
 ### Upgrading to 0.24.0 system admin removal
 
-From 0.24.0, removing **System admin** also removes the workspace access that the role adds after the upgrade. Earlier access stays, even if you remove the role later, because TokenTimer cannot tell whether someone else also gave it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it.
+System admins automatically become Manager of every workspace. From 0.24.0, when you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs.
 
-**Operator action:** Do not remove the role until every API replica runs 0.24.0. Then [list former system administrators](authentication/administration.md#former-system-administrators) and remove the access they no longer need. An older replica can leave added access in place or lose the record of its origin. The list includes both cases.
+Automatic access from before the upgrade stays, even if you remove the role later, because TokenTimer cannot tell whether someone else also gave it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it.
 
-Someone left without a workspace joins the [Default workspace](authentication/roles.md#default-workspace-on-join) as Manager at their next sign-in. To prevent this, first set their role to **Viewer** in one workspace.
+**Operator action:** Do not remove the role until every API replica runs 0.24.0. Then [list former system administrators](authentication/administration.md#former-system-administrators) and remove the access they no longer need. An older replica can leave automatic access in place or lose the record of its origin. The list includes both cases.
+
+If no workspace is left, the person joins the [Default workspace](authentication/roles.md#default-workspace-on-join) as Manager at their next sign-in. To prevent this, first set their role to **Viewer** in one workspace.
 
 ### Upgrading to 0.17.0 fingerprint inventory
 

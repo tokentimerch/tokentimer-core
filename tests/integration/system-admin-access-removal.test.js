@@ -102,6 +102,40 @@ describe("Workspace access after system admin removal", () => {
     }]);
   });
 
+  it("changes nothing for the people a former system admin invited", async () => {
+    const [byRole, asManager] = [
+      await createWorkspace(), await createWorkspace([[person, "workspace_manager"]])];
+    const guests = [await TestUtils.createVerifiedTestUser(), await TestUtils.createVerifiedTestUser()];
+    const futureGuest = `future-${crypto.randomUUID()}@example.test`;
+    await setSystemAdmin(person, true);
+    const cookie = await signIn(person);
+    for (const id of [byRole, asManager]) {
+      for (const [email, role] of [
+        [guests[0].email, "viewer"], [guests[1].email, "workspace_manager"], [futureGuest, "viewer"]]) {
+        await request(BASE).post(`/api/v1/workspaces/${id}/members`)
+          .set("Cookie", cookie).send({ email, role }).expect(201);
+      }
+    }
+    const everyoneElse = async () => (await TestUtils.execQuery(
+      "SELECT * FROM workspace_memberships WHERE user_id <> $1 ORDER BY workspace_id, user_id", [person.id])).rows;
+    const pending = async () => (await TestUtils.execQuery(
+      "SELECT * FROM workspace_invitations WHERE email = $1 ORDER BY workspace_id", [futureGuest])).rows;
+    const [membersBefore, pendingBefore] = [await everyoneElse(), await pending()];
+    expect(membersBefore.filter((row) => row.invited_by === person.id)).to.have.length(4);
+    expect(pendingBefore.map((row) => row.invited_by)).to.deep.equal([person.id, person.id]);
+
+    await setSystemAdmin(person, false);
+
+    expect(await roleIn(byRole)).to.equal(null);
+    expect(await everyoneElse()).to.deep.equal(membersBefore);
+    expect(await pending()).to.deep.equal(pendingBefore);
+    for (const guest of guests) await signIn(guest);
+    for (const id of [byRole, asManager]) {
+      expect(await roleIn(id, guests[0])).to.equal("viewer");
+      expect(await roleIn(id, guests[1])).to.equal("workspace_manager");
+    }
+  });
+
   it("removes access added at a later sign-in", async () => {
     await setSystemAdmin(person, true);
     const later = await createWorkspace();

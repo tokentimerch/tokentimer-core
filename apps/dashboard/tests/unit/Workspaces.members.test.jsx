@@ -209,7 +209,15 @@ describe('system admin switch', () => {
       const { control, dialog } = await turnOff();
       expect(dialog.textContent).toContain('Pat@example.test');
       expect(dialog.textContent).toContain(
-        'will lose the workspace access that the role added'
+        'Pat will no longer administer this installation, and will lose the Manager access this role gave them in every workspace.'
+      );
+      expect(dialog.textContent).toContain('People they invited keep theirs.');
+      expect(
+        within(dialog)
+          .getByRole('link', { name: 'Read the role guide' })
+          .getAttribute('href')
+      ).toBe(
+        'https://tokentimer.ch/docs/self-hosted/authentication#system-admin-vs-owner'
       );
       expect(dialog.textContent).not.toContain('Alpha');
       const cancel = within(dialog).getByRole('button', { name: 'Cancel' });

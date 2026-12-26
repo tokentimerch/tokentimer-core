@@ -8,13 +8,13 @@
 | **How to grant** | **Workspaces → Members → System admin** toggle (system admins only), or SSO `admin` group mapping | Automatic when **creating** a workspace; not assignable from Members tab |
 | **How many** | Multiple system admins supported | One owner per workspace in normal operation (creator at provision time) |
 
-Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
+System admins automatically become Manager of every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
 Workspaces created after the grant are added at the administrator's next sign-in. Inside a workspace, a system administrator has the permissions of their membership, usually Manager. The system admin role also lets them read and export audit events across the installation.
 
-Removing system admin access also removes the workspace access it added. People leave the workspaces they reached only through that role, and Viewers raised to Manager become Viewers again. Accepted invitations, roles given in a workspace and SSO group mappings stay. Access added before version 0.24.0 has no recorded origin, so it usually stays until you [review it](administration.md#former-system-administrators).
+When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Access given another way means an accepted invitation, a role given in a workspace or an SSO group mapping. Where they were a Viewer before, they become a Viewer again. Automatic access from before version 0.24.0 has no recorded origin, so it usually stays until you [review it](administration.md#former-system-administrators).
 
-Someone left without a workspace joins the [Default workspace](#default-workspace-on-join) as Manager at their next sign-in, or becomes its owner if that sign-in creates it. To prevent this, set their role to **Viewer** in one workspace before you remove **System admin**. For SSO, you can also enable [strict sync](sso.md#map-groups-and-recover-access), which refuses the sign-in when no group or invitation gives them access.
+If no workspace is left, the person joins the [Default workspace](#default-workspace-on-join) as Manager at their next sign-in, or becomes its owner if that sign-in creates it. To prevent this, set their role to **Viewer** in one workspace before you remove **System admin**. For SSO, you can also enable [strict sync](sso.md#map-groups-and-recover-access), which refuses the sign-in when no group or invitation gives them access.
 
 ## Workspace permissions
 

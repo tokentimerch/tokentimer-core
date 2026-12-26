@@ -934,7 +934,9 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                       {dependencyCounts.admin_grants_count > 0 && (
                         <Text>
                           People who are System admin only through this provider
-                          also lose the workspace access that role added.
+                          lose that role and the Manager access it automatically
+                          gave them in every workspace. This does not change the
+                          access of people they invited.
                         </Text>
                       )}
                     </>

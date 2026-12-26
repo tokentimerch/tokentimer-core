@@ -29,6 +29,7 @@ import {
   AlertDialogHeader,
   AlertDialogOverlay,
   Flex,
+  Link,
   SimpleGrid,
 } from '@chakra-ui/react';
 import { FiEdit2, FiCheck, FiX } from 'react-icons/fi';
@@ -56,6 +57,7 @@ import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { writeLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
 import { showWarning, showError } from '../utils/toast.js';
 import { isValidEmail } from '../utils/emailAddress.js';
+import { SYSTEM_ADMIN_DOCS } from '../utils/docsUrls.js';
 
 const MEMBER_ROLE_LABELS = {
   admin: 'Workspace owner',
@@ -124,8 +126,10 @@ function getWorkspaceActionCopy(action) {
     return {
       title: 'Remove System Admin',
       description: 'Review what this person loses before removing the role.',
-      warning:
-        'This person will no longer administer this installation and will lose the workspace access that the role added since version 0.24.0. Other access usually stays. If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      warning: `${getMemberName(action.member)} will no longer administer this installation, and will lose the Manager access this role gave them in every workspace.`,
+      kept: 'They keep access they were given another way. People they invited keep theirs.',
+      note: 'Manager access from before version 0.24.0 may stay. If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      guide: { label: 'Read the role guide', url: SYSTEM_ADMIN_DOCS },
       confirmLabel: 'Remove role',
       sectionTitle: 'Member Information',
     };
@@ -203,8 +207,27 @@ function WorkspaceActionConfirmModal({
               borderRadius='12px'
             >
               <AlertIcon />
-              <AlertDescription>{copy.warning}</AlertDescription>
+              <AlertDescription overflowWrap='anywhere'>
+                {copy.warning}
+                {copy.kept ? (
+                  <Text mt={2} color='inherit'>
+                    {copy.kept}
+                  </Text>
+                ) : null}
+              </AlertDescription>
             </Alert>
+            {copy.note ? (
+              <Text fontSize='sm' color={tokens.muted}>
+                {copy.note}{' '}
+                <Link
+                  href={copy.guide.url}
+                  isExternal
+                  textDecoration='underline'
+                >
+                  {copy.guide.label}
+                </Link>
+              </Text>
+            ) : null}
 
             {action ? (
               <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -1116,10 +1139,11 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               )}
 
               <Text fontSize='sm' color={muted} mb={3}>
-                Workspace roles are viewer or manager. System admins
-                (installation-wide, System Settings access) can be granted
-                below; that is separate from workspace manager. Removing System
-                admin also removes the workspace access it added.
+                Workspace roles are viewer or manager. System admins manage the
+                whole installation (System Settings) and automatically become
+                Manager of every workspace. When you remove that role below, the
+                person loses this automatic access. People they invited keep
+                theirs.
               </Text>
 
               {manualInvitesDisabled && (

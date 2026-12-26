@@ -920,6 +920,9 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
     INSERT INTO workspace_memberships (user_id, workspace_id, role, system_admin_grant)
     VALUES (4, $1, 'workspace_manager', 'created'), (4, $2, 'workspace_manager', 'raised')
   `, [createdWorkspace, raisedWorkspace]);
+  await pool.query(
+    "INSERT INTO workspace_memberships (user_id, workspace_id, role, invited_by) VALUES (1, $1, 'workspace_manager', 4)",
+    [createdWorkspace]);
   const preview = await api.post(path + "/impact").send({ delete: true }).expect(200);
   assert.deepEqual(preview.body.dependency_counts, {
     identities_count: 1, memberships_count: 1, group_mappings_count: 0, admin_grants_count: 1,
@@ -939,6 +942,10 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
   assert.deepEqual((await pool.query(
     "SELECT workspace_id, role, source, source_provider_slug FROM workspace_memberships WHERE user_id = 4 ORDER BY workspace_id")).rows,
   [workspace, raisedWorkspace].sort().map((id) => ({ workspace_id: id, role: "viewer", source: "manual", source_provider_slug: null })));
+  // The person they invited keeps their access.
+  assert.deepEqual((await pool.query(
+    "SELECT user_id, role, invited_by FROM workspace_memberships WHERE workspace_id = $1", [createdWorkspace])).rows,
+  [{ user_id: 1, role: "workspace_manager", invited_by: 4 }]);
   assert.equal((await pool.query(
     "SELECT actor_user_id FROM audit_events WHERE action = 'MEMBER_REMOVED' AND workspace_id = $1", [createdWorkspace])).rows[0].actor_user_id, 1);
   assert.equal((await pool.query("SELECT 1 FROM sso_deleted_external_identities_archive WHERE provider_slug = $1 AND deleted_by = 1", [slug])).rowCount, 1);

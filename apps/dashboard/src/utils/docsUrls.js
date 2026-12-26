@@ -11,6 +11,8 @@ export const ADCS_DOCS = {
   renewalProfile: `${ADCS_DOCS_PAGE}#renewal-profile`,
 };
 
+export const SYSTEM_ADMIN_DOCS = `${SELF_HOSTED_DOCS_BASE}/authentication#system-admin-vs-owner`;
+
 export const IMPORT_DOCS = {
   file: `${SELF_HOSTED_DOCS_BASE}/tokens/import-file`,
   integrations: `${SELF_HOSTED_DOCS_BASE}/integrations`,
