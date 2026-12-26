@@ -23,13 +23,13 @@ Total skips found: 219
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 129 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/install-agent-sh.test.js` | 244 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 263 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 461 | reaches Running and survives a Stop-Service / Start-Service cycle | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 241 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/scripts/pack-release.test.js` | 250 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
+| `packages/agent/scripts/pack-release.test.js` | 243 | tracks install-agent.sh as executable in git (mode 100755) | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/scripts/pack-release.test.js` | 252 | assertExecutableEntries rejects a tarball whose installer lost the exec bit | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/scripts/windows-node-preflight.test.js` | 9 | checks external Node trust before any runtime probe | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-service-ca.test.js` | 32 | Windows service CA arguments | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 133 | restores the original application after a process dies between renames | test(..., { skip }) option-object | `platform` |

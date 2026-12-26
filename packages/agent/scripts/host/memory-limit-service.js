@@ -248,9 +248,11 @@ async function checkBacklog({ server }) {
   makeEntriesDue(outbox);
   await server.setMode("healthy");
   run("systemctl", ["start", UNIT]);
+  const restarts = property("NRestarts");
   finish = watchCgroup();
   await waitFor(() => entryIds(outbox).length === 0, "delivery after the outage", 180_000);
   report.recovery = finish();
+  assert.equal(property("NRestarts"), restarts, "no restart while draining the backlog");
   assert.equal(server.delivered.size, backlog);
   return report;
 }
@@ -283,7 +285,7 @@ async function checkStops({ server, signingKey }) {
   installLeak("const held = []; setInterval(() => held.push(Buffer.alloc(16 * 1024 * 1024, 1)), 20);");
   await waitFor(() => lines(explained).length > 0, "explanation of a kernel kill");
   report.serviceLimit = lines(/stopped: |OOM killer|Failed with result/).slice(0, 4);
-  assert.match(lines(explained)[0], /killed it at its memory limit \(512 MiB\)/);
+  assert.match(lines(explained)[0], /service reached its memory limit \(512 MiB\)/);
 
   installLeak("const held = []; setInterval(() => { for (let i = 0; i < 2e5; i += 1) held.push({ i }); }, 5);");
   await waitFor(() => lines(/heap was full/).length > 0, "explanation of a heap abort", 90_000);
@@ -302,6 +304,7 @@ async function checkStops({ server, signingKey }) {
   await waitFor(() => server.results.has(job.jobId), "result of the killed ACME client", 90_000);
   const result = server.results.get(job.jobId);
   assert.equal(result.status, "failed");
+  assert.match(result.errorMessage, /killed \(SIGKILL\)/);
   assert.equal(mainPid(), pid, "the agent must survive the loss of a child process");
   report.child = { job: result.errorMessage, journal: lines(/OOM killer/).slice(-1) };
   return report;

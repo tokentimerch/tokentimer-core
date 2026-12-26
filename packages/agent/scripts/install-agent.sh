@@ -142,7 +142,8 @@ Options:
                          starts, for example 768M or 1G, at least 128M.
                          "infinity" removes the ceiling. Later runs keep the
                          value; "default" returns to the packaged limit (512M).
-                         Pass your other original options too.
+                         Reapply all --write-path options or lose write access.
+                         Check systemctl cat tokentimer-agent for ReadWritePaths.
   --allow-insecure-local-http
                          Permit plain http:// ONLY for loopback hosts, matching
                          the runtime allowInsecureLocalHttp gate. Required for
@@ -739,6 +740,10 @@ elif [ -n "$MEMORY_MAX" ]; then
     chmod 0644 "$MEMORY_TMP"
     mv "$MEMORY_TMP" "$MEMORY_DROPIN_FILE"
   fi
+elif [ -f "$MEMORY_DROPIN_FILE" ]; then
+  # Report only the sizes the installer writes. Never source a unit file.
+  kept_limit=$(sed -nE 's/^MemoryMax=([1-9][0-9]{0,6}[MG]|infinity)$/\1/p' "$MEMORY_DROPIN_FILE" | tail -n 1)
+  log "Keeping existing memory limit (${kept_limit:-see memory.conf}). Use --memory-max default to restore the packaged limit."
 fi
 
 # Write grant on OS trust-store directories. Never chown: that would steal
