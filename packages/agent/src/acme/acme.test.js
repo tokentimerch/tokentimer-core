@@ -719,9 +719,7 @@ test("adapter passes its timeoutMs through to exec options", async () => {
 });
 
 test("spawn failure (ENOENT string code) => renewed: false with exitCode null", async () => {
-  const error = Object.assign(new Error("spawn certbot ENOENT"), {
-    code: "ENOENT",
-  });
+  const error = Object.assign(new Error("private-argument-needle"), { code: "ENOENT" });
   const execStub = makeExecStub({ error });
   const adapter = certbotAdapter(execStub);
 
@@ -729,6 +727,8 @@ test("spawn failure (ENOENT string code) => renewed: false with exitCode null", 
 
   assert.equal(result.renewed, false);
   assert.equal(result.exitCode, null);
+  assert.match(result.stderrExcerpt, /executable not found.*command profile/);
+  assert.doesNotMatch(result.stderrExcerpt, /private-argument-needle/);
 });
 
 // ---------------------------------------------------------------------------
@@ -870,4 +870,35 @@ test("resolveAcmeStatePaths nests certbot and acme.sh under stateDir/acme", () =
 
 test("adapter propagates the local execution abort signal before external ACME mutation",async()=>{
  const ac=new AbortController();ac.abort();const exec=makeExecStub();const result=await certbotAdapter(exec,{signal:ac.signal}).runRenewal(baseRenewalInputs());assert.equal(result.renewed,false);assert.equal(exec.calls.length,0);
+});
+
+test("an absent acme.sh working directory is distinguished from a missing executable", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "agent state "));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const error = Object.assign(new Error("private-argument-needle"), { code: "ENOENT" });
+  const adapter = acmeShAdapter(makeExecStub({ error }));
+  const result = await adapter.runRenewal(baseRenewalInputs({ stateDir }));
+  assert.equal(result.exitCode, null);
+  assert.match(result.stderrExcerpt, /acme\/acme\.sh under the agent state directory/);
+  assert.doesNotMatch(result.stderrExcerpt, /private-argument-needle|executable not found/);
+  fs.mkdirSync(resolveAcmeStatePaths(stateDir).acmeShHome, { recursive: true });
+  const retry = await adapter.runRenewal(baseRenewalInputs({ stateDir }));
+  assert.match(retry.stderrExcerpt, /executable not found/);
+});
+
+test("a real spawn from a missing acme.sh home names the directory", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "missing home "));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const adapter = createAcmeAdapter({ kind: "acme.sh", commandProfile: { argv: [process.execPath, "--version"] } });
+  const result = await adapter.runRenewal(baseRenewalInputs({ stateDir }));
+  assert.equal(result.renewed, false);
+  assert.match(result.stderrExcerpt, /acme\/acme\.sh under the agent state directory/);
+  assert.equal(result.stderrExcerpt.includes(stateDir), false);
+});
+
+test("denied ACME launches leave a fixed diagnostic without command arguments", async () => {
+  const error = Object.assign(new Error("private-argument-needle"), { code: "EACCES" });
+  const result = await certbotAdapter(makeExecStub({ error })).runRenewal(baseRenewalInputs());
+  assert.match(result.stderrExcerpt, /Access denied starting the ACME client/);
+  assert.doesNotMatch(result.stderrExcerpt, /private-argument-needle/);
 });

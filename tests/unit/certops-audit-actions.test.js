@@ -16,11 +16,14 @@ const actions = [
 for (const [legacy, canonical] of actions) {
   it(`writes ${canonical} on the caller transaction with its metadata`, async () => {
     const calls = [];
-    const metadata = { enrollmentId: "enrollment-uuid", issuerId: "issuer-uuid", jobId: "job-uuid", requestId: 0 };
+    const metadata = Object.freeze({
+      enrollmentId: "enrollment-uuid", issuerId: "issuer-uuid", jobId: "job-uuid", requestId: 0,
+    });
     await writeAudit({ client: { query: async (...args) => calls.push(args) }, action: legacy, workspaceId: "workspace-uuid", metadata });
     assert.equal(calls.length, 1);
     assert.equal(calls[0][1][2], canonical);
-    assert.equal(calls[0][1][6], metadata);
+    assert.deepEqual(calls[0][1][6], metadata);
+    assert.equal(calls[0][1][7], "workspace-uuid");
     assert.equal(normalizeAuditAction(canonical), canonical);
   });
 }

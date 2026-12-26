@@ -12,6 +12,7 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
 
@@ -63,6 +64,22 @@ router.delete(
             code: "LAST_SYSTEM_ADMIN",
           });
         }
+      }
+
+      // Revoke before locking workspaces, in the same transaction as the
+      // account change. Revocation also cancels jobs that have not yet started.
+      const connections = await client.query(
+        `SELECT id, workspace_id FROM operator_connections
+          WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id, id`,
+        [userId],
+      );
+      for (const connection of connections.rows) {
+        await revokeConnection({
+          client,
+          workspaceId: connection.workspace_id,
+          connectionId: connection.id,
+          revokedBy: userId,
+        });
       }
 
       // Remove sessions where passport.user equals this userId
