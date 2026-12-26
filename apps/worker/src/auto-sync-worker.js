@@ -14,6 +14,7 @@ import { pool, withClient } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import { logger } from "./logger.js";
+import { workerErrorCode } from "./worker-error-code.js";
 import {
   cAutoSync,
   cAutoSyncItems,
@@ -221,7 +222,7 @@ async function runAutoSync() {
   const results = await executeAutoSyncRuns(configs);
 
   await pushMetrics("auto-sync").catch((e) =>
-    logger.warn("Failed to push metrics", { error: e.message }),
+    logger.warn("Failed to push metrics", { errorCode: workerErrorCode(e) }),
   );
 
   // A provider failure or a replaced run ends normally. A rejection means that
@@ -235,7 +236,7 @@ async function runAutoSync() {
       runId: configs[index].runId,
       workspace_id: configs[index].workspace_id,
       provider: configs[index].provider,
-      error: reason?.message || reason?.code,
+      errorCode: workerErrorCode(reason),
     });
   }
   if (stopped > 0) {

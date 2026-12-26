@@ -425,6 +425,7 @@ describe("worker runner helpers", () => {
   it("starts a worker's listener beside its schedule and stops it before the pool closes", async () => {
     const runner = await import(runnerUrl);
     const events = [];
+    const errors = [];
     const worker = {
       name: "test",
       cronEnv: "TEST_CRON",
@@ -440,7 +441,7 @@ describe("worker runner helpers", () => {
       runner.startRunner(["test"], {
         definitions: { test: { ...worker, startListener } },
         env: {},
-        log: silentLogger,
+        log: { ...silentLogger, error: (...args) => errors.push(args) },
         setTimeoutFn: () => ({}),
         clearTimeoutFn: () => {},
         closePool: async () => events.push("close"),
@@ -453,9 +454,14 @@ describe("worker runner helpers", () => {
     // A listener that cannot start must not take the schedule down with it.
     events.length = 0;
     await start(async () => {
-      throw new Error("no listener");
+      throw Object.assign(new Error("https://example.test/private-path"), {
+        code: "ERR_MODULE_NOT_FOUND",
+      });
     }).stop(0, "test");
     assert.deepStrictEqual(events, ["close", 0]);
+    assert.deepStrictEqual(errors, [
+      ["worker-runner-listener-failure", { worker: "test", errorCode: "ERR_MODULE_NOT_FOUND" }],
+    ]);
 
     const listening = Object.values(runner.workerDefinitions).filter(
       (definition) => definition.startListener,

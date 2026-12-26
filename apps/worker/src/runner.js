@@ -3,6 +3,7 @@ import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { pool } from "./db.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
+import { workerErrorCode } from "./worker-error-code.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
 
 const POSITIVE_INTEGER_PATTERN = /^\d+$/;
@@ -703,7 +704,7 @@ export function startRunner(
         worker.startListener().catch((error) => {
           log.error("worker-runner-listener-failure", {
             worker: worker.name,
-            error: error.message,
+            errorCode: workerErrorCode(error),
           });
         }),
       );

@@ -17,6 +17,7 @@ import fs from "node:fs";
 import { pool } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { logger } from "./logger.js";
+import { workerErrorCode } from "./worker-error-code.js";
 import { pushMetrics } from "./metrics.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import {
@@ -30,9 +31,6 @@ const RECONNECT_DELAY_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 // The readiness probe of the Helm Deployment checks that this file exists.
 const READY_FILE = "/tmp/auto-sync-requests-ready";
-
-// A refused PostgreSQL connection can carry a code and an empty message.
-const errorText = (error) => error?.message || error?.code;
 
 async function executeWithWorker(config) {
   const { executeAutoSyncRuns } = await import("./auto-sync-worker.js");
@@ -72,11 +70,11 @@ export function startAutoSyncRequestListener({
           runId: config.runId,
           workspace_id: config.workspace_id,
           provider: config.provider,
-          error: errorText(error),
+          errorCode: workerErrorCode(error),
         });
       }
       await push(metricsJob).catch((error) =>
-        log.warn("Failed to push metrics", { error: errorText(error) }),
+        log.warn("Failed to push metrics", { errorCode: workerErrorCode(error) }),
       );
     })().finally(() => {
       activeRuns.delete(run);
@@ -94,7 +92,7 @@ export function startAutoSyncRequestListener({
         for (const config of await claim(capacity)) startRun(config);
       } catch (error) {
         log.error("Could not claim requested auto-sync runs", {
-          error: errorText(error),
+          errorCode: workerErrorCode(error),
         });
       }
     } while (claimAgain);
@@ -128,7 +126,7 @@ export function startAutoSyncRequestListener({
     current.client.release(true);
     if (stopping) return;
     log.warn("Auto-sync request listener disconnected", {
-      error: errorText(error),
+      errorCode: workerErrorCode(error),
     });
     scheduleReconnect();
   }
@@ -156,7 +154,7 @@ export function startAutoSyncRequestListener({
         return;
       }
       log.warn("Auto-sync request listener could not connect", {
-        error: errorText(error),
+        errorCode: workerErrorCode(error),
       });
       scheduleReconnect();
     }
@@ -220,7 +218,7 @@ if (isNodeEntrypoint(import.meta.url)) {
     } catch (error) {
       // Requested runs must start even if the probe cannot see it.
       logger.warn("Could not update the readiness file", {
-        error: errorText(error),
+        errorCode: workerErrorCode(error),
       });
     }
   };

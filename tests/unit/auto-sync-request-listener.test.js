@@ -46,6 +46,38 @@ describe("Auto-sync request listener", () => {
     return listener;
   }
 
+  it("keeps connection and claim codes without logging database or provider text", async () => {
+    const client = connection();
+    const events = [];
+    const record = (...args) => events.push(args);
+    const failure = (code) => Object.assign(new Error("private provider response"), { code });
+    const listener = start({
+      connect: async () => client,
+      claim: async () => { throw failure("57P01"); },
+      log: { ...silent, warn: record, error: record },
+    });
+    await listener.ready;
+    await settle();
+    client.emit("error", failure("ECONNRESET"));
+    assert.deepEqual(events, [
+      ["Could not claim requested auto-sync runs", { errorCode: "57P01" }],
+      ["Auto-sync request listener disconnected", { errorCode: "ECONNRESET" }],
+    ]);
+  });
+
+  it("does not treat arbitrary text as a diagnostic code", async () => {
+    const warnings = [];
+    const listener = start({
+      connect: async () => {
+        throw Object.assign(new Error("database connection string"), { code: "private provider response" });
+      },
+      log: { ...silent, warn: (...args) => warnings.push(args) },
+    });
+    await listener.ready;
+    assert.equal(warnings.length, 1);
+    assert.doesNotMatch(JSON.stringify(warnings), /database connection string|private provider response/);
+  });
+
   it("runs five requests at once and takes the next one when a run ends", async () => {
     const waiting = Array.from({ length: 7 }, (_, index) => ({ runId: `run-${index}` }));
     const running = new Map();

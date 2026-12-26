@@ -1,5 +1,6 @@
 import pg from "pg";
 import fs from "fs";
+import { workerErrorCode } from "./worker-error-code.js";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
@@ -52,8 +53,7 @@ async function reportLostConnection(error) {
   // Loaded here because the logger reads settings that loadRootEnv() sets.
   const { logger } = await import("./logger.js");
   logger.warn("PostgreSQL connection lost", {
-    error: error.message,
-    code: error.code,
+    code: workerErrorCode(error),
   });
 }
 
