@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "71a8d24c6ea0c2a6a0283c41ec66e58d1037ebfea93ea5cedac52b91bb98e99e"
+          "sha256": "c7447e6a069b62e541ee3eb04b6e00e2c55788e4f81ccd3a71cfba19ea5797d0"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "71a8d24c6ea0c2a6a0283c41ec66e58d1037ebfea93ea5cedac52b91bb98e99e"
+          "sha256": "c7447e6a069b62e541ee3eb04b6e00e2c55788e4f81ccd3a71cfba19ea5797d0"
         },
         {
           "id": "auth-route-compat-contract",
@@ -673,7 +673,7 @@
           "kind": "test",
           "path": "tests/postgres/operator-inventory.test.js",
           "status": "existing",
-          "sha256": "3d89844c5b49edf9366e52344c296a8be1b2a8da038fd5194dd8f9748409f045"
+          "sha256": "b1d1708334ae19f9437cadb17da338ca2e02740a899674cb4cc6d5b86eec343a"
         },
         {
           "id": "mcp-connection-lifetimes-migration",

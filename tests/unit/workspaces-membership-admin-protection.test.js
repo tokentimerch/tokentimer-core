@@ -15,6 +15,7 @@ function fixture({
   emailVerified = true,
   method = "post",
   auditFails = false,
+  fromSystemAdmin = false,
 } = {}) {
   const filename = path.resolve(
       __dirname,
@@ -53,6 +54,8 @@ function fixture({
       if (sql === "ROLLBACK") state.role = beforeTransaction;
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql) || sql.includes("pg_advisory_xact_lock"))
         return { rowCount: 0, rows: [] };
+      if (sql.startsWith("SELECT id FROM workspaces") || sql.startsWith("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE"))
+        return { rowCount: 1, rows: [] };
       if (sql.startsWith("SELECT role FROM workspace_memberships")) {
         assert.match(sql, /FOR UPDATE$/);
         const rows = state.role ? [{ role: state.role }] : [];
@@ -62,6 +65,8 @@ function fixture({
         state.role = args[0];
         return { rowCount: 1, rows: [] };
       }
+      if (/^UPDATE workspace_memberships\s+SET system_admin_grant = NULL/.test(sql))
+        return { rowCount: fromSystemAdmin ? 1 : 0, rows: [] };
       if (sql.startsWith("DELETE FROM workspace_memberships")) {
         state.role = null;
         return { rowCount: 1, rows: [] };
@@ -298,6 +303,20 @@ test("role changes audit the locked prior role before commit", async () => {
   await value.run();
   assert.equal(value.response.statusCode, 200);
   assert.equal(value.state.audits.length, 1);
+  assert.equal(value.state.role, "viewer");
+});
+
+test("confirming access added by the system admin role makes it manual and audited", async () => {
+  const value = fixture({ method: "patch", existingRole: "viewer", fromSystemAdmin: true });
+  await value.run();
+  assert.equal(value.response.statusCode, 200);
+  const update = value.state.queries.find(({ sql }) => sql.startsWith("UPDATE workspace_memberships"));
+  assert.match(update.sql, /source = 'manual', source_provider_slug = NULL/);
+  assert.deepEqual(value.state.audits.map(({ action, metadata }) => ({ action, metadata })), [{
+    action: "MEMBER_ROLE_CHANGED",
+    metadata: { role: "viewer", previous_role: "viewer", reason: "system_admin_access_confirmed" },
+  }]);
+  assert.equal(value.state.queries[value.state.auditQueryCounts[0]].sql, "COMMIT");
 });
 
 test("reports a missing member without writing a role change", async () => {

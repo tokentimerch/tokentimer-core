@@ -14,6 +14,8 @@ const OBSERVED_REVOCATION = "certops_observed_revocation";
 const ADCS_RECEIPT_DEADLINE = "certops_adcs_receipt_deadline";
 const ADCS_PREFLIGHT_INDEX = "certops_adcs_preflight_lookup_index";
 const LAST_PREVIEW_BASE_VERSION = 129;
+const FIRST_RESERVED_VERSION = 143;
+const LAST_RESERVED_VERSION = 147;
 const SOLO_APPROVAL = "certops_solo_approval_authority";
 const WEEKLY_DIGEST_DAY = "workspace_weekly_digest_day";
 const storePreviewMigrations = [
@@ -217,6 +219,20 @@ function composeMigrations(migrations, recorded = []) {
       (!appliedSolo || appliedSolo.version > appliedDigest.version)) {
     extensions.splice(extensions.indexOf(solo), 1);
     extensions.splice(extensions.indexOf(digest) + 1, 0, solo);
+  }
+  // Versions 143 to 147 are reserved and may arrive after later migrations.
+  // Keep the order in which a ledger applied both groups. Within a group, the
+  // applied migrations must be the first ones, in order.
+  const late = extensions.filter(({ version }) => version >= FIRST_RESERVED_VERSION);
+  const appliedLate = rows.map(({ name }) => byName.get(name)).filter((entry) => late.includes(entry));
+  const lateGroups = [
+    late.filter(({ version }) => version <= LAST_RESERVED_VERSION),
+    late.filter(({ version }) => version > LAST_RESERVED_VERSION),
+  ];
+  if (lateGroups.every((group) => appliedLate.filter((entry) => group.includes(entry))
+    .every((entry, index) => entry === group[index]))) {
+    extensions.splice(extensions.length - late.length, late.length,
+      ...appliedLate, ...late.filter((entry) => !appliedLate.includes(entry)));
   }
   const ssoPreview = composeSsoPreview(migrations, recorded, tail, extensions, byName);
   if (ssoPreview) return ssoPreview;

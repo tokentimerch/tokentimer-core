@@ -102,15 +102,15 @@ router.delete(
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
 
-      // Block new members until the end of the transaction: the checks below
-      // decide which workspaces are deleted.
+      // Block other membership changes until the end of the transaction: the checks
+      // below decide which workspaces are deleted.
       await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
              OR EXISTS (
                SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
+                WHERE m.workspace_id = w.id AND m.user_id = $1
              )
           ORDER BY w.id
             FOR UPDATE OF w`,
