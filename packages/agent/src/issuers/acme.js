@@ -91,6 +91,7 @@ function createAcmeIssuer({
   argv,
   caEndpoint,
   preferredChain = null,
+  certbotAccountId,
   eabCredentials = null,
   stateDir,
   scratchDir,
@@ -123,6 +124,7 @@ function createAcmeIssuer({
         outCertPath: stagedCertPath,
         stateDir,
         checkCaEndpoint,
+        ...(certbotAccountId ? { certbotAccountId } : {}),
       };
       if (typeof preferredChain === "string" && preferredChain.length > 0) {
         renewalOpts.preferredChain = preferredChain;

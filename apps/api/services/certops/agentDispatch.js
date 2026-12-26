@@ -81,6 +81,7 @@ const {
 } = require("./agentRegistry");
 const {
   ADCS_ENROLL_CAPABILITY,
+  CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY,
   EVIDENCE_CLAIM_BINDING_CAPABILITY,
   TRUST_ANCHOR_DEPLOY_CAPABILITY,
   evaluateAgentJobEligibility,
@@ -124,6 +125,22 @@ const CERTOPS_AGENT_RESULT_NONCE_REJECTED =
 const CERTOPS_AGENT_RESULT_STATUS_INVALID =
   "CERTOPS_AGENT_RESULT_STATUS_INVALID";
 const CERTOPS_AGENT_SEQUENCE_REGRESSION = "CERTOPS_AGENT_SEQUENCE_REGRESSION";
+const ISSUER_REVOCATION_SUBMISSION_STATES = new Map([
+  ["ca_accepted", "accepted"],
+  ["ca_rejected", "rejected"],
+  ["outcome_unknown", "unknown"],
+  ["status_only", "unknown"],
+  ["refused", "refused_before_send"],
+  ["pre_send_failure", "refused_before_send"],
+]);
+const ISSUER_REVOCATION_OUTCOME_STATUS = new Map([
+  ["ca_accepted", "succeeded"],
+  ["ca_rejected", "blocked"],
+  ["outcome_unknown", "orphaned_unknown_effect"],
+  ["status_only", "orphaned_unknown_effect"],
+  ["refused", "blocked"],
+  ["pre_send_failure", "blocked"],
+]);
 const CERTOPS_AGENT_LEASE_INVALID = "CERTOPS_AGENT_LEASE_INVALID";
 const CERTOPS_AGENT_CERTIFICATE_REVOKED = "CERTOPS_AGENT_CERTIFICATE_REVOKED";
 const CERTOPS_AGENT_DEPLOY_CERT_UNAVAILABLE =
@@ -1185,7 +1202,7 @@ async function claimJobs({
     const selected = await client.query(
       `SELECT id, workspace_id, operation, status, subject_type, subject_id,
               created_at::text AS dispatch_cursor_created_at,
-              management_period_id, certificate_identity_id, requested_by_connection_id, requested_by_user_id, payload,
+              management_period_id, certificate_identity_id, requested_by_connection_id, requested_by_user_id, requested_by_api_token_id, payload,
               source, attempt_count,
               approved_by_user_id, approval_authority, approved_at, approved_payload_hash, approved_canonical_intent_hash,
               mode, executor_kind,
@@ -1402,6 +1419,20 @@ async function claimJobs({
       agentKind,
     };
     for (const row of selected.rows) {
+      let issuerPayload = null;
+      if (row.operation === "revoke-from-issuer") {
+        const { authorizeIssuerRevocation, settleUnauthorizedRequest } = require("./issuerRevocationJobs");
+        const authority = await authorizeIssuerRevocation(client, row, agent, env);
+        if (authority.state !== "authorized") {
+          if (row.status === "pending") await settleUnauthorizedRequest(client, row, authority);
+          continue;
+        }
+        issuerPayload = { issuerRevocation: authority.issuerRevocation };
+      } else if (row.operation === "verify-issuer-revocation") {
+        const issuerRevocationCheck = await require("./issuerRevocationVerification").loadStatusCheck(client, row, agent, env);
+        if (!issuerRevocationCheck) continue;
+        issuerPayload = { issuerRevocationCheck };
+      }
       if (row.approval_authority && (workspace?.certops_require_approval_always === true ||
           !isRecordedApprovalAuthorityCurrent(row, env) ||
           !await hasActiveJobApprover(client, row.workspace_id, row.approved_by_user_id))) {
@@ -1491,6 +1522,7 @@ async function claimJobs({
             materialDeployment: row.payload?.materialDeployment,
             materialCleanup: row.payload?.materialCleanup,
             materialReconciliation: row.payload?.materialReconciliation,
+            certbotAccount: row.payload?.certbotAccount,
             target: row.payload?.target ? {
               type: row.payload.target.type,
               binding: row.payload.target.binding ? { address: row.payload.target.binding.address } : undefined,
@@ -1724,7 +1756,7 @@ async function claimJobs({
       // it on the signed dispatch payload even if the stored payload lacks
       // it (pre-migration rows default to "real").
       const basePayload = {
-        ...payload,
+        ...(issuerPayload ? { schemaVersion: 1, payload: issuerPayload } : payload),
         jobId: String(job.id),
         workspaceId: agent.workspaceId,
         // ADR-0012 decision 3: binds this dispatch to one agent identity so
@@ -1788,9 +1820,20 @@ async function claimJobs({
       if (
         job.subject_type === "managed_certificate" &&
         job.subject_id &&
+        job.operation !== "revoke-from-issuer" &&
         !basePayload.certificateId
       ) {
         basePayload.certificateId = String(job.subject_id);
+      }
+
+      if (job.operation === "renew" && caps.platform === "linux" &&
+          [CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability => hasFreshCapability({
+            declaredCapabilities: caps.declared_capabilities, capabilitiesUpdatedAt: caps.capabilities_updated_at, capability, env,
+          })) &&
+          require("./acmeFileIssuanceReceipts").acceptsAccountEvidence({
+            operation: job.operation, payload, mode: basePayload.mode, subjectType: job.subject_type, env,
+          })) {
+        basePayload.certbotAccountEvidence = true;
       }
 
       if (trustAnchorPem) {
@@ -2029,7 +2072,9 @@ async function renewJobLease({
     await enforceSequence({ client, agentRowId: agent.id, envelope });
 
     const locked = await client.query(
-      `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id, claim_id, lease_expires_at
+      `SELECT id, workspace_id, operation, subject_id, payload, assigned_agent_id, status, claimed_by_agent_id, claim_id, lease_expires_at,
+              source, certificate_identity_id, requested_by_user_id, requested_by_api_token_id, requested_by_connection_id,
+              approved_at, approved_by_user_id, approved_payload_hash, approved_canonical_intent_hash
          FROM certificate_jobs
         WHERE id = $1
           AND workspace_id = $2
@@ -2082,6 +2127,27 @@ async function renewJobLease({
     if(job.payload?.materialReconciliation){
       if(new Date(job.lease_expires_at).getTime()<=Date.now())throw serviceError("Material claim expired",CERTOPS_AGENT_LEASE_INVALID);
       await require("./materialReconciliation").assertClaimable({client,workspaceId:agent.workspaceId,job,agentId:agent.id});
+    }
+
+    if (job.operation === "revoke-from-issuer") {
+      const live = new Date(job.lease_expires_at).getTime() > Date.now();
+      const { authorizeIssuerRevocation } = require("./issuerRevocationJobs");
+      const authorize = async () => {
+        const workspace = await lockWorkspaceForCertOpsSideEffect({
+          client, workspaceId: agent.workspaceId, env, skipLocked: true,
+        });
+        return workspace ? authorizeIssuerRevocation(client, job, agent, env) : { state: "busy" };
+      };
+      let authority = live ? await authorize() : { state: "unavailable" };
+      // This confirmation precedes the only send, so a short lock elsewhere
+      // must not end the request. Never wait on it: the job row is held here.
+      for (let attempt = 0; attempt < 5 && authority.state === "busy"; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        authority = await authorize();
+      }
+      if (authority.state !== "authorized") {
+        throw serviceError("Issuer revocation no longer has a current claim and confirmed authority", CERTOPS_AGENT_LEASE_INVALID);
+      }
     }
 
     const updated = await client.query(
@@ -2853,6 +2919,7 @@ async function ingestResult({
   envelope = {},
   body = {},
   outboxPassId = null,
+  env = process.env,
   deps = {},
 } = {}) {
   const consume = deps.consumeNonce || consumeNonce;
@@ -2885,7 +2952,7 @@ async function ingestResult({
       `SELECT id, status, claimed_by_agent_id, claim_id, operation,
               subject_type, subject_id, error_code, completed_at, mode, result_metadata,
               source, payload, assigned_agent_id, management_period_id, certificate_identity_id,
-              enrollment_id, attempt_count,
+              enrollment_id, attempt_count, issuer_revocation_started_at,
               (lease_expires_at > clock_timestamp()) AS lease_live
          FROM certificate_jobs
         WHERE id = $1
@@ -2901,6 +2968,16 @@ async function ingestResult({
       );
     }
 
+    const issuerOutcome = body.issuerRevocationResult?.outcome;
+    const isIssuerRevocation = job.operation === "revoke-from-issuer";
+    const isIssuerRevocationCheck = job.operation === "verify-issuer-revocation";
+    const issuerStatus = body.issuerRevocationStatus;
+    if ((body.issuerRevocationResult && (!isIssuerRevocation || ISSUER_REVOCATION_OUTCOME_STATUS.get(issuerOutcome) !== jobStatus)) ||
+        (isIssuerRevocation && jobStatus === "succeeded" && issuerOutcome !== "ca_accepted") ||
+        (issuerStatus && !isIssuerRevocationCheck && issuerOutcome !== "status_only") ||
+        (isIssuerRevocationCheck && ((jobStatus === "succeeded") !== Boolean(issuerStatus) || jobStatus === "orphaned_unknown_effect"))) {
+      throw serviceError("Invalid issuer revocation result", CERTOPS_AGENT_RESULT_STATUS_INVALID);
+    }
     const receipt = outboxPassId && jobStatus === "succeeded" && isAdcsStoreOutboxJob(job)
       ? { client, agent, jobId: job.id, claimId: job.claim_id, attemptCount: job.attempt_count,
           passId: outboxPassId, kind: "result", payload: resultPayload(body) }
@@ -2987,6 +3064,14 @@ async function ingestResult({
         job.status === jobStatus &&
         job.completed_at
       ) {
+        if (isIssuerRevocation && (job.result_metadata?.issuerRevocationSubmissionOutcome ?? null) !== (issuerOutcome ?? null)) {
+          throw serviceError("Replayed issuer submission differs from the committed result", CERTOPS_AGENT_RESULT_STATUS_INVALID);
+        }
+        if (job.payload?.certbotAccount && jobStatus === "succeeded") {
+          await require("./acmeFileIssuanceReceipts").assertReplayedAcmeFileIssuanceReceipt({
+            client, workspaceId: agent.workspaceId, jobId: job.id, receipt: body.fileAcmeIssuanceReceipt,
+          });
+        }
         if(job.payload?.materialCleanup && jobStatus==="succeeded"){
           await require("./materialCleanup").assertCommittedCleanupReceipt({client,workspaceId:agent.workspaceId,job,receipt:body.cleanupReceipt});
         }
@@ -3044,6 +3129,12 @@ async function ingestResult({
       });
     }
 
+    // An ordinary renewal is bound to no account: its evidence is optional.
+    const optionalAccountEvidence = job.operation === "renew" && !job.payload?.certbotAccount;
+    if (body.fileAcmeIssuanceReceipt && (jobStatus !== "succeeded" || !["issue", "renew"].includes(job.operation) ||
+        !(job.payload?.certbotAccount || optionalAccountEvidence))) {
+      throw serviceError("Unexpected ACME file issuance receipt", CERTOPS_AGENT_RESULT_STATUS_INVALID);
+    }
     const materialJob = job.payload?.publication || job.payload?.materialDeployment || job.payload?.materialCleanup;
     if (!job.payload?.publication && (body.publicationReceipt || body.publicationCertificatePem) ||
         !job.payload?.materialDeployment && body.deploymentReceipt || !job.payload?.materialCleanup && body.cleanupReceipt ||
@@ -3126,6 +3217,14 @@ async function ingestResult({
     // available for every job family. null-only entries below are always
     // legitimate: e.g. a very early failure before the agent even attempted
     // the OS mutation may not have an observedFingerprintBefore.
+    if (isIssuerRevocation) {
+      await require("./issuerRevocationOutcomes").recordSubmission({
+        client, workspaceId: agent.workspaceId, jobId: job.id, agentId: agent.id,
+        claimId: job.claim_id, attemptCount: job.attempt_count,
+        state: ISSUER_REVOCATION_SUBMISSION_STATES.get(issuerOutcome) ||
+          (job.issuer_revocation_started_at || jobStatus === "orphaned_unknown_effect" ? "unknown" : "refused_before_send"),
+      });
+    }
     const trustResult = body?.trustResult || null;
     const enrollmentResult = body?.enrollmentResult || null;
     const resultMetadata = {
@@ -3134,6 +3233,7 @@ async function ingestResult({
       // newly confirmed issuer, even if transaction timestamps overlap.
       ...(job.operation === "adcs-preflight" && job.result_metadata?.preflightContext
         ? { preflightContext: job.result_metadata.preflightContext } : {}),
+      ...(isIssuerRevocation && issuerOutcome ? { issuerRevocationSubmissionOutcome: issuerOutcome } : {}),
       ...(body.reconciliationReceipt ? {reconciliationReceiptHash:require("./materialDistribution").hashIntent(body.reconciliationReceipt)} : {}),
       ...(body.rejectionReason != null
         ? { rejectionReason: body.rejectionReason }
@@ -3206,6 +3306,15 @@ async function ingestResult({
     );
 
     const row = updated.rows[0];
+    if (isIssuerRevocation) {
+      await require("./issuerRevocationOutcomes").settleSubmission({ client, workspaceId: agent.workspaceId, jobId: job.id });
+    }
+    if (issuerStatus) {
+      await require("./issuerRevocationVerification").recordObservation({
+        client, workspaceId: agent.workspaceId, agentId: agent.id, sourceJob: job, status: issuerStatus,
+        requestJobId: isIssuerRevocation ? job.id : job.subject_id,
+      });
+    }
     if (row && job.claim_id) {
       await closeClaimStreamSafely(client, {
         workspaceId: agent.workspaceId,
@@ -3354,15 +3463,34 @@ async function ingestResult({
       // instead so an ordinary renewal of an already-active certificate still
       // advances its stored fingerprint/not_after. See
       // refreshRenewedCertificateEvidence for why this is required, not
-      // optional.
+      // optional. A revocation deploys nothing, so it has nothing to refresh.
       let refreshed = null;
-      if (!provisioned) {
+      if (!provisioned && !isIssuerRevocation) {
         refreshed = await refreshRenewedCertificateEvidence({
           client,
           workspaceId: agent.workspaceId,
           job,
           agent,
         });
+      }
+      if (body.fileAcmeIssuanceReceipt) {
+        assertNoPrivateKeyMaterial(body.fileAcmeIssuanceReceipt);
+        const { acceptsAccountEvidence, admitAcmeFileIssuanceReceipt, recordAccountEvidence } = require("./acmeFileIssuanceReceipts");
+        const usable = job.lease_live === true && Boolean(provisioned?.promoted || refreshed?.refreshed);
+        const claim = { client, agent, jobId: String(job.id), claimId: String(job.claim_id),
+          attemptCount: job.attempt_count, receipt: body.fileAcmeIssuanceReceipt };
+        if (optionalAccountEvidence) {
+          const accepted = usable && acceptsAccountEvidence({
+            operation: job.operation, payload: job.payload, mode: job.mode, subjectType: job.subject_type, env,
+          });
+          if (!accepted || !await recordAccountEvidence(claim)) {
+            log.warn?.("Certbot account evidence was not usable; the renewal result is unchanged", { jobId: String(job.id), workspaceId: agent.workspaceId });
+          }
+        } else if (!usable) {
+          throw serviceError("ACME receipt requires a live claim and reconciled certificate", CERTOPS_AGENT_RESULT_STATUS_INVALID);
+        } else {
+          await admitAcmeFileIssuanceReceipt(claim);
+        }
       }
       if (job.operation === "continue-enrollment" && !job.enrollment_id &&
           job.payload?.target?.type === "windows-cert-store" &&

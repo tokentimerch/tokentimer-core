@@ -44,6 +44,7 @@ tests/integration/domain-checker.integration.test.js
 # Contacts
 tests/integration/contacts-crud.test.js
 tests/integration/contact-group-default-fallback.test.js
+tests/integration/contact-group-unreachable-fallback.test.js
 tests/integration/contact-group-reassignment.test.js
 
 # Webhooks
