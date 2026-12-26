@@ -179,7 +179,9 @@ describe('system admin switch', () => {
     });
     listMembers.mockReset().mockResolvedValue({ items: [systemAdmin] });
     listInvitations.mockReset().mockResolvedValue({ items: [] });
-    setSystemAdmin.mockReset().mockResolvedValue({});
+    setSystemAdmin
+      .mockReset()
+      .mockResolvedValue({ manager_access_to_review: [] });
   });
   afterEach(cleanup);
 
@@ -209,7 +211,7 @@ describe('system admin switch', () => {
       const { control, dialog } = await turnOff();
       expect(dialog.textContent).toContain('Pat@example.test');
       expect(dialog.textContent).toContain(
-        'Pat will no longer administer this installation, and will lose the Manager access this role gave them in every workspace.'
+        'Pat will no longer administer this installation, and will lose the Manager access this role gave them since version 0.24.0. Older access may stay: this page will show where.'
       );
       expect(dialog.textContent).toContain('People they invited keep theirs.');
       expect(
@@ -248,36 +250,102 @@ describe('system admin switch', () => {
       );
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
       expect(setSystemAdmin.mock.calls).toEqual([['Pat', false]]);
-      expect(screen.queryByText(/still has Manager access/)).toBeNull();
+      expect(screen.queryByText(/ha(s|ve) Manager access/)).toBeNull();
       expect(screen.queryByText('Pat')).toBeNull();
     });
 
-    it('says where the person is still Manager until the message is closed', async () => {
+    it.each([
+      [['Alpha'], '1 workspace', 'Alpha.'],
+      [
+        ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta'],
+        '7 workspaces',
+        'Alpha, Beta, Gamma, Delta, Epsilon and 2 more.',
+      ],
+    ])(
+      'names the workspaces that stay until the message is closed: %j',
+      async (names, count, list) => {
+        const { dialog } = await turnOff();
+        setSystemAdmin.mockResolvedValue({
+          manager_access_to_review: names.map(name => ({
+            workspace_id: name,
+            workspace_name: name,
+          })),
+        });
+        listMembers.mockResolvedValue({ items: [member('Quinn')] });
+        fireEvent.click(
+          within(dialog).getByRole('button', { name: 'Remove role' })
+        );
+        // The list is loaded again before the message can be read.
+        await screen.findAllByText('Quinn');
+        const message = screen
+          .getByText(`Pat still has Manager access in ${count}`)
+          .closest('[role="alert"]');
+        expect(message.textContent).toContain(`${count}${list}`);
+        expect(message.textContent).toContain('change their role to Viewer');
+        expect(within(message).getByRole('link').getAttribute('href')).toBe(
+          'https://tokentimer.ch/docs/self-hosted/authentication#review-former-system-administrators'
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole('alertdialog')).toBeNull()
+        );
+        await waitFor(() => expect(document.activeElement).toBe(message));
+        fireEvent.click(
+          within(message).getByRole('button', {
+            name: 'Close the message about Pat',
+          })
+        );
+        expect(screen.queryByText(/Manager access in/)).toBeNull();
+      }
+    );
+
+    it('keeps the message about each person', async () => {
+      const others = ['Quinn', 'Robin'].map(name => ({
+        ...member(name),
+        is_admin: true,
+      }));
+      listMembers.mockResolvedValue({ items: [systemAdmin, ...others] });
+      setSystemAdmin.mockImplementation(async id => ({
+        manager_access_to_review:
+          id === 'Robin'
+            ? []
+            : [{ workspace_id: 'ws-a', workspace_name: 'Alpha' }],
+      }));
+      show();
+      for (const name of ['Pat', 'Quinn', 'Robin']) {
+        const label = { name: `System admin for ${name}`, hidden: true };
+        fireEvent.click((await screen.findAllByRole('checkbox', label))[index]);
+        fireEvent.click(
+          within(await screen.findByRole('alertdialog')).getByRole('button', {
+            name: 'Remove role',
+          })
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole('alertdialog')).toBeNull()
+        );
+      }
+      const titles = () =>
+        screen
+          .queryAllByText(/still has Manager access/)
+          .map(title => title.textContent.split(' ')[0]);
+      expect(titles()).toEqual(['Quinn', 'Pat']);
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Close the message about Quinn' })
+      );
+      expect(titles()).toEqual(['Pat']);
+    });
+
+    it('does not say that nothing stays when the API does not list it', async () => {
       const { dialog } = await turnOff();
-      const names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'];
-      setSystemAdmin.mockResolvedValue({
-        manager_access_to_review: names.map(name => ({
-          workspace_id: name,
-          workspace_name: name,
-        })),
-      });
+      setSystemAdmin.mockResolvedValue({ user_id: 1, is_admin: false });
       fireEvent.click(
         within(dialog).getByRole('button', { name: 'Remove role' })
       );
-      const message = (
-        await screen.findByText('Pat still has Manager access in 6 workspaces')
-      ).closest('[role="alert"]');
-      expect(message.textContent).toContain(
-        'Alpha, Beta, Gamma, Delta, Epsilon and 1 more.'
+      const title = await screen.findByText(
+        'Pat may still have Manager access'
       );
-      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-      await waitFor(() => expect(document.activeElement).toBe(message));
-      fireEvent.click(
-        within(message).getByRole('button', {
-          name: 'Close the message about remaining access',
-        })
+      expect(title.closest('[role="alert"]').textContent).toContain(
+        'The API did not say where'
       );
-      expect(screen.queryByText(/still has Manager access/)).toBeNull();
     });
 
     it('keeps the dialog open when the removal fails', async () => {

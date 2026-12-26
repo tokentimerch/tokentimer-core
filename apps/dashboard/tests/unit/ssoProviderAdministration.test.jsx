@@ -338,9 +338,15 @@ describe('Core provider administration', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /lose that role and the Manager access it automatically gave them/
+        /Manager access it automatically gave them since version 0.24.0. Older access may stay/
       )
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'list it with a command' })
+    ).toHaveAttribute(
+      'href',
+      'https://tokentimer.ch/docs/self-hosted/authentication#review-former-system-administrators'
+    );
     expect(retire).toBeDisabled();
     enter(/Linked identity cleanup/, 'archive');
     expect(retire).toBeDisabled();

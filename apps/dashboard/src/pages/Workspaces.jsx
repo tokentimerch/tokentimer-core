@@ -59,7 +59,10 @@ import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { writeLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
 import { showWarning, showError } from '../utils/toast.js';
 import { isValidEmail } from '../utils/emailAddress.js';
-import { SYSTEM_ADMIN_DOCS } from '../utils/docsUrls.js';
+import {
+  FORMER_SYSTEM_ADMIN_DOCS,
+  SYSTEM_ADMIN_DOCS,
+} from '../utils/docsUrls.js';
 
 const MEMBER_ROLE_LABELS = {
   admin: 'Workspace owner',
@@ -128,9 +131,9 @@ function getWorkspaceActionCopy(action) {
     return {
       title: 'Remove System Admin',
       description: 'Review what this person loses before removing the role.',
-      warning: `${getMemberName(action.member)} will no longer administer this installation, and will lose the Manager access this role gave them in every workspace.`,
+      warning: `${getMemberName(action.member)} will no longer administer this installation, and will lose the Manager access this role gave them since version 0.24.0. Older access may stay: this page will show where.`,
       kept: 'They keep access they were given another way. People they invited keep theirs.',
-      note: 'Manager access from before version 0.24.0 may stay. If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      note: 'If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
       guide: { label: 'Read the role guide', url: SYSTEM_ADMIN_DOCS },
       confirmLabel: 'Remove role',
       sectionTitle: 'Member Information',
@@ -316,9 +319,10 @@ function WorkspaceActionConfirmModal({
 // Stays until it is closed, so that the operator can open each workspace.
 function RemainingAccessAlert({ access, alertRef, onClose }) {
   const { dashboard } = useDashboardTheme();
-  const names = access.workspaces.map(item => item.workspace_name);
-  const shown = names.slice(0, 5).join(', ');
-  const others = names.length - 5;
+  // An API older than this dashboard does not list the workspaces.
+  const names = access.workspaces?.map(item => item.workspace_name);
+  const shown = names?.slice(0, 5).join(', ');
+  const others = names ? names.length - 5 : 0;
   return (
     <Alert
       ref={alertRef}
@@ -335,21 +339,25 @@ function RemainingAccessAlert({ access, alertRef, onClose }) {
       <AlertIcon />
       <Box flex='1' minW={0} overflowWrap='anywhere'>
         <AlertTitle>
-          {access.name} still has Manager access in {names.length}{' '}
-          {names.length === 1 ? 'workspace' : 'workspaces'}
+          {names
+            ? `${access.name} still has Manager access in ${names.length} ${names.length === 1 ? 'workspace' : 'workspaces'}`
+            : `${access.name} may still have Manager access`}
         </AlertTitle>
         <AlertDescription>
-          {others > 0 ? `${shown} and ${others} more` : shown}. No record shows
-          who gave this access, usually because it is from before version
-          0.24.0. If it is no longer needed, open each workspace and remove this
-          person or change their role to Viewer.{' '}
-          <Link href={SYSTEM_ADMIN_DOCS} isExternal textDecoration='underline'>
-            Read the role guide
+          {names
+            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. If it is no longer needed, open each workspace and remove this person or change their role to Viewer.`
+            : 'The API did not say where, usually because it runs an older version than this page.'}{' '}
+          <Link
+            href={FORMER_SYSTEM_ADMIN_DOCS}
+            isExternal
+            textDecoration='underline'
+          >
+            List all remaining access with a command
           </Link>
         </AlertDescription>
       </Box>
       <CloseButton
-        aria-label='Close the message about remaining access'
+        aria-label={`Close the message about ${access.name}`}
         onClick={onClose}
       />
     </Alert>
@@ -410,7 +418,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     React.useState(null);
   const [workspaceActionSubmitting, setWorkspaceActionSubmitting] =
     React.useState(false);
-  const [remainingAccess, setRemainingAccess] = React.useState(null);
+  const [remainingAccess, setRemainingAccess] = React.useState([]);
   const remainingAccessRef = React.useRef(null);
   const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
@@ -799,13 +807,15 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
       } else if (workspaceActionConfirm.type === 'remove-system-admin') {
         const { member } = workspaceActionConfirm;
         const result = await adminAPI.setSystemAdmin(member.user_id, false);
-        const workspaces = result?.manager_access_to_review || [];
-        setRemainingAccess(
-          workspaces.length > 0
-            ? { name: getMemberName(member), workspaces }
-            : null
-        );
-        setFocusRemainingAccess(workspaces.length > 0);
+        const workspaces = result?.manager_access_to_review;
+        const nothingRemains = workspaces?.length === 0;
+        const id = member.user_id;
+        const latest = { id, name: getMemberName(member), workspaces };
+        setRemainingAccess(current => [
+          ...(nothingRemains ? [] : [latest]),
+          ...current.filter(item => item.id !== id),
+        ]);
+        setFocusRemainingAccess(!nothingRemains);
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'cancel-invite') {
         await workspaceAPI.cancelInvitation(
@@ -1198,17 +1208,22 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 Workspace roles are viewer or manager. System admins manage the
                 whole installation (System Settings) and automatically become
                 Manager of every workspace. When you remove that role below, the
-                person loses this automatic access. People they invited keep
-                theirs.
+                person loses the automatic access given since version 0.24.0.
+                Older access may stay. People they invited keep theirs.
               </Text>
 
-              {remainingAccess ? (
+              {remainingAccess.map((access, index) => (
                 <RemainingAccessAlert
-                  access={remainingAccess}
-                  alertRef={remainingAccessRef}
-                  onClose={() => setRemainingAccess(null)}
+                  key={access.id}
+                  access={access}
+                  alertRef={index === 0 ? remainingAccessRef : undefined}
+                  onClose={() =>
+                    setRemainingAccess(current =>
+                      current.filter(item => item.id !== access.id)
+                    )
+                  }
                 />
-              ) : null}
+              ))}
 
               {manualInvitesDisabled && (
                 <Alert status='info' borderRadius='md' mb={4} fontSize='sm'>

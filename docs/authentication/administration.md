@@ -80,7 +80,7 @@ The report identifies people and workspaces by ID. It also contains roles, last 
 
 ## Former system administrators
 
-System admins automatically become Manager of every workspace. When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Automatic access from before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, the dashboard names the workspaces after the removal, and the API logs `Former system admin keeps workspace access of unknown origin` with their IDs.
+System admins automatically become Manager of every workspace. When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Automatic access from before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, **Workspaces → Members** shows a message after the removal. It names up to five workspaces and gives the total. The API also logs `Former system admin keeps workspace access of unknown origin` with their IDs.
 
 To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
 

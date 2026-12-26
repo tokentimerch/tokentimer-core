@@ -27,7 +27,7 @@ To accept a pending workspace invitation during SSO sign-in, the IdP must send t
 
 Create a new provider to change the OIDC issuer after accounts have linked. Disable the current provider before enabling its replacement. If an adopted database has multiple enabled providers, Core pauses SSO until a local recovery administrator selects one in **SSO Providers**. GitOps leaves every provider enabled when that administrator does not exist. After the selection, the other providers are disabled, and their settings and identity links are retained.
 
-Preview access changes in the provider editor. To delete a used provider, keep a working local administrator and explicitly choose how to handle provider-managed memberships and linked identities. Existing manually managed memberships stay in place. People who were System Admin only through this provider lose the role and the Manager access that it automatically gave them in every workspace. This does not change the access of people they invited.
+Preview access changes in the provider editor. To delete a used provider, keep a working local administrator and explicitly choose how to handle provider-managed memberships and linked identities. Existing manually managed memberships stay in place. People who were System Admin only through this provider lose the role and the Manager access that it automatically gave them since version 0.24.0. [Older access may stay](administration.md#former-system-administrators). People they invited keep theirs.
 
 See [provider configuration notes](#provider-configuration-notes) and [deployment, key rotation and rollback](../CONFIGURATION.md#single-sign-on).
 

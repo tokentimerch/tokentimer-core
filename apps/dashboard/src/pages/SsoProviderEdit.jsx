@@ -7,6 +7,7 @@ import {
   FormHelperText,
   FormLabel,
   Input,
+  Link,
   Text,
   VStack,
   HStack,
@@ -43,6 +44,7 @@ import { StatusPanel, StatusTag } from '../components/onboarding/panels.jsx';
 import { WarnText, CopyBlock } from '../components/onboarding/blocks.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme';
 import apiClient from '../utils/apiClient';
+import { FORMER_SYSTEM_ADMIN_DOCS } from '../utils/docsUrls.js';
 import { showSuccess, showWarning } from '../utils/toast.js';
 import {
   applyProviderEndpointTemplates,
@@ -935,9 +937,16 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                         <Text>
                           People who are System admin only through this provider
                           lose that role and the Manager access it automatically
-                          gave them in every workspace. This does not change the
-                          access of people they invited. Manager access from
-                          before version 0.24.0 may stay.
+                          gave them since version 0.24.0. Older access may stay:{' '}
+                          <Link
+                            href={FORMER_SYSTEM_ADMIN_DOCS}
+                            isExternal
+                            textDecoration='underline'
+                          >
+                            list it with a command
+                          </Link>{' '}
+                          after you retire the provider. People they invited
+                          keep theirs.
                         </Text>
                       )}
                     </>

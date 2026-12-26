@@ -32,7 +32,7 @@ before(async () => {
   schemaCreated = true;
   await pool.query(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin BOOLEAN, auth_method TEXT, password_hash TEXT, email_verified BOOLEAN, email TEXT, display_name TEXT, updated_at TIMESTAMPTZ);
-    CREATE TABLE workspaces (id UUID PRIMARY KEY, created_by INTEGER REFERENCES users);
+    CREATE TABLE workspaces (id UUID PRIMARY KEY, created_by INTEGER REFERENCES users, name TEXT);
     CREATE TABLE workspace_memberships (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id INTEGER REFERENCES users,
       workspace_id UUID REFERENCES workspaces, role TEXT NOT NULL, invited_by INTEGER REFERENCES users,

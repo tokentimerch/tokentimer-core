@@ -52,7 +52,7 @@ Content-Type: application/json
 }
 ```
 
-Sets `users.is_admin` (installation-wide). Requires an authenticated system admin. The last system admin cannot demote themselves. Revoking also removes the Manager access that the role automatically gave this user in every workspace. It does not change the access of other users. See [system access](roles.md).
+Sets `users.is_admin` (installation-wide). Requires an authenticated system admin. The last system admin cannot demote themselves. Revoking also removes the Manager access that the role automatically gave this user since version 0.24.0. Older access may stay, and `manager_access_to_review` in the response lists those workspaces. The access of other users does not change. See [system access](roles.md).
 
 ## Remove Member (Admin or Manager)
 
