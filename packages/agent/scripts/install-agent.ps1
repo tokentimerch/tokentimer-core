@@ -81,6 +81,12 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Only use the modules that ship with the current PowerShell installation.
+$PSModuleAutoLoadingPreference = 'None'
+foreach ($moduleName in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'CimCmdlets') {
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', $moduleName, "$moduleName.psd1")) -NoClobber -ErrorAction Stop
+}
+
 $LegacyInstallRoot = "C:\ProgramData\TokenTimerAgent"
 $ServiceName = "TokenTimerAgent"
 $ServiceDisplayName = "TokenTimer CertOps Agent"
@@ -832,12 +838,13 @@ Options:
                          Verified bundled install through the official launcher.
                          Leave the fresh service disabled with the given observation run ID.
   --uninstall            Stop and remove the TokenTimerAgent service and the
-                         app dir. The state dir (credential, keys) is kept;
-                         remove it manually once you are sure. Bundled package:
-                         the same installer run again repairs an enrolled
-                         installation without a token. Generic archive:
-                         remove the state with Remove-Item -Recurse -Force
-                         C:\ProgramData\TokenTimerAgent.
+                         app dir. The state dir (credential, keys) is kept.
+                         Bundled package: use the exact installed package.
+                         Run it again to repair an enrolled agent without a
+                         token. Never uninstall to change versions.
+                         Only for permanent removal after uninstall, once
+                         state and keys are no longer needed, remove the
+                         entire installation root listed below.
   -h, --help             Show this help.
 
 Layout created under the installation root:
@@ -1149,8 +1156,6 @@ if (-not $script:DryRun) {
     catch { Fail "cannot acquire trusted installation lock ($($_.Exception.Message))" }
     if (-not $script:Uninstall) {
         try {
-            Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1')) -NoClobber -ErrorAction Stop
-            Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
             Assert-AuthorizedLauncherOrNoIntent
             if ($script:ObservationRunId -and $null -eq $script:AuthorizedLauncherTransaction) {
                 throw '--prepare-for-observation requires the verified launcher transaction'
@@ -1271,10 +1276,17 @@ function New-BundledFreshInstallRoot {
         throw 'new installation root is not empty; preserve it for inspection'
     }
 }
+function Assert-NoGenericInstallation {
+    if (Test-FreshPathExists -Path $LegacyInstallRoot) {
+        throw "$LegacyInstallRoot already exists. Preserve it and check its owner and contents with an administrator. A fresh bundled installation needs no generic agent folder."
+    }
+}
+
 function Assert-BundledFreshMachine {
     Assert-FreshInstallParents
-    if ((Test-FreshPathExists -Path $BundledInstallRoot) -or (Test-FreshPathExists -Path $LegacyInstallRoot)) {
-        throw 'existing agent installation or state is present'
+    Assert-NoGenericInstallation
+    if (Test-FreshPathExists -Path $BundledInstallRoot) {
+        throw "existing installation or state at $BundledInstallRoot"
     }
     Assert-FreshAgentServiceRegistry
     if ($script:StoreObservationStageOnly) { return }
@@ -1361,7 +1373,6 @@ function Assert-NoLinkedTree {
 }
 
 function Assert-BundledUninstallLauncherState {
-    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
     $launcherParent = Get-NativeProgramFiles
     Assert-ProtectedIntentDirectory -Directory $launcherParent
     Assert-NoQuarantinedLauncherIntent -LauncherParent $launcherParent
@@ -1426,6 +1437,7 @@ function Invoke-BundledUninstall {
     if ($script:DryRun) {
         Write-Host "[dry-run] verify $InstallRoot (protected ACL, no links) and that no launcher or upgrade recovery marker remains"
         Write-Host "[dry-run] verify that service $ServiceName, if present, runs from $AppDir"
+        Write-Host "[dry-run] match this package to the installed version, architecture and fingerprint"
         Write-Host "[dry-run] Stop-Service $ServiceName and wait until it is Stopped"
         Write-Host "[dry-run] stop processes running from $AppDir after a bounded wait"
         Write-Host "[dry-run] sc.exe delete $ServiceName and wait until it leaves the service manager and registry"
@@ -1439,13 +1451,16 @@ function Invoke-BundledUninstall {
         Write-Log "No bundled installation found at $InstallRoot; nothing to remove."
         return
     }
-    try { Assert-BundledUninstallTarget }
+    try {
+        Assert-BundledUninstallTarget
+        Assert-BundledPackageIdentity
+    }
     catch { Fail "uninstall refused, nothing was changed ($($_.Exception.Message))" }
     try { Remove-BundledInstallation }
-    catch { Fail "uninstall stopped after a partial removal ($($_.Exception.Message)); the state and install record were kept. Run --uninstall again from the extracted package; contact support if it repeats." }
+    catch { Fail "uninstall did not finish ($($_.Exception.Message)); the state and install record were kept. Run --uninstall again from the extracted package; contact support if it repeats." }
     Write-Log ""
     Write-Log "Uninstalled the service and application."
-    Write-Log "Kept (remove manually only when no longer needed):"
+    Write-Log "Kept for repair. For permanent removal only, once keys and state are no longer needed, remove the entire $InstallRoot folder."
     Write-Log "  - $StateDir (agent credential, keys, replay store)"
     Write-Log "  - $(Get-InstalledPackageRecordPath) (install record used by repair)"
 }
@@ -1472,14 +1487,27 @@ function Assert-InstalledPackageRecord {
     if ([string]$Record.packageFingerprint -cnotmatch '^[0-9a-f]{64}$') { throw 'installation record fingerprint is malformed' }
     if ([string]$Record.installedBy -cnotmatch '^S-1-[0-9]+(-[0-9]+)+$') { throw 'installation record account is malformed' }
     if ([string]$Record.version -cne $Version) {
-        throw "a different package version ($($Record.version)) is installed; the bundled package does not support upgrades"
+        throw "a different package version ($($Record.version)) is installed; use the exact installed package. Do not uninstall to change versions"
     }
     if ([string]$Record.architecture -cne $Architecture) {
-        throw 'installed package architecture differs from this package; the bundled package does not support upgrades'
+        throw 'installed package architecture differs from this package; use the exact installed package. Do not uninstall to change versions'
     }
     if ([string]$Record.packageFingerprint -cne $Fingerprint.ToLowerInvariant()) {
-        throw 'installed package differs from this package; the bundled package does not support upgrades'
+        throw 'installed package differs from this package; use the exact installed package. Do not uninstall to change versions'
     }
+}
+
+# Uninstall and an attempted reinstall reach this point before normal input validation.
+# Use the original protected package as evidence even if the installed app is damaged.
+function Assert-BundledPackageIdentity {
+    Assert-TrustedInstallAncestors -Path $PackageDir
+    $fingerprint = Get-ProtectedPackageFingerprint -Directory $PackageDir -SourceTree
+    $source = Get-Content -LiteralPath (Join-Path $PackageDir 'package.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($source.windowsBundledRuntime -isnot [bool] -or -not $source.windowsBundledRuntime) {
+        throw 'expected the original package with bundled Node.js'
+    }
+    Assert-InstalledPackageRecord -Record (Read-InstalledPackageRecord) -Version ([string]$source.version) `
+        -Architecture $arch.ToLowerInvariant() -Fingerprint $fingerprint
 }
 
 # Shared by the fresh path, repair and the record: a safe, file-name-sized version.
@@ -1513,13 +1541,17 @@ function Write-InstalledPackageRecord {
 function Assert-BundledRepairShape {
     Assert-FreshInstallParents
     if (-not (Test-FreshPathExists -Path $InstallRoot)) { throw 'no bundled installation root exists' }
-    if (Test-FreshPathExists -Path $LegacyInstallRoot) { throw 'a legacy generic installation is present' }
+    Assert-NoGenericInstallation
     Assert-FreshInstallDirectoryAccess -Directory $InstallRoot -ProtectedRoot
     foreach ($entry in @(Get-ChildItem -LiteralPath $InstallRoot -Force -ErrorAction Stop)) {
         if ($entry.Name -ieq 'state' -and $entry.PSIsContainer) { continue }
         if ($entry.Name -ieq 'installed-package.json' -and -not $entry.PSIsContainer) { continue }
         if ($entry.Name -ieq 'app') {
-            throw 'the application folder is still present; run --uninstall first (the bundled package does not support upgrades)'
+            Assert-BundledPackageIdentity
+            throw 'the application folder is still present. For a repair with this exact package, follow the Windows recovery guide. Do not uninstall to change versions.'
+        }
+        if ($entry.Name -match '^app\.staging\.[0-9]+$') {
+            throw "unfinished package copy at $($entry.FullName). Preserve the folder and contact support before retrying"
         }
         throw "unexpected entry in the installation root: $($entry.Name)"
     }
@@ -1599,7 +1631,9 @@ if ($script:RequiresBundledRuntime -and -not $script:Uninstall) {
             $script:BundledRepairCandidate = $true
         }
     } else {
-        Write-Log 'dry-run: a real bundled install requires an empty agent slot and ancestors protected against replacement'
+        try { Assert-NoGenericInstallation }
+        catch { Fail "bundled install preflight failed ($($_.Exception.Message))" }
+        Write-Log 'dry-run: a real bundled install checks the service, package identity and access to the installation folders'
     }
 }
 
@@ -1614,7 +1648,6 @@ if ($script:Uninstall) {
     }
     if (-not $script:DryRun) {
         try {
-            Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
             $launcherParent = Get-NativeProgramFiles
             Assert-ProtectedIntentDirectory -Directory $launcherParent
             Assert-NoQuarantinedLauncherIntent -LauncherParent $launcherParent
@@ -1672,7 +1705,6 @@ function Get-PackageDirectoryIdentity {
 }
 
 # ----------------------------------------------------------- validate input
-Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
 $isElevated = Test-IsAdministrator
 if (-not $script:DryRun -and -not $isElevated) {
     Fail "install must run from an elevated (Administrator) PowerShell session"
@@ -1691,7 +1723,6 @@ $runtimeManifestPath = Join-Path $PackageDir "runtime\manifest.json"
 $runtimeArch = $arch.ToLowerInvariant()
 $runtimeManifest = $null
 try {
-    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1')) -NoClobber -ErrorAction Stop
     $package = Get-Content -LiteralPath (Join-Path $PackageDir "package.json") -Raw | ConvertFrom-Json -ErrorAction Stop
     $runtimeMarker = $package.PSObject.Properties['windowsBundledRuntime']
     if ($runtimeMarker -and (($runtimeMarker.Value -isnot [bool]) -or (-not $runtimeMarker.Value))) { throw "invalid bundled runtime marker" }
@@ -1706,7 +1737,6 @@ try {
         $script:InstalledNodeExe = $script:NodeExe
         Write-Log "Legacy generic package: using system Node. The Windows-specific package includes its own runtime."
     } else {
-    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
     Assert-ProtectedBundleTree -Root $PackageDir
     if (-not (Test-Path -LiteralPath $runtimeManifestPath -PathType Leaf)) { throw "packaged Node runtime manifest is missing" }
     $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
@@ -1746,7 +1776,6 @@ try {
     }
     if ($null -ne $script:AuthorizedLauncherTransaction -and -not $script:HasBundledRuntime) { throw 'launcher requires an independently pinned bundled runtime' }
     # Both the launcher identity check and the version probe invoke Node.
-    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -NoClobber -ErrorAction Stop
     Assert-ProtectedNodeExecutable -Path $script:NodeExe
     if ($isElevated) {
         Assert-TrustedInstallAncestors -Path $script:NodeExe

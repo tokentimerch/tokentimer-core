@@ -123,6 +123,10 @@
     "path": "/runbooks/certops-agent-install",
     "anchor": "get-package"
   },
+  "certops.agentPackageWindows": {
+    "path": "/runbooks/windows-agent-package",
+    "anchor": "verify-before-extraction"
+  },
   "certops.installWindows": {
     "path": "/runbooks/certops-agent-install-windows",
     "anchor": "windows-install"

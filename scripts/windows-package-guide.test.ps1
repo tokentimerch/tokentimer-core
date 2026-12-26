@@ -4,6 +4,7 @@ what an administrator reads. The inventory signatures are real and use temporary
 certificates kept in memory. Get-AuthenticodeSignature is simulated, so nothing is
 added to a certificate store. Run with Windows PowerShell 5.1 and PowerShell 7. #>
 $ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'windows-archive-policy.test.ps1')
 $verifyScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'verify-agent.ps1'))
 $publisherId = [regex]::Match($verifyScript, "\`$TokenTimerPublisherId = '([0-9.]+)'").Groups[1].Value
 $acceptance = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-bundle-acceptance.ps1'))
@@ -93,6 +94,10 @@ function Get-AuthenticodeSignature([string]$LiteralPath) {
     }
     $path = $LiteralPath.Substring($LiteralPath.IndexOf('\package\') + 1).Replace('\', '/')
     # Not $script:, which is the scope of verify-agent.ps1 when it calls this.
+    if ($LiteralPath.EndsWith('\publisher.ps1')) {
+        if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $LiteralPath) 'package')) { throw 'package expanded before signer check' }
+        $path = $scriptPath
+    }
     $result = $signatures[$path]
     if (!$result) { return [pscustomobject]@{ Status = 'NotSigned'; SignatureType = 'None'; TimeStamperCertificate = $null; SignerCertificate = $null } }
     [pscustomobject]$result
@@ -156,7 +161,7 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
     }
     $folder = "$case\installed\TokenTimerAgentPackage-$($version.TrimStart('v'))"
     if ($Expected -is [hashtable]) {
-        $pattern = '  STOP  ' + [regex]::Escape($Expected.Problem) + $(if ($Expected.HasReason) { ' \(tar\.exe: [^\n]+\)' }) + '\n' +
+        $pattern = '  STOP  ' + [regex]::Escape($Expected.Problem) + '\n' +
             $(if ($Expected.File) { '        File:  ' + [regex]::Escape($Expected.File) + '\n' }) +
             '        To do: ' + [regex]::Escape($Expected.ToDo) + '[^\n]*\n(?: {15}\S[^\n]*\n)*\nNothing was installed\.\n$'
         # A refusal removes the folder of this check, and no other folder.
@@ -166,6 +171,22 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
         $lines = @("TokenTimer agent $($version.TrimStart('v'))") + @($Expected | ForEach-Object { "  OK    $_" }) +
             @('', 'Ready to install. Next:', "  cd `"$folder\package`"", '')
         if ($display -cne ($lines -join "`n") -or $exitCode) { throw "${Name}: unexpected display ($exitCode):`n$display" }
+        if ($elevated) {
+            $allowed = @('S-1-5-18', 'S-1-5-32-544')
+            foreach ($entry in @((Get-Item -LiteralPath $folder)) + @(Get-ChildItem -LiteralPath $folder -Recurse -Force)) {
+                $acl = Get-Acl -LiteralPath $entry.FullName
+                if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { throw 'untrusted owner' }
+                if ($entry.FullName -eq $folder -and !$acl.AreAccessRulesProtected) { throw 'package folder inherits access' }
+                $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                foreach ($sid in $allowed) {
+                    if ($rules.IdentityReference.Value -notcontains $sid) { throw 'missing package access' }
+                }
+                foreach ($rule in $rules) {
+                    if ($rule.IdentityReference.Value -notin $allowed -or $rule.AccessControlType -ne 'Allow' -or
+                        $rule.FileSystemRights -ne 'FullControl') { throw 'unexpected package access' }
+                }
+            }
+        }
         $files = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force)
         if ($files.Count -ne $script:signatures.Count + 1 -or @(Get-ChildItem -LiteralPath "$case\installed").Count -ne 1) { throw "${Name}: unexpected files" }
     }
@@ -376,14 +397,24 @@ try {
         . $withoutInventory
     }
     Set-Package generic '0.20.0'
-    Test-Package '0.20.0' (New-Refusal 'This script cannot check version 0.20.0' '' 'Use version 0.21.0 or later.')
+    Test-Package '0.20.0' (New-Refusal 'This script cannot check version 0.20.0' '' 'Use a release with a signed file list')
+
+    Set-Package generic '0.23.0-rc.1'
+    Test-Package 'old prerelease' (New-Refusal 'This script cannot check version 0.23.0-rc.1' '' 'Use a release with a signed file list')
+    Set-Package generic '0.23.1'
+    Test-Package 'patch release with its signed list' $passed
+    Set-Package generic '0.24.0-rc.1'
+    Test-Package 'versioned release candidate' $passed
+    Test-Package 'beta label differs from file name' (New-Refusal 'The package of version 0.24.0-beta.1 is not in the folder of this script' 'tokentimer-agent-0.24.0-beta.1.tgz' 'Download it from the agent-release-attempt-N artifact') {
+        $version = '0.24.0-beta.1'
+    }
 
     # Problems that are not about the package.
     Set-Package generic
     Test-Package 'invalid version' (New-Refusal "'latest' is not a version number" '' 'Use the version you downloaded') { $version = 'latest' }
     Test-Package 'package in another folder' (New-Refusal 'The package of version 1.2.4 is not in the folder of this script' 'tokentimer-agent-1.2.4.tgz' 'Download it from ') { $version = '1.2.4' }
     Test-Package 'two packages' (New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') { [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x') }
-    Test-Package 'folder already there' ((New-Refusal 'The folder for the checked package already exists' 'installed\TokenTimerAgentPackage-1.2.3' 'If the last check ended with') + @{ KeepsFolder = $true }) {
+    Test-Package 'folder already there' ((New-Refusal 'The folder for the checked package already exists' 'installed\TokenTimerAgentPackage-1.2.3' 'The generic package and the package with Node.js share this folder.') + @{ KeepsFolder = $true }) {
         $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3")
     }
     Test-Package 'folder of a check in another window' ((New-Refusal 'This folder contains two packages' "$packageFile-windows-amd64.tgz" 'Keep only the package') + @{ KeepsFolder = $true }) {
@@ -391,10 +422,10 @@ try {
         [IO.File]::WriteAllText("$case\$packageFile-windows-amd64.tgz", 'x')
     }
     Test-Package 'another check is running' ((New-Refusal 'Another check of version 1.2.3 is running on this server' '' 'Wait until it ends') + @{ KeepsFolder = $true }) {
-        $otherCheck = New-Object Threading.Mutex $false, 'Global\TokenTimerAgentPackage-1.2.3'
+        $otherCheck = [IO.FileStream]::new("$case\installed\TokenTimerAgentPackage-1.2.3.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
         $null = [IO.Directory]::CreateDirectory("$case\installed\TokenTimerAgentPackage-1.2.3.unchecked")
     }
-    Test-Package 'package that cannot be extracted' ((New-Refusal 'The package could not be extracted' "$packageFile.tgz" 'Make sure that the disk has enough free space') + @{ HasReason = $true }) {
+    Test-Package 'package that cannot be extracted' (New-Refusal 'The archive file list is damaged' "$packageFile.tgz") {
         [IO.File]::WriteAllText("$case\$packageFile.tgz", 'not an archive')
         $digest = Get-Digest "$case\$packageFile.tgz"
         [IO.File]::WriteAllText("$case\$packageFile.tgz.sha256", $digest)

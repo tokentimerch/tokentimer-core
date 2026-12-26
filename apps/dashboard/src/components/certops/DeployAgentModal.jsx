@@ -54,6 +54,7 @@ import {
 import {
   WINDOWS_DOWNLOAD_NOTE,
   WindowsPackageDownloads,
+  WindowsPackageCheck,
   windowsPackageChecks,
 } from '../onboarding/WindowsPackagePreparation.jsx';
 
@@ -452,7 +453,7 @@ export default function DeployAgentModal({
                     {windowsPackageChecks(windowsPackages).map(check => (
                       <Fragment key={check.label}>
                         <Text fontSize='sm'>{check.text}</Text>
-                        <CopyBlock label={check.label} text={check.command} />
+                        <WindowsPackageCheck check={check} />
                       </Fragment>
                     ))}
                     <Text fontSize='sm'>
