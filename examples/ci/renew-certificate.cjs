@@ -13,6 +13,8 @@ const conflictGuidance = {
   OPERATOR_CERTIFICATE_NOT_MANAGED: "Select a managed certificate with a renewal profile in TokenTimer.",
   OPERATOR_CERTIFICATE_RETIRED: "Select an active certificate. Retired certificates cannot be renewed.",
   CERTOPS_ACME_STORE_ORDER_UNCERTAIN: "Resolve the existing Windows store enrollment before requesting another renewal.",
+  CERTOPS_PUBLICATION_UNRESOLVED: "Resolve the previous publication before requesting another renewal.",
+  CERTOPS_WINDOWS_CONSENT_REFUSED: "Review the Windows IIS binding and consent before requesting another renewal.",
   CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, profile and original agent capabilities.",
   OPERATOR_PLAN_EXPIRED: "Create and review a new preview.",
   OPERATOR_INTENT_STALE: "The renewal intent changed. Create and review a new preview.",

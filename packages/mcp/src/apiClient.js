@@ -55,7 +55,11 @@ const CODE_ERRORS = Object.freeze({
   OPERATOR_UPDATE_UNSUPPORTED: ["MCP_CONFLICT", "This inventory record cannot be updated through the assistant.", false, "update_unsupported"],
   OPERATOR_INTENT_STALE: ["MCP_INTENT_STALE", "The details changed since the preview. Preview again.", false, null],
   OPERATOR_IDEMPOTENCY_CONFLICT: ["MCP_IDEMPOTENCY_CONFLICT", "This request id was already used for something different. Use a new request id.", false, null],
-  OPERATOR_PENDING_LIMIT: ["MCP_RATE_LIMITED", "Too many assistant requests are already waiting for approval.", true, "pending_limit"],
+  OPERATOR_PENDING_LIMIT: ["MCP_RATE_LIMITED", "Too many automation token or assistant requests are already waiting for approval.", true, "pending_limit"],
+  CERTOPS_ACME_STORE_INVALID: ["MCP_VALIDATION_ERROR", "Check the Windows store certificate, its renewal profile and the original agent's capabilities.", false, "store_invalid"],
+  CERTOPS_ACME_STORE_ORDER_UNCERTAIN: ["MCP_CONFLICT", "Resolve the existing Windows store enrollment before requesting another renewal.", false, "store_order_uncertain"],
+  CERTOPS_PUBLICATION_UNRESOLVED: ["MCP_CONFLICT", "Resolve the previous publication before requesting another renewal.", false, "publication_unresolved"],
+  CERTOPS_WINDOWS_CONSENT_REFUSED: ["MCP_CONFLICT", "Review the Windows IIS binding and consent before requesting another renewal.", false, "windows_consent"],
   OPERATOR_REQUEST_NOT_CANCELLABLE: ["MCP_CONFLICT", "The request was approved or has already moved beyond the queue.", false, "not_cancellable"],
   OPERATOR_CERTIFICATE_NOT_MANAGED: ["MCP_CONFLICT", "TokenTimer is not managing this certificate.", false, "not_managed"],
   OPERATOR_CERTIFICATE_RETIRED: ["MCP_CONFLICT", "The certificate is retired.", false, "retired"],
@@ -127,7 +131,7 @@ async function readCapped(response, maxBytes, correlationId) {
 // Pulls the machine code (and a snake_case reason, if present) out of a
 // refusal body, and nothing else. Anything unreadable is simply no code.
 async function refusalCode(response, maxBytes, correlationId) {
-  if (![402, 403, 409, 410, 422, 429].includes(response.status)) {
+  if (![400, 402, 403, 409, 410, 422, 429].includes(response.status)) {
     await response.body?.cancel().catch(() => {});
     return null;
   }

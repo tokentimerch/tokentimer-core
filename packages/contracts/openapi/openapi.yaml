@@ -1844,7 +1844,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Too many assistant requests await approval, or Cloud monthly renewal quota is exhausted (CERTOPS_RENEWAL_QUOTA_EXCEEDED)
+          description: Too many automation token or assistant requests await approval, or Cloud monthly renewal quota is exhausted (CERTOPS_RENEWAL_QUOTA_EXCEEDED)
           content:
             application/json:
               schema:
@@ -1902,7 +1902,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Too many assistant requests are already waiting for approval
+          description: Too many automation token or assistant requests are already waiting for approval
           content:
             application/json:
               schema:
