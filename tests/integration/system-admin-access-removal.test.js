@@ -85,8 +85,9 @@ describe("Workspace access after system admin removal", () => {
     for (const id of [added, viewer, manager]) {
       expect(await roleIn(id)).to.equal("workspace_manager");
     }
-    await setSystemAdmin(person, false);
+    const removal = await setSystemAdmin(person, false);
 
+    expect(removal.body.manager_access_to_review.map((item) => item.workspace_id)).to.not.include(added);
     expect(await roleIn(added)).to.equal(null);
     expect(await roleIn(viewer)).to.equal("viewer");
     expect(await roleIn(manager)).to.equal("workspace_manager");
@@ -263,11 +264,14 @@ describe("Workspace access after system admin removal", () => {
         [person.id, id, { role }],
       );
     }
-    await setSystemAdmin(person, true);
-    await setSystemAdmin(person, false);
+    const granted = await setSystemAdmin(person, true);
+    expect(granted.body.manager_access_to_review).to.deep.equal([]);
+    const removal = await setSystemAdmin(person, false);
     for (const id of [unknown, raised, accepted]) {
       expect(await roleIn(id)).to.equal("workspace_manager");
     }
+    expect(removal.body.manager_access_to_review).to.have.deep.members([unknown, raised].map((id) => (
+      { workspace_id: id, workspace_name: `Access workspace ${id.slice(0, 8)}` })));
 
     const [, revoked] = await auditEvents("SYSTEM_ADMIN_CHANGED");
     expect(revoked.metadata).to.include({ is_admin: false, workspaces_to_review: 2 });

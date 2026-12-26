@@ -80,7 +80,7 @@ The report identifies people and workspaces by ID. It also contains roles, last 
 
 ## Former system administrators
 
-System admins automatically become Manager of every workspace. When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Automatic access from before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, the API logs `Former system admin keeps workspace access of unknown origin` with the workspace IDs.
+System admins automatically become Manager of every workspace. When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Automatic access from before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, the dashboard names the workspaces after the removal, and the API logs `Former system admin keeps workspace access of unknown origin` with their IDs.
 
 To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
 
@@ -94,7 +94,7 @@ For Helm, replace the namespace and deployment name if yours differ. `kubectl ge
 kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/former-system-admin-access.js
 ```
 
-`former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. Ask the workspace owner, then remove access that is no longer needed in **Workspaces → Members**. For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
+`former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. To see a workspace's name and members, sign in as a system administrator and open `/workspaces?workspace=<workspace-id>` in the dashboard. To find a person's name, match the user ID with [List members](api.md#list-members). Ask the workspace owner, then remove access that is no longer needed in **Workspaces → Members**. For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
 
 Also review the workspace automation tokens. They keep working after their creator loses **System admin**, leaves the workspace or deletes their account. The [access report](#check-workspace-access) lists them in `active_automation_tokens`. Start with tokens whose `creator_role` is `null` or `viewer`, because their creator can no longer create or revoke tokens in that workspace.
 

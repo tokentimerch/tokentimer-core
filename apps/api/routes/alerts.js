@@ -2462,6 +2462,7 @@ router.patch(
       return res.json({
         user_id: targetUserId,
         is_admin: updated?.is_admin === true,
+        manager_access_to_review: updated?.accessToReview || [],
       });
     } catch (err) {
       logger.error("Failed to update system admin flag", {

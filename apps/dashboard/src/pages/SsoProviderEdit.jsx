@@ -936,7 +936,8 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                           People who are System admin only through this provider
                           lose that role and the Manager access it automatically
                           gave them in every workspace. This does not change the
-                          access of people they invited.
+                          access of people they invited. Manager access from
+                          before version 0.24.0 may stay.
                         </Text>
                       )}
                     </>

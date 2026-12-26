@@ -21,6 +21,8 @@ import {
   Alert,
   AlertIcon,
   AlertDescription,
+  AlertTitle,
+  CloseButton,
   AlertDialog,
   AlertDialogBody,
   AlertDialogCloseButton,
@@ -155,6 +157,7 @@ function WorkspaceActionConfirmModal({
   action,
   isLoading,
   onClose,
+  finalFocusRef,
   onConfirm,
 }) {
   const {
@@ -181,6 +184,7 @@ function WorkspaceActionConfirmModal({
       isOpen={isOpen}
       leastDestructiveRef={cancelButtonRef}
       onClose={onClose}
+      finalFocusRef={finalFocusRef}
       isCentered
       scrollBehavior='inside'
     >
@@ -309,6 +313,49 @@ function WorkspaceActionConfirmModal({
   );
 }
 
+// Stays until it is closed, so that the operator can open each workspace.
+function RemainingAccessAlert({ access, alertRef, onClose }) {
+  const { dashboard } = useDashboardTheme();
+  const names = access.workspaces.map(item => item.workspace_name);
+  const shown = names.slice(0, 5).join(', ');
+  const others = names.length - 5;
+  return (
+    <Alert
+      ref={alertRef}
+      tabIndex={-1}
+      status='warning'
+      alignItems='flex-start'
+      bg={dashboard.callout.warningSurface}
+      border='1px solid'
+      borderColor={dashboard.callout.warningBorder}
+      borderRadius='12px'
+      fontSize='sm'
+      mb={4}
+    >
+      <AlertIcon />
+      <Box flex='1' minW={0} overflowWrap='anywhere'>
+        <AlertTitle>
+          {access.name} still has Manager access in {names.length}{' '}
+          {names.length === 1 ? 'workspace' : 'workspaces'}
+        </AlertTitle>
+        <AlertDescription>
+          {others > 0 ? `${shown} and ${others} more` : shown}. No record shows
+          who gave this access, usually because it is from before version
+          0.24.0. If it is no longer needed, open each workspace and remove this
+          person or change their role to Viewer.{' '}
+          <Link href={SYSTEM_ADMIN_DOCS} isExternal textDecoration='underline'>
+            Read the role guide
+          </Link>
+        </AlertDescription>
+      </Box>
+      <CloseButton
+        aria-label='Close the message about remaining access'
+        onClick={onClose}
+      />
+    </Alert>
+  );
+}
+
 export default function Workspaces({ session, onLogout, onAccountClick }) {
   const navigate = useNavigate();
   const { border, muted, dashboard } = useDashboardTheme();
@@ -363,6 +410,9 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     React.useState(null);
   const [workspaceActionSubmitting, setWorkspaceActionSubmitting] =
     React.useState(false);
+  const [remainingAccess, setRemainingAccess] = React.useState(null);
+  const remainingAccessRef = React.useRef(null);
+  const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
   // Fetch all tokens for a workspace by paging to avoid missing items (incl. duplicates by name)
   const fetchAllTokensForWorkspace = React.useCallback(async workspaceId => {
@@ -707,6 +757,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   }
 
   function openWorkspaceActionConfirm(type, payload) {
+    setFocusRemainingAccess(false);
     if (!currentWorkspace) return;
     setWorkspaceActionConfirm({
       type,
@@ -746,10 +797,15 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         );
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'remove-system-admin') {
-        await adminAPI.setSystemAdmin(
-          workspaceActionConfirm.member.user_id,
-          false
+        const { member } = workspaceActionConfirm;
+        const result = await adminAPI.setSystemAdmin(member.user_id, false);
+        const workspaces = result?.manager_access_to_review || [];
+        setRemainingAccess(
+          workspaces.length > 0
+            ? { name: getMemberName(member), workspaces }
+            : null
         );
+        setFocusRemainingAccess(workspaces.length > 0);
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'cancel-invite') {
         await workspaceAPI.cancelInvitation(
@@ -1146,6 +1202,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 theirs.
               </Text>
 
+              {remainingAccess ? (
+                <RemainingAccessAlert
+                  access={remainingAccess}
+                  alertRef={remainingAccessRef}
+                  onClose={() => setRemainingAccess(null)}
+                />
+              ) : null}
+
               {manualInvitesDisabled && (
                 <Alert status='info' borderRadius='md' mb={4} fontSize='sm'>
                   <AlertIcon />
@@ -1488,6 +1552,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         action={workspaceActionConfirm}
         isLoading={workspaceActionSubmitting}
         onClose={closeWorkspaceActionConfirm}
+        // On a phone, the member list can be far below the message.
+        finalFocusRef={focusRemainingAccess ? remainingAccessRef : undefined}
         onConfirm={confirmWorkspaceAction}
       />
 

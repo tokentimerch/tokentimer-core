@@ -47,6 +47,9 @@ async function findManagerAccessWithoutRecordedGrant(db, { userId = null } = {})
  * Undo the workspace access that the system admin role gave to this person.
  * Runs in the caller's transaction, after users.is_admin became false and with
  * the user row locked. Access of unknown origin is kept and reported.
+ *
+ * @returns {{ workspaceAccess: object, accessToReview: Array<{ workspace_id: string, workspace_name: string }> }}
+ *   Counts for the audit event, and the workspaces where the person is still Manager without a record of who gave it.
  */
 async function revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId = null }) {
   await lockWorkspaces(
@@ -88,16 +91,25 @@ async function revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId = 
 
   const toReview = (await findManagerAccessWithoutRecordedGrant(client, { userId }))
     .map((row) => row.workspace_id);
+  let accessToReview = [];
   if (toReview.length > 0) {
     logger.warn("Former system admin keeps workspace access of unknown origin", {
       userId,
       workspaceIds: toReview,
     });
+    accessToReview = (await client.query(
+      `SELECT id AS workspace_id, name AS workspace_name
+         FROM workspaces WHERE id = ANY($1::uuid[]) ORDER BY name, id`,
+      [toReview],
+    )).rows;
   }
   return {
-    workspaces_removed: removed.rows.length,
-    workspaces_lowered: lowered.rows.length,
-    workspaces_to_review: toReview.length,
+    workspaceAccess: {
+      workspaces_removed: removed.rows.length,
+      workspaces_lowered: lowered.rows.length,
+      workspaces_to_review: toReview.length,
+    },
+    accessToReview,
   };
 }
 

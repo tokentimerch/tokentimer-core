@@ -5002,6 +5002,18 @@ paths:
                     type: integer
                   is_admin:
                     type: boolean
+                  manager_access_to_review:
+                    type: array
+                    description: Workspaces where a former system admin is still Manager and no record shows who gave this access, usually because it predates version 0.24.0. Empty when there is nothing to review.
+                    items:
+                      type: object
+                      required: [workspace_id, workspace_name]
+                      properties:
+                        workspace_id:
+                          type: string
+                          format: uuid
+                        workspace_name:
+                          type: string
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":

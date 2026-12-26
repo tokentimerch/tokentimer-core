@@ -248,7 +248,36 @@ describe('system admin switch', () => {
       );
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
       expect(setSystemAdmin.mock.calls).toEqual([['Pat', false]]);
+      expect(screen.queryByText(/still has Manager access/)).toBeNull();
       expect(screen.queryByText('Pat')).toBeNull();
+    });
+
+    it('says where the person is still Manager until the message is closed', async () => {
+      const { dialog } = await turnOff();
+      const names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'];
+      setSystemAdmin.mockResolvedValue({
+        manager_access_to_review: names.map(name => ({
+          workspace_id: name,
+          workspace_name: name,
+        })),
+      });
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove role' })
+      );
+      const message = (
+        await screen.findByText('Pat still has Manager access in 6 workspaces')
+      ).closest('[role="alert"]');
+      expect(message.textContent).toContain(
+        'Alpha, Beta, Gamma, Delta, Epsilon and 1 more.'
+      );
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(message));
+      fireEvent.click(
+        within(message).getByRole('button', {
+          name: 'Close the message about remaining access',
+        })
+      );
+      expect(screen.queryByText(/still has Manager access/)).toBeNull();
     });
 
     it('keeps the dialog open when the removal fails', async () => {

@@ -53,7 +53,7 @@ async function recomputeSystemAdmin(client, userId, { actorUserId = null } = {})
   if (!updated || updated.is_admin === true) return updated;
   return {
     ...updated,
-    workspaceAccess: await revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId }),
+    ...await revokeSystemAdminWorkspaceAccess(client, { userId, actorUserId }),
   };
 }
 
