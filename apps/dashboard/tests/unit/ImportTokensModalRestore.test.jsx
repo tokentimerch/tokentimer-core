@@ -373,6 +373,10 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
       })
     );
     const syncNow = await screen.findByRole('button', { name: 'Sync now' });
+    // The request below carries no form values, so the button must say it.
+    expect(syncNow).toHaveAccessibleDescription(
+      'Sync now uses the saved settings. Save your changes first.'
+    );
     const layout = vi
       .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
       .mockImplementation(function offsetTop() {

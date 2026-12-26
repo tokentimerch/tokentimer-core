@@ -44,7 +44,7 @@ Use **Manage auto-sync** to review or edit a saved connection. Disabled configur
 
 ### Run a sync now
 
-**Sync now** starts a run at once, without waiting for the worker's polling cadence. It uses the same scan, import, filters, cleanup and failure alerts as a scheduled run. The dashboard shows each step:
+**Sync now** starts a run at once, without waiting for the worker's polling cadence. It uses the saved settings, so select **Save changes** first if you edited them. It uses the same scan, import, filters, cleanup and failure alerts as a scheduled run. The dashboard shows each step:
 
 - **Starting sync**: the request is saved and no other run is active.
 - **Sync queued**: a run is already active. All requests made meanwhile share one run, which starts when it ends.

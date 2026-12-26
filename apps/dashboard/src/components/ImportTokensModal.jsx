@@ -4227,6 +4227,16 @@ function ImportTokensModalContent({
                   align={{ base: 'stretch', md: 'center' }}
                   flexWrap='wrap'
                 >
+                  {/* The request carries no form values. */}
+                  <Text
+                    id='auto-sync-now-hint'
+                    flex={{ md: 1 }}
+                    minW={{ md: '200px' }}
+                    fontSize='sm'
+                    color={muted}
+                  >
+                    Sync now uses the saved settings. Save your changes first.
+                  </Text>
                   <Button
                     {...dashboardModalInlineActionButtonProps}
                     {...outlineButtonProps}
@@ -4240,6 +4250,7 @@ function ImportTokensModalContent({
                   <Button
                     {...dashboardModalInlineActionButtonProps}
                     {...outlineButtonProps}
+                    aria-describedby='auto-sync-now-hint'
                     onClick={handleRunAutoSyncNow}
                     isLoading={runningAutoSyncNow}
                     loadingText='Syncing...'
