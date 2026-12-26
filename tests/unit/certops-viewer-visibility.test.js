@@ -21,6 +21,13 @@ describe("CertOps viewer visibility", () => {
       { outcome: "installed", errorCode: "AGENT_RESULT_FAILED", topologyRedacted: true });
   });
 
+  it("shows why a revocation check has no result, without its address", () => {
+    const shown = { observedRevocationVerdict: "unknown", observedRevocationReason: "responder_unreachable" };
+    assert.deepEqual(viewer.evidenceForViewer({ metadata: shown }).metadata, shown);
+    const metadata = { ...shown, observedRevocationDetail: "ocsp.corp.example refused", observedRevocationEndpoint1: '{"u":"http://ocsp.corp.example"}' };
+    assert.deepEqual(viewer.evidenceForViewer({ metadata }).metadata, { ...shown, topologyRedacted: true });
+  });
+
   const revocation = { certificateSha256: "aa".repeat(32), issuerSha256: "bb".repeat(32), reason: 4 };
   const revocationJob = { status: "failed", errorCode: "CA_REJECTED", errorMessage: "ca01.example.com refused",
     resultMetadata: { issuerRevocationSubmissionOutcome: "ca_rejected" },

@@ -41,7 +41,13 @@ function agentFixture(overrides = {}) {
 }
 
 function happyPathHandler(overrides = {}) {
-  return (sql) => {
+  return (sql, params) => {
+    if (sql.includes("FROM workspace_contacts")) {
+      const known = overrides.contacts || ((id) => `${id}@example.test`);
+      return {
+        rows: params[1].map((id) => ({ id, email: known(id), whatsapp: null })),
+      };
+    }
     if (sql.includes("SELECT id, status, delivery_claim_id")) {
       return overrides.sentDown !== undefined
         ? overrides.sentDown
@@ -274,6 +280,35 @@ describe("agentHealthAlerts.queueAgentHealthAlert (down)", () => {
     assert.deepEqual(outcome.channels, ["email", "webhooks"]);
     const insert = state.queries.find((q) => q.text.includes("INSERT INTO alert_queue"));
     assert.deepEqual(JSON.parse(insert.params[4]), ["email", "webhooks"]);
+  });
+
+  it("uses the workspace default when the agent's group cannot alert anybody", async () => {
+    const settings = {
+      rows: [
+        {
+          email_alerts_enabled: true,
+          contact_groups: [
+            { id: "g-email", name: "Agent team", email_contact_ids: ["c1"] },
+            { id: "g-hook", name: "On call", webhook_names: ["ops"] },
+          ],
+          default_contact_group_id: "g-hook",
+          webhook_urls: [{ name: "ops" }],
+        },
+      ],
+    };
+    const assignedGroups = { rows: [{ contact_group_id: "g-email" }] };
+    const queue = async (contacts) => {
+      const { client } = createMockClient(
+        happyPathHandler({ settings, assignedGroups, contacts }),
+      );
+      return queueAgentHealthAlert({
+        client,
+        agent: agentFixture(),
+        transitionType: "down",
+      });
+    };
+    assert.deepEqual((await queue(() => null)).channels, ["webhooks"]);
+    assert.deepEqual((await queue()).channels, ["email"]);
   });
 
   it("skips when the workspace has no creator to anchor the alert on", async () => {

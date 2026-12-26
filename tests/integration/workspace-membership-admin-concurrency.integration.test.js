@@ -37,6 +37,7 @@ describe("Workspace invitation atomic admin protection", function () {
         `CREATE TABLE ${schema}.workspaces(id uuid PRIMARY KEY,created_by uuid);
          CREATE TABLE ${schema}.workspace_memberships (
            user_id uuid, workspace_id uuid, role text, invited_by uuid,
+           source text DEFAULT 'manual', source_provider_slug text,
            PRIMARY KEY(user_id, workspace_id)
          );
          CREATE TABLE ${schema}.workspace_invitations (
@@ -63,7 +64,7 @@ describe("Workspace invitation atomic admin protection", function () {
         {
           file: "apps/api/services/workspace.js",
           expression:
-            /`(WITH claimed AS \([\s\S]*?RETURNING workspace_id, role)`/,
+            /`(WITH target AS MATERIALIZED \([\s\S]*?RETURNING workspace_id, role)`/,
           args: [user, invitation, email],
           claimsInvitation: true,
         },
@@ -82,7 +83,8 @@ describe("Workspace invitation atomic admin protection", function () {
             "INSERT INTO workspace_memberships",
             `INSERT INTO ${schema}.workspace_memberships`,
           )
-          .replace("FROM workspace_invitations", `FROM ${schema}.workspace_invitations`)
+          .replaceAll("FROM workspace_invitations", `FROM ${schema}.workspace_invitations`)
+          .replaceAll("FROM workspaces", `FROM ${schema}.workspaces`)
           .replace("JOIN workspaces w", `JOIN ${schema}.workspaces w`);
         const seedInvitation = async () => {
           if (descriptor.claimsInvitation) {

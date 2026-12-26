@@ -60,6 +60,7 @@ const reservations = Object.freeze({
   140: "certops_acme_file_issuance_receipts",
   141: "workspace_automation_tokens",
   142: "automation_renewal_requests",
+  148: "system_admin_membership_origin",
 });
 
 function validateMigrationReservations(migrations) {

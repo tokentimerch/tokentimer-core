@@ -25,6 +25,7 @@ import {
   getWebhookNames,
 } from "./shared/contactGroups.js";
 import { loadAssignedGroupIds } from "./shared/replaceAssetContactGroups.js";
+import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import { adoptOrCreateMonitorToken } from "./shared/adoptOrCreateMonitorToken.js";
 
 const require = createRequire(import.meta.url);
@@ -235,6 +236,11 @@ async function queueEndpointAlert(
       contactGroups: settings.contact_groups,
       assignedIds,
       defaultContactGroupId: settings.default_contact_group_id,
+      unreachableGroups: await groupReach.unreachableGroupsForAsset(client, {
+        workspaceId: workspace_id,
+        settings,
+        assignedIds,
+      }),
     });
 
     const channels = [];

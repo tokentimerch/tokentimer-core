@@ -72,35 +72,21 @@ describe("systemAdmin helpers", () => {
     assert.match(queries[0].sql, /Deleted Account/);
   });
 
-  it("ensureSystemAdminWorkspaceAccess upgrades viewer but preserves workspace admin", async () => {
-    let upsertSql = "";
+  it("ensureSystemAdminWorkspaceAccess marks new access and raises only viewers", async () => {
+    const queries = [];
     const queryable = {
-      query: async (sql) => {
-        if (sql.includes("SELECT is_admin")) {
-          return { rows: [{ is_admin: true }] };
-        }
-        upsertSql = sql;
-        return { rowCount: 2, rows: [{ workspace_id: "ws-a" }] };
+      query: async (sql, params) => {
+        queries.push({ sql, params });
+        return { rowCount: 2, rows: [] };
       },
     };
 
     const result = await ensureSystemAdminWorkspaceAccess(queryable, 9);
     assert.strictEqual(result.applied, 2);
-    assert.match(upsertSql, /WHEN workspace_memberships\.role = 'viewer'/);
-    assert.doesNotMatch(upsertSql, /'admin'/);
-  });
-
-  it("ensureSystemAdminWorkspaceAccess no-ops for non-admin users", async () => {
-    const queryable = {
-      query: async (sql) => {
-        if (sql.includes("SELECT is_admin")) {
-          return { rows: [{ is_admin: false }] };
-        }
-        throw new Error(`unexpected query: ${sql}`);
-      },
-    };
-
-    const result = await ensureSystemAdminWorkspaceAccess(queryable, 9);
-    assert.strictEqual(result.applied, 0);
+    assert.strictEqual(queries.length, 1);
+    assert.deepStrictEqual(queries[0].params, [9]);
+    assert.match(queries[0].sql, /is_admin = TRUE FOR SHARE/);
+    assert.match(queries[0].sql, /WHERE workspace_memberships\.role = 'viewer'/);
+    assert.doesNotMatch(queries[0].sql, /'admin'/);
   });
 });

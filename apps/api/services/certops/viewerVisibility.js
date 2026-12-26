@@ -119,6 +119,7 @@ const METADATA_FIELDS = Object.freeze({
   // Observed revocation, without its free-text detail.
   observedRevocationVerdict: CODE,
   observedRevocationState: CODE,
+  observedRevocationReason: CODE,
   observedRevocationCheckedAt: FACT,
   observedRevocationValidUntil: FACT,
   revocationVerdict: CODE,
