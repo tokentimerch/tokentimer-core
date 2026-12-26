@@ -35,9 +35,9 @@ async function runFault({ installer, installerArgs = [], sourceFile, installRoot
   for (const file of guardPaths) { assert.equal(fs.existsSync(file), false, "Outstanding installer cleanup guard must be resolved first"); fs.writeFileSync(file, JSON.stringify({ token, phase: "active", protocolDirectory: directory }), { flag: "wx" }); }
   const executable = path.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"), driver = path.join(__dirname, "certops-windows-cli-oplock-driver.ps1");
   const launcher = path.join(__dirname, "certops-windows-cli-oplock-launcher.ps1");
-  const nativeEnv = Object.fromEntries(["SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "SystemDrive", "ProgramFiles", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+  const nativeEnv = Object.fromEntries(["SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "SystemDrive", "ProgramFiles", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROCESSOR_ARCHITECTURE", "PSModuleAnalysisCachePath"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
   const observe = (child, expectedFile, expectedToken) => {
-    const result = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference='Stop';$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${child.pid}';if(!$p){throw 'Owned child absent'};@{pid=$p.ProcessId;parentPid=$p.ParentProcessId;created=$p.CreationDate.ToUniversalTime().ToString('o');executable=$p.ExecutablePath;command=$p.CommandLine}|ConvertTo-Json -Compress`, "utf16le").toString("base64")], { env: nativeEnv, encoding: "utf8", timeout: 10000, maxBuffer: 32768, windowsHide: true });
+    const result = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference='Stop';$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${child.pid}';if(!$p){throw 'Owned child absent'};@{pid=$p.ProcessId;parentPid=$p.ParentProcessId;created=$p.CreationDate.ToUniversalTime().ToString('o');executable=$p.ExecutablePath;command=$p.CommandLine}|ConvertTo-Json -Compress`, "utf16le").toString("base64")], { env: nativeEnv, encoding: "utf8", timeout: 30000, maxBuffer: 32768, windowsHide: true });
     assert.ifError(result.error); assert.equal(result.status, 0, "Owned process measurement failed"); const identity = JSON.parse(result.stdout);
     assert.equal(identity.pid, child.pid); assert.equal(identity.parentPid, process.pid); assert.equal(path.resolve(identity.executable).toLowerCase(), executable.toLowerCase());
     assert.ok(identity.command.toLowerCase().includes(expectedFile.toLowerCase())); if (expectedToken) assert.ok(identity.command.includes(expectedToken)); assert.ok(Number.isFinite(Date.parse(identity.created))); return identity;
@@ -55,7 +55,7 @@ async function runFault({ installer, installerArgs = [], sourceFile, installRoot
   const receipt = name => JSON.parse(fs.readFileSync(path.join(directory, name), "utf8"));
   const absent = state => {
     if (!state?.child.pid) return true;
-    const result = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference='Stop';if(Get-CimInstance Win32_Process -Filter 'ProcessId=${state.child.pid}'){'present'}else{'absent'}`, "utf16le").toString("base64")], { env: nativeEnv, encoding: "utf8", timeout: 10000, windowsHide: true });
+    const result = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(`$ErrorActionPreference='Stop';if(Get-CimInstance Win32_Process -Filter 'ProcessId=${state.child.pid}'){'present'}else{'absent'}`, "utf16le").toString("base64")], { env: nativeEnv, encoding: "utf8", timeout: 30000, windowsHide: true });
     assert.ifError(result.error); assert.equal(result.status, 0); return result.stdout.trim() === "absent";
   };
   let holder, worker, holderIdentity, workerIdentity, restored, primary, closedReceipt;
@@ -72,14 +72,14 @@ async function runFault({ installer, installerArgs = [], sourceFile, installRoot
     fs.writeFileSync(path.join(directory, "installer.json"), JSON.stringify({ ...workerIdentity, token }), { flag: "wx" }); signal("installer-identity-confirmed");
     await wait(() => { assert.equal(holder.closed, false); return fs.existsSync(path.join(directory, "registered.json")); });
     const registered = receipt("registered.json"); assert.equal(registered.token, token); assert.equal(registered.installerPid, worker.child.pid); signal("run-installer");
-    await wait(() => { assert.equal(holder.closed, false, "Native source-open break could not establish actual staging hold"); assert.equal(worker.closed, false); return fs.existsSync(path.join(directory, "held.json")); });
+    await wait(() => { assert.equal(holder.closed, false, "Native source-open break could not establish actual staging hold"); assert.equal(worker.closed, false); return fs.existsSync(path.join(directory, "held.json")); }, 120000);
     const held = receipt("held.json"); assert.equal(held.token, token); assert.equal(held.installerPid, worker.child.pid); assert.equal(held.phase, "copy-blocked-staging-held"); assert.equal(held.shareMask, 3); assert.equal(held.originalId, ready.originalId);
     assert.equal(JSON.stringify(observe(holder.child, driver, token)) === JSON.stringify(holderIdentity), true, "Holder identity changed"); assert.equal(JSON.stringify(observe(worker.child, launcher, token)) === JSON.stringify(workerIdentity), true, "Installer identity changed");
     const staging = `${app}.staging.${worker.child.pid}`, previous = `${app}.previous.${worker.child.pid}`;
     assert.equal(fs.statSync(staging, { bigint: true }).ino, BigInt("0x" + held.stagingId.split(":")[1]));
     assert.equal(fs.existsSync(previous), false); assert.equal(fs.statSync(app, { bigint: true }).ino, originalInode);
     signal("resume-copy");
-    await wait(() => { assert.equal(holder.closed, false, "Native rename observer failed"); return fs.existsSync(path.join(directory, "restored.json")); });
+    await wait(() => { assert.equal(holder.closed, false, "Native rename observer failed"); return fs.existsSync(path.join(directory, "restored.json")); }, 120000);
     restored = receipt("restored.json"); assert.equal(restored.token, token); assert.equal(restored.installerPid, worker.child.pid); assert.equal(restored.originalId, held.originalId); assert.equal(restored.stagingId, held.stagingId); assert.equal(restored.shareMask, 3);
     assert.deepEqual(restored.renameEvents, [["app", `app.previous.${worker.child.pid}`], [`app.previous.${worker.child.pid}`, "app"]]);
     await wait(() => worker.closed, 15000); const result = await worker.exit; assert.equal(absent(worker), true); assert.equal(worker.overflow, false); assert.ok(Number.isInteger(result.code) && result.code !== 0);

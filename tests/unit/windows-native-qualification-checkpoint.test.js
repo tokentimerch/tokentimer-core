@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { createNativeCheckpoint } = require("../e2e/helpers/certops-windows-native-checkpoint");
+const { createNativeCheckpoint, installerFailure } = require("../e2e/helpers/certops-windows-native-checkpoint");
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-native-checkpoint-"));
@@ -25,13 +25,14 @@ test("journey failures disclose only the selected installer check", (t) => {
   assert.throws(() => checkpoint.journeyStep("first-rename"));
   for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) checkpoint.advance(stage);
-  for (const step of ["adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+  for (const step of ["wrong-key", "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
     "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
     "verified-rollback", "rollback-original", "rollback-original-native", "rollback-original-sni",
     "rollback-original-iis", "rollback-original-binding",
     "rollback-original-shadow", "rollback-original-profile", "rollback-original-agent",
     "rollback-original-port", "rollback-original-sibling", "rollback-sibling", "rollback-shadow",
-    "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
+    "rollback-failure", "rollback-failure-claim", "rollback-failure-dispatch", "rollback-failure-status", "rollback-failure-message",
+    "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
     "installed-handoff", "output-privacy"]) checkpoint.journeyStep(step);
   checkpoint.journeyStep("installer-swap");
   checkpoint.journeyStep("installer-pe");
@@ -48,7 +49,7 @@ test("journey failures disclose only the selected installer check", (t) => {
   for (const stage of ["candidate-pack", "scm-install", "scm-activation", "enrollment",
     "scm-identity", "bootstrap-scrub", "adoption", "journey"]) next.checkpoint.advance(stage);
   next.checkpoint.journeyStep("second-rename");
-  next.checkpoint.journeyStep("installer-upgrade");
+  for (const step of ["installer-upgrade", "upgrade-service", "upgrade-state", "upgrade-heartbeat", "upgrade-token-file"]) next.checkpoint.journeyStep(step);
   next.checkpoint.journeyStep(null);
   next.checkpoint.fail(new Error("sensitive-input"));
   assert.deepEqual(next.read().failure, { errorClass: "Error", errorCode: null });
@@ -150,6 +151,7 @@ test("installer preflight exposes only recognized categories, never native stder
     ["preparation incomplete; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["upgrade preparation failed; " + sensitive, "ERR_WINDOWS_INSTALL_PREPARATION"],
     ["recovery_required: package activation failed; " + sensitive, "ERR_WINDOWS_INSTALL_ACTIVATION"],
+    ["failed to activate the staged agent package; the previous install was preserved (" + sensitive + ")", "ERR_WINDOWS_INSTALL_ACTIVATION"],
     ["recovery_required: upgrade health check failed; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its health check; " + sensitive, "ERR_WINDOWS_INSTALL_HEALTH"],
     ["upgrade failed its post-install health check and was rolled back to the previous version; " + sensitive, "ERR_WINDOWS_INSTALL_ROLLED_BACK"],
@@ -167,6 +169,40 @@ test("installer preflight exposes only recognized categories, never native stder
     assert.ok(!readText().includes("ttboot_synthetic"));
     assert.ok(!readText().includes("private"));
   }
+});
+
+test("a failed installer run records its exit code, duration, time limit and cleaned message", (t) => {
+  const { installerFailureCode } = require("../e2e/windows-real-journey");
+  const record = (result) => {
+    const { checkpoint, read, readText } = fixture(t);
+    checkpoint.fail(installerFailure("unserialized diagnostics", result, 1234.6, installerFailureCode));
+    assert.doesNotMatch(readText(), /synthetic|private|unserialized|LAB-HOST|127\.0\.0\.1|0a1b/);
+    return read().failure;
+  };
+  assert.deepEqual(record({ status: 1, stderr: "install-agent: ERROR: failed to activate the staged agent package; the previous install was preserved " +
+    "(Access to the path 'C:\\private folder\\synthetic\\app' is denied.)\r\n" }), {
+    errorClass: "Error", errorCode: "ERR_WINDOWS_INSTALL_ACTIVATION",
+    installer: {
+      exitCode: 1, durationMs: 1235, timedOut: false,
+      message: "failed to activate the staged agent package; the previous install was preserved (Access to the path '[path]' is denied.)",
+    },
+  });
+  // PowerShell itself stopped the script: the message has no installer prefix.
+  assert.deepEqual(record({ status: 1, stderr: "Remove-Item : Cannot remove item C:\\private folder\\app.previous.12\\bin: \r\nAccess to the path \r\n'tokentimer-agent-host-amd64.exe' is denied." }), {
+    errorClass: "Error", errorCode: "ERR_WINDOWS_INSTALL_FAILED",
+    installer: {
+      exitCode: 1, durationMs: 1235, timedOut: false,
+      message: "Remove-Item : Cannot remove item [path]: Access to the path 'tokentimer-agent-host-amd64.exe' is denied.",
+    },
+  });
+  assert.deepEqual(record({
+    status: null, error: Object.assign(new Error("private"), { code: "ETIMEDOUT" }),
+    stderr: "ttboot_synthetic-token http://127.0.0.1:4000/private LAB-HOST\\synthetic " + "0a1b".repeat(10),
+  }), {
+    errorClass: "Error", errorCode: "ERR_WINDOWS_INSTALL_TIMEOUT",
+    installer: { exitCode: null, durationMs: 1235, timedOut: true, message: "[token] [url] [path] [data]" },
+  });
+  assert.equal(record({ status: 1, stderr: "long ".repeat(200) }).installer.message.length, 400);
 });
 
 test("the failure recorder never evaluates an injected error-code getter", (t) => {
@@ -318,6 +354,55 @@ test("native adoption failure receipts expose only fixed job and evidence values
   });
 });
 
+
+test("a failed journey reports its last jobs and ACME clients without any text", async (t) => {
+  const { readFailureFacts } = require("../e2e/windows-adoption-retention-journey");
+  const privateText = "synthetic-value-that-must-not-enter-receipts", runId = "a".repeat(32);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-failure-facts-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(directory, "1-a.json"), JSON.stringify({
+    schemaVersion: 1, platform: "win32", runId, delegatedExit: 1, acmeHints: ["dns-lock", privateText], private: privateText,
+  }));
+  const rows = [
+    [
+      { id: "failed-job", operation: "renew", status: "failed", attempt_count: 1, dispatches: 1, seconds: 151 },
+      { id: "waiting-job", operation: privateText, status: privateText, attempt_count: privateText, dispatches: 0, seconds: 3, iis_code: privateText },
+      { id: "refused-job", operation: "renew", status: "failed", attempt_count: 1, dispatches: 1, seconds: 42, iis_code: "VERIFY_FAILED", rolled_back: "true" },
+    ],
+    [{ status: "failed", claim_id: "claim", error_code: "AGENT_RESULT_FAILED", failure_class: "acme-order", error_message: privateText }],
+    [{ evidence_type: "validation.failed", step: "acme", exit_code: "1", summary: privateText }],
+    [{ status: "claimed" }],
+    [{ status: "failed", error_code: "AGENT_RESULT_FAILED", failure_class: "iis-bind" }],
+  ];
+  const facts = await readFailureFacts({ query: async (sql, params) => {
+    assert.equal(params[0], "workspace");
+    return { rows: rows.shift() };
+  } }, "workspace", { directory, runId });
+  const { checkpoint, read, readText } = fixture(t);
+  checkpoint.fail(new Error(privateText), facts);
+  assert.deepEqual(read().failure, {
+    errorClass: "Error", errorCode: null,
+    jobs: [
+      { operation: "renew", status: "failed", attempts: 1, dispatches: 1, seconds: 151, failure: {
+        status: "failed", errorCode: "AGENT_RESULT_FAILED", rejectionReason: null, failureClass: "acme-order",
+        evidence: [{ type: "validation.failed", step: "acme", exitCode: 1 }],
+      } },
+      { operation: null, status: null, attempts: null, dispatches: 0, seconds: 3, failure: null },
+      { operation: "renew", status: "failed", attempts: 1, dispatches: 1, seconds: 42, failure: {
+        status: "failed", errorCode: "AGENT_RESULT_FAILED", rejectionReason: null, failureClass: "iis-bind", evidence: [],
+      }, iis: { code: "VERIFY_FAILED", rolledBack: true } },
+    ],
+    acme: { available: true, beforeCount: 0, afterCount: 1, newCount: 1, completedCount: 1, acmeHints: ["dns-lock"], delegatedExitCodes: [1] },
+  });
+  assert.equal(readText().includes(privateText), false);
+});
+
+test("a failed journey keeps its original error when its jobs cannot be read", async (t) => {
+  const { readFailureFacts } = require("../e2e/windows-adoption-retention-journey");
+  const { checkpoint, read } = fixture(t);
+  checkpoint.fail(new TypeError("private"), await readFailureFacts({ query: async () => { throw new Error("private"); } }, "workspace"));
+  assert.deepEqual(read().failure, { errorClass: "TypeError", errorCode: null });
+});
 
 test("adoption observes only new DNS proxy traffic and distinguishes missing counters", () => {
   const { observeDnsWindow } = require("../e2e/windows-adoption-retention-journey");

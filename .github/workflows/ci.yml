@@ -952,6 +952,7 @@ jobs:
           tests/postgres/automation-tokens.test.js
           tests/postgres/operator-oauth.test.js
           tests/postgres/operator-inventory.test.js
+          tests/postgres/operator-activity.test.js
       - name: Adapter unit and stdio tests
         run: pnpm --filter @tokentimer/mcp test
       - name: Adapter end to end against the real API and database

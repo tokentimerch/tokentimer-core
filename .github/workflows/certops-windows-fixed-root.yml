@@ -52,7 +52,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $result = Install-WindowsFeature Web-Server,Web-Mgmt-Tools,Web-Scripting-Tools -IncludeManagementTools
           if (!$result.Success -or [string]$result.RestartNeeded -ne 'No') { throw 'IIS prerequisite unavailable without reboot; refusing qualification' }
-          if (!(Get-Module -ListAvailable WebAdministration)) { throw 'Native IIS PowerShell module unavailable' }
+          if (!(Get-Module -ListAvailable -SkipEditionCheck WebAdministration)) { throw 'Native IIS PowerShell module unavailable' }
       - name: Refuse an existing canonical service or directory and establish run ownership
         run: |
           $ErrorActionPreference = 'Stop'

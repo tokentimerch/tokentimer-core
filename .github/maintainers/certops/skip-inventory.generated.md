@@ -8,10 +8,11 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 228
+Total skips found: 231
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
+| `packages/agent/scripts/host/outage-memory.test.js` | 19 | a control-plane outage with a large backlog keeps the agent's memory bounded and loses no outcome | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 13 | closed gate publication prevents Windows reader sharing failures and refuses clobber | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-contained-process.test.js` | 77 | real owned JobObject preserves suspended identity and drains an actual descendant | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-host.test.js` | 91 | Windows real-host discovery and service-host qualification | dynamic (this.skip() / t.skip()) | `platform` |
@@ -21,7 +22,8 @@ Total skips found: 228
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 175 | actual installer filesystem branches preserve literal brackets and wildcard siblings | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/host/windows-installed-paths-filesystem.test.js` | 281 | installer rejects writable and unverified predecessor applications | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/install-agent-sh.test.js` | 36 | install-agent.sh polkit grants on re-run | describe(..., { skip }) option-object | `platform` |
-| `packages/agent/scripts/install-agent-sh.test.js` | 128 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 129 | install-agent.sh Linux systemd dry runs | describe(..., { skip }) option-object | `platform` |
+| `packages/agent/scripts/install-agent-sh.test.js` | 244 | packaged service memory limit | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 30 | Linux installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-revocation-default.test.js` | 57 | Windows installer writes the requested default only to a new config | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/installer-smoke.test.js` | 223 | selects the protected bundled root and refuses an occupied legacy or bundled slot | it(..., { skip }) option-object | `platform` |
@@ -54,6 +56,7 @@ Total skips found: 228
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/acme.test.js` | 298 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/src/acme/command.test.js` | 61 | a POSIX client killed from outside explains itself, unlike one the agent stopped | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 139 | applies a real restricted ACL on win32 | it(..., { skip }) option-object | `platform` |

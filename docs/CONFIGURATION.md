@@ -530,6 +530,8 @@ Inventory import needs an explicit manager grant of `mcp:inventory:import`. It a
 
 Issuance separately needs `mcp:issue:request` and the workspace issuance switch. Successful issuance can establish a renewal profile. Other write actions require their own connection permissions; see the [tool list](https://tokentimer.ch/docs/api/mcp-setup#available-tools).
 
+Remote connections and assistant reads appear in the workspace audit log. See [what is recorded and how reads are grouped](audit-events.md#operator-interface).
+
 Connections default to 30 days, with longer durations or explicit **No expiry**. No expiry keeps access until revoked; OAuth access tokens still last 15 minutes and rotating refresh credentials expire after 90 days of inactivity. Revocation cancels unclaimed work; already claimed jobs can finish. See [ADR-0017](adr/0017-mcp-operator-interface.md) for the authority and lifecycle rules.
 
 ## Metrics and observability

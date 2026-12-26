@@ -45,7 +45,7 @@ async function qualifyLedgerAtomicReplace() {
   const powershell = path.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
   const entry = path.join(__dirname, "retention-ledger-file-hold.ps1");
   const quote = value => value.replace(/'/g, "''");
-  const nativeEnvironment = Object.fromEntries(["SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "SystemDrive", "ProgramFiles", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+  const nativeEnvironment = Object.fromEntries(["SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "SystemDrive", "ProgramFiles", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PSModuleAnalysisCachePath"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
   const runPowerShell = script => {
     const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop';" + script], { encoding: "utf8", windowsHide: true, timeout: 15000, env: nativeEnvironment });
     assert.ifError(result.error); assert.equal(result.status, 0, "Owned file holder identity check failed");
