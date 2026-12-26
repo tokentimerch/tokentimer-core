@@ -13,6 +13,8 @@ from end-user installation, configuration and operations documentation.
   [certificate distribution](certops/qualification/distribution/README.md),
   [suite catalog](certops/qualification-suites.json) and
   [generated skip inventory](certops/skip-inventory.generated.md).
+- [Dashboard accessibility gate](accessibility-gate.md): scenarios, known
+  defects and how to read a failure.
 - [Core release runbook](release/README.md) for candidate CI, Windows signature
   verification, publication and recovery.
 - [Core source upgrade qualification](core-upgrade-qualification.md) for the
