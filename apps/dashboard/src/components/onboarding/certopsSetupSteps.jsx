@@ -22,6 +22,7 @@ import {
 } from '@chakra-ui/react';
 import { DashboardErrorAlert } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
+import { KnownRevocationOrigins } from '../certops/RevocationOrigins.jsx';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock, ErrorText } from './blocks.jsx';
@@ -545,7 +546,10 @@ export function ConfigStep({ ctx }) {
     template: saved.template || 'WebServer',
     dnsScopes: saved.dnsScopes || '',
     directories: saved.directories || '/etc/ssl/certs',
-    revocationOrigins: saved.revocationOrigins || '',
+    // An approval is for one agent. Once this step has to be done again, the
+    // operator approves the addresses again instead of inheriting them.
+    revocationOrigins:
+      (saved.configReviewed === true && saved.revocationOrigins) || '',
   });
   const [error, setError] = useState('');
   // Errors appear only after the operator has typed in, or left, a field.
@@ -1136,8 +1140,18 @@ export function ConfigStep({ ctx }) {
           </FormErrorMessage>
           <Text fontSize='xs' mt={1}>
             Enter the HTTP or HTTPS origins your agent may contact, one per
-            line. Until you add them, revocation is not checked.
+            line. Until you add them, revocation is not checked. If you do not
+            know them yet, leave this empty: after its first scan, the agent
+            lists the addresses found in your certificates so you can choose.
           </Text>
+          <KnownRevocationOrigins
+            workspaceId={ctx.workspaceId}
+            value={form.revocationOrigins}
+            onChange={value => {
+              markTouched('revocationOrigins');
+              setForm(f => ({ ...f, revocationOrigins: value }));
+            }}
+          />
         </FormControl>
         {!result.ok ? (
           <Text fontSize='xs' color={muted} data-testid='config-missing'>

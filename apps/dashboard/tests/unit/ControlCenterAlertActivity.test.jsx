@@ -95,6 +95,7 @@ vi.mock('../../src/hooks/useControlCenterData', () => ({
     eligibilitySummary: {
       outside_threshold: 11,
       due: 2,
+      blocked: 3,
       suppressed: 1,
     },
     eligibilityTotal: 14,
@@ -187,6 +188,28 @@ describe('Control Center recent alert activity', () => {
     expect(screen.getByTestId('shell-notification-count')).toHaveTextContent(
       '1'
     );
+  });
+
+  it('separates assets that nobody is alerted about from quiet ones', () => {
+    render(
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <MemoryRouter>
+            <ControlCenter session={{ displayName: 'Admin', isAdmin: true }} />
+          </MemoryRouter>
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    fireEvent.click(
+      screen.getByRole('tab', { name: 'Alert eligibility (workspace)' })
+    );
+    const card = help => screen.getByText(help).parentElement;
+    expect(
+      card('Threshold reached, but nobody can be alerted')
+    ).toHaveTextContent('Blocked3');
+    expect(
+      card('Threshold reached but intentionally quiet')
+    ).toHaveTextContent('Suppressed1');
   });
 
   it('renders dedicated workspace events with an asset deep link', () => {

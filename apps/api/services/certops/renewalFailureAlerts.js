@@ -43,6 +43,9 @@ const {
   dedupeNormalizedDestinations,
 } = require("../../src/shared/contactGroups");
 const { loadAssignedGroupIds } = require("../../src/shared/replaceAssetContactGroups");
+const {
+  unreachableGroupsForAsset,
+} = require("../../../../packages/recipient-verification/groupReach");
 
 function unionSingleShotChannels(groups, settings) {
   const channels = [];
@@ -189,6 +192,12 @@ async function queueCertRenewalFailedAlert({
     contactGroups: settings.contact_groups,
     assignedIds,
     defaultContactGroupId: settings.default_contact_group_id,
+    unreachableGroups: await unreachableGroupsForAsset(client, {
+      workspaceId: resolvedWorkspaceId,
+      settings,
+      assignedIds,
+      whatsapp: false,
+    }),
   });
   const channels = unionSingleShotChannels(resolvedGroups, settings);
 

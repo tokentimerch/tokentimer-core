@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "242969d626329bd94ddd932433f38608e63143895edfedeea1e60e17e054ac57"
+          "sha256": "d963100995562dd3e74ab0ce881158a5760c21fac4296e9aab1ad2eee5652336"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "242969d626329bd94ddd932433f38608e63143895edfedeea1e60e17e054ac57"
+          "sha256": "d963100995562dd3e74ab0ce881158a5760c21fac4296e9aab1ad2eee5652336"
         },
         {
           "id": "auth-route-compat-contract",
@@ -173,6 +173,13 @@
       "name": "certops",
       "entries": [
         {
+          "id": "certops-observed-revocation-reasons",
+          "kind": "spec",
+          "path": "packages/contracts/certops/observed-revocation-reasons.json",
+          "status": "existing",
+          "sha256": "51fdd67526bad5003c02c14963c196d911a6ef8e7de6db60bb5ad8a8bdcfb50d"
+        },
+        {
           "id": "certops-inventory-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/certops-inventory.schema.json",
@@ -184,7 +191,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "1a06b9b1b10b10e09fc038778a20ff1294c5472424c9f11811ac43e0d9c2dc4f"
+          "sha256": "32f1f828a3c811dea65509713e98727a87562072b978b9171ec48e31e7f055fa"
         },
         {
           "id": "certops-renewal-profile-schema",
@@ -218,11 +225,23 @@
           "status": "existing"
         },
         {
+          "id": "certops-issuer-revocation-payload-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/issuer-revocation-payload.schema.json",
+          "status": "existing"
+        },
+        {
+          "id": "certops-issuer-revocation-check-payload-schema",
+          "kind": "schema",
+          "path": "packages/contracts/certops/issuer-revocation-check-payload.schema.json",
+          "status": "existing"
+        },
+        {
           "id": "certops-signed-job-validator-module",
           "kind": "module",
           "path": "packages/contracts/certops/validate-signed-job.cjs",
           "status": "existing",
-          "sha256": "386489ed4a0441f66d992e534da0ae5c909213445ab088d1c5b9fab2d1d61666"
+          "sha256": "05923ff01e9ca5efe1a0f3d97002da4c1e0dccd2321666b573feaed2d1d87188"
         },
         {
           "id": "certops-evidence-schema",
@@ -253,7 +272,7 @@
           "kind": "schema",
           "path": "packages/contracts/certops/agent-protocol.schema.json",
           "status": "existing",
-          "sha256": "c2f34bc4fc8d9197d3153b10f99c4e4d77f03c25f0ea4ad6afb48b8c1630faab"
+          "sha256": "9ff42c1abd727329dcb4b1d14b749a1fa5c4bb5740c7740de8cd54901d8cd658"
         },
         {
           "id": "certops-trust-job-payload-schema",
@@ -320,7 +339,7 @@
           "kind": "spec",
           "path": "packages/contracts/api/certops-route-compat.contract.json",
           "status": "existing",
-          "sha256": "0c7dae9142394f8255e111d81265d88ec994584d7538c643342de18940f58d1d"
+          "sha256": "b0e44d7fb68dc0580fd94928a1758d293fb5eaeddce06d4ed187867d2a70cef4"
         },
         {
           "id": "certops-material-distribution-schema",

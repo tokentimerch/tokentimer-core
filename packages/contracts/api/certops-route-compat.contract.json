@@ -69,6 +69,10 @@
   "guarantees": {
     "stableRoutes": [
       {
+        "path": "/api/v1/workspaces/{id}/certops/revocation-origins",
+        "method": "GET"
+      },
+      {
         "path": "/api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/windows-renewal",
         "method": "GET"
       },

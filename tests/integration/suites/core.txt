@@ -53,6 +53,7 @@ tests/integration/backoff-and-cooldown.test.js
 tests/integration/delivery-degraded-threshold.test.js
 tests/integration/cooldown-and-retry-ui.test.js
 tests/integration/contact-group-default-fallback.test.js
+tests/integration/contact-group-unreachable-fallback.test.js
 tests/integration/channel-selection.test.js
 tests/integration/no-eligible-channels.test.js
 tests/integration/concurrent-delivery-workers.test.js
@@ -160,3 +161,5 @@ tests/integration/csrf-login-enforcement.test.js
 
 tests/integration/certops-identity-token-details.test.js
 tests/integration/certops-agent-unmanaged-observations.test.js
+tests/integration/certops-agent-discovery-contact-groups.test.js
+tests/integration/certops-agent-discovery-alert-routing.test.js

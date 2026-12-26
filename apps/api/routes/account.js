@@ -66,6 +66,15 @@ router.delete(
         }
       }
 
+      // Settle pending enrollments before collecting active connections. A
+      // concurrent redemption that finishes first must be included below.
+      await client.query(
+        `UPDATE operator_enrollment_grants
+            SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
+          WHERE user_id = $1 AND status = 'pending'`,
+        [userId],
+      );
+
       // Revoke before locking workspaces, in the same transaction as the
       // account change. Revocation also cancels jobs that have not yet started.
       const connections = await client.query(
