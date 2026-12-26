@@ -183,7 +183,13 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
                 }
                 foreach ($rule in $rules) {
                     if ($rule.IdentityReference.Value -notin $allowed -or $rule.AccessControlType -ne 'Allow' -or
-                        $rule.FileSystemRights -ne 'FullControl') { throw 'unexpected package access' }
+                        $rule.FileSystemRights -ne 'FullControl') {
+                        $kind = if ($entry.FullName -eq $folder) { 'root' } elseif ($entry.PSIsContainer) { 'folder' } else { 'file' }
+                        $principal = if ($rule.IdentityReference.Value -in $allowed) { 'trusted' } else { 'other' }
+                        throw ("unexpected package access ({0}, {1}, {2}, mask {3:X8}, inherited {4}, {5}, {6})" -f
+                            $kind, $principal, $rule.AccessControlType, [int]$rule.FileSystemRights,
+                            $rule.IsInherited, $rule.InheritanceFlags, $rule.PropagationFlags)
+                    }
                 }
             }
         }
