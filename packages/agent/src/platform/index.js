@@ -433,6 +433,11 @@ function readWindowsOwnerSid(targetPath, { spawn = spawnSync } = {}) {
     ? parseSddlOwnerSid(output.slice("sddl=".length))
     : /^S-1-\d+(?:-\d+)+$/.exec(output)?.[0];
   if (!owner) {
+    const alias = /^sddl=O:([A-Z]{2})(?=[GDS]:|$)/.exec(output)?.[1];
+    if (alias) {
+      const ownerName = alias === "LA" ? "LA (built-in Administrator)" : alias;
+      throw buildError(`untrusted owner ${ownerName} for ${targetPath}. Verify the file and set the owner to Administrators or SYSTEM.`);
+    }
     throw buildError(`could not parse an owner SID for ${targetPath}`);
   }
   return owner;

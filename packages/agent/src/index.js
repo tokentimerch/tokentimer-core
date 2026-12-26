@@ -2800,6 +2800,13 @@ async function executeJob({
     };
   }
 
+  if (job?.target?.type === "windows-cert-store" && job.keyMode === "os-store-managed" &&
+      (action === "renew" || action === "continue-enrollment")) {
+    const { storeOnlyPowerShellError } = require("./windows-cert-store/store-only");
+    const errorMessage = await storeOnlyPowerShellError({ execFileImpl: executionContext.windowsExecFileImpl, signal });
+    if (errorMessage) return { status: "blocked", keyRotated: null, errorMessage };
+  }
+
   if (action === "adcs-installation-proof") {
     if (resolvedIssuerKind.kind !== "adcs" || !AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")) {
       return { status: "blocked", errorMessage: "AD CS installation proof is not qualified in this agent build" };
