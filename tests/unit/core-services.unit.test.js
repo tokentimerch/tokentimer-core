@@ -456,7 +456,7 @@ describe("Core services unit coverage", () => {
       expect(inviteSelect).to.exist;
       expect(inviteSelect.text).to.match(/accepted_at\s+IS\s+NULL\s+AND\s+\(/i);
 
-      const claim = queryLog.find(({ text }) => text.includes("WITH claimed AS"));
+      const claim = queryLog.find(({ text }) => text.includes("claimed AS ("));
       expect(claim.text).to.include("DELETE FROM workspace_invitations");
       expect(claim.text).to.include("claimed.role");
       expect(claim.text).to.include("INSERT INTO workspace_memberships");

@@ -4977,7 +4977,7 @@ paths:
       tags: [Account]
       summary: Grant or revoke system admin
       operationId: setSystemAdmin
-      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
+      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. Revoking also removes the Manager access that the role automatically gave this user since version 0.24.0. Older access may stay, and `manager_access_to_review` lists it. The access of other users does not change. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
       parameters:
         - $ref: "#/components/parameters/userIdParam"
       requestBody:
@@ -5002,6 +5002,18 @@ paths:
                     type: integer
                   is_admin:
                     type: boolean
+                  manager_access_to_review:
+                    type: array
+                    description: After a removal, the workspaces where this user is still Manager and no record shows who gave this access, usually because it is from before version 0.24.0. Empty when there is nothing to review.
+                    items:
+                      type: object
+                      required: [workspace_id, workspace_name]
+                      properties:
+                        workspace_id:
+                          type: string
+                          format: uuid
+                        workspace_name:
+                          type: string
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":

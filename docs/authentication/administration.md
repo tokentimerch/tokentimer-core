@@ -68,7 +68,7 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `system_admins` | System administrators and their workspace memberships | Confirm that each person still needs installation access |
 | `admins_without_recent_sign_in` | Owners and system administrators without a recorded sign-in for 180 days. Change the period with `--inactive-days 90`. | Ask the person before revoking system administrator access. Older sign-ins may have left the audit history. |
 | `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed there. If the owner's account was deleted, [choose a new owner](#recover-a-workspace-without-an-owner), which also removes that entry. Keep the others with the result. |
-| `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first. Otherwise their next sign-in restores it. |
+| `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first, which also ends their automatic access since version 0.24.0. Otherwise their next sign-in restores it. For older access, see [Former system administrators](#former-system-administrators). |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
 | `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
 
@@ -77,6 +77,26 @@ The other lists are usually empty. Keep any entries with the result.
 The report does not cover CertOps machine tokens or agents. Review them for each workspace in **Certificate Management → Settings → Machine API tokens** and **Certificate Management → Agents**.
 
 The report identifies people and workspaces by ID. It also contains roles, last sign-in dates and SSO provider slugs, so share it only with people who manage access. It leaves out the names of people and workspaces, email addresses and secrets. Automation tokens appear with their name and prefix, never the token itself. To identify a person, match `user_id` with [List members](api.md#list-members). A `null` section means that your database version does not record that information.
+
+## Former system administrators
+
+System admins automatically become Manager of every workspace. When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Automatic access from before version 0.24.0 has no recorded origin, so TokenTimer keeps it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it. When access stays, **Workspaces → Members** shows a message after the removal. It names up to five workspaces and gives the total. The API also logs `Former system admin keeps workspace access of unknown origin` with their IDs.
+
+To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
+
+```bash
+docker compose exec -T api node /app/apps/api/scripts/former-system-admin-access.js
+```
+
+For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
+
+```bash
+kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/former-system-admin-access.js
+```
+
+`former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. To see a workspace's name and members, sign in as a system administrator and open `/workspaces?workspace=<workspace-id>` in the dashboard. To find a person's name, match the user ID with [List members](api.md#list-members). Ask the workspace owner. If the access is no longer needed, change the role to **Viewer** in **Workspaces → Members**. If you remove the person from every workspace, their next sign-in can make them Manager of the [Default workspace](roles.md#default-workspace-on-join). For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
+
+Also review the workspace automation tokens. They keep working after their creator loses **System admin**, leaves the workspace or deletes their account. The [access report](#check-workspace-access) lists them in `active_automation_tokens`. Start with tokens whose `creator_role` is `null` or `viewer`, because their creator can no longer create or revoke tokens in that workspace.
 
 ## Account deletion
 
