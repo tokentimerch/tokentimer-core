@@ -66,6 +66,15 @@ router.delete(
         }
       }
 
+      // Settle pending enrollments before collecting active connections. A
+      // concurrent redemption that finishes first must be included below.
+      await client.query(
+        `UPDATE operator_enrollment_grants
+            SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
+          WHERE user_id = $1 AND status = 'pending'`,
+        [userId],
+      );
+
       // Revoke before locking workspaces, in the same transaction as the
       // account change. Revocation also cancels jobs that have not yet started.
       const connections = await client.query(
@@ -93,15 +102,15 @@ router.delete(
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
 
-      // Block new members until the end of the transaction: the checks below
-      // decide which workspaces are deleted.
+      // Block other membership changes until the end of the transaction: the checks
+      // below decide which workspaces are deleted.
       await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
              OR EXISTS (
                SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
+                WHERE m.workspace_id = w.id AND m.user_id = $1
              )
           ORDER BY w.id
             FOR UPDATE OF w`,

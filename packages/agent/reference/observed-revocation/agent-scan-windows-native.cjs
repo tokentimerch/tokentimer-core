@@ -20,6 +20,7 @@ const { loadTrustMaterial } = require("../../src/revocation/config");
 const { checkObservedCertificate, resolveHelperPath } = require("../../src/revocation/helper");
 const { createProtocolClient } = require("../../src/protocol");
 const { listCertificateIdentities } = require("../../../../apps/api/services/certops/certificateIdentity");
+const { listRevocationOrigins } = require("../../../../apps/api/services/certops/revocationOrigins");
 const { cleanupFixture } = require("./windows-native-safety.cjs");
 
 const storeCommand = String.raw`
@@ -105,6 +106,12 @@ async function main() {
     }
     assert.equal(grouped.items[0].observedRevocation.verdict, data.expected);
     if (data.expected === "unknown") assert.equal(grouped.items[0].observedRevocation.lastVerified.verdict, "revoked");
+    assert.equal(grouped.items[0].observedRevocation.reasonCode || "", data.expectedReason);
+    // The addresses that this Windows agent read from the certificate.
+    const { items: [agent] } = await listRevocationOrigins({ client: db, workspaceId: process.env.TT_NATIVE_REVOCATION_WORKSPACE });
+    assert.deepEqual([agent.monitoring, agent.approvedOriginCount, agent.reportsAddresses], ["enabled", 1, true]);
+    assert.deepEqual(agent.origins.map(({ origin, approval, kinds }) => ({ origin, approval, kinds: [...kinds].sort() })), [{ origin: data.origin, approval: "approved", kinds: ["crl", "ocsp"] }]);
+    if (data.expectedOutcome) assert.ok(agent.origins[0].outcomes.includes(data.expectedOutcome), `Outcomes: ${agent.origins[0].outcomes}`);
     process.stdout.write(JSON.stringify({ verdict: data.expected }));
   } finally {
     await cleanupFixture({ close: () => db.end(), remove: () => store("remove"), created,

@@ -31,32 +31,173 @@ any mutation, on every platform including Windows: a "renew-only" agent (no
 
 ## Check revocation
 
-For example, to permit checks against a local PKI responder, add this field to
-the agent configuration and restart the agent:
+An agent can check whether the certificates it finds are revoked. It contacts
+only the CRL and OCSP origins that you approve in its local configuration.
+TokenTimer lists the addresses that certificates advertise and prepares the
+setting. It cannot change the agent, and an address read from a certificate is
+never contacted before you approve it.
 
-```json
-"observedRevocation": { "enabled": true, "allowedOrigins": ["http://pki.example.test"] }
+### Approve origins
+
+You need the workspace manager or admin role, an agent that has reported a
+certificate, and administrator access to the agent host.
+
+1. Open **Certificate Management**, then the **Certificates** tab. Open the
+   certificate and find **Revocation check**.
+2. Select **Review addresses**. Each address shows its CA, whether it serves a
+   CRL or OCSP, and whether the agent may contact it.
+3. Select the addresses you recognize. This also turns on **Check revocation on
+   this agent**. The console prepares the setting and the commands of the next
+   steps for this agent.
+4. On the agent host, keep a copy of the configuration file. Skip this step if
+   the agent does not run: the copy must be a version that works.
+
+   Linux:
+
+   ```bash
+   sudo cp -p /opt/tokentimer-agent/state/config.json /opt/tokentimer-agent/state/config.json.bak
+   ```
+
+   Windows, in an elevated PowerShell session:
+
+   ```powershell
+   Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json C:\ProgramData\TokenTimerAgent\state\config.json.bak
+   ```
+
+5. Open `config.json` as an administrator and look for `observedRevocation`.
+   - **Already in the file:** replace its `enabled` and `allowedOrigins`. Keep
+     its other settings, and any approved address that the console counts but
+     cannot list. Do not add a second `observedRevocation`: the agent uses only
+     the last one.
+   - **Not in the file:** paste the whole setting, with its last comma, on a
+     new line directly after the first `{`.
+
+   ```json
+     "observedRevocation": {
+       "enabled": true,
+       "allowedOrigins": [
+         "http://pki.example.test"
+       ]
+     },
+   ```
+
+6. Restart the agent, then check that it still runs. The restart command does
+   not report an error in the file.
+
+   Linux:
+
+   ```bash
+   sudo systemctl restart tokentimer-agent
+   sleep 3; systemctl is-active tokentimer-agent; sudo journalctl -u tokentimer-agent -n 5 --no-pager
+   ```
+
+   Windows, in an elevated PowerShell session:
+
+   ```powershell
+   Restart-Service TokenTimerAgent
+   Start-Sleep 3; Get-Service TokenTimerAgent; Get-Content C:\ProgramData\TokenTimerAgent\state\host.log -Tail 5
+   ```
+
+   - **`active` on Linux or `Running` on Windows:** the agent runs. Its log may
+     still show older errors. A line about OBSERVE-ONLY mode is normal: the agent
+     checks revocation in that mode too.
+   - **Any other state:** see
+     [The agent does not restart](#the-agent-does-not-restart).
+
+7. The agent scans its certificates when it starts. Wait a minute, then select
+   **Refresh**: the console says whether the agent applied the change. A scan of
+   hundreds of certificates, or an address that does not answer, takes longer.
+
+An origin is a scheme, a host, and a port, without a path. Allow the origins of
+both base and delta CRLs, and of every CA in the chain except the root.
+
+### Remove an origin or stop checks
+
+To remove an origin, clear it in **Review addresses**, then apply the new
+setting with steps 4 to 7. To stop all checks, turn off **Check revocation on
+this agent** and apply the setting the same way. The agent still lists
+addresses, but contacts none, even those that stay approved. To start checks
+again, turn the same setting on.
+
+A revocation confirmed earlier stays visible until a later check replaces it.
+
+### The agent does not restart
+
+An error in `config.json` keeps the agent stopped, and its renewals with it. The
+check of step 6 then shows `activating` on Linux or `Stopped` on Windows, and
+the log names the error. `failed to parse` gives the line where reading stopped:
+look there, and on the line above, for a missing or extra comma or brace.
+Correct the file or put the copy back, then repeat step 6.
+
+Linux:
+
+```bash
+sudo cp -p /opt/tokentimer-agent/state/config.json.bak /opt/tokentimer-agent/state/config.json
 ```
 
-Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback or link-local addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
+Windows, in an elevated PowerShell session:
 
-HTTP(S) base and delta CRLs are supported. Allow both advertised origins.
+```powershell
+Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json.bak C:\ProgramData\TokenTimerAgent\state\config.json
+```
+
+### Troubleshoot a check
+
+**Revocation check** shows why a certificate has no current result.
+
+| Message | Cause | Action |
+|---------|-------|--------|
+| **Revocation checks are turned off** | The agent configuration turns these checks off. | Select **Review addresses** and turn on **Check revocation on this agent**. Approving a new address also turns it on. |
+| **No address approved** | The checks are turned on, but `allowedOrigins` is empty. | Select **Review addresses** and approve the addresses you recognize. |
+| **Address not approved** | The certificate or its chain uses another origin. | Select **Review addresses** and approve it if you recognize it. |
+| **Server unreachable** | The connection failed or timed out. | From the agent host, check DNS, the firewall, and the server. |
+| **Address refused for safety** | The name resolves to a loopback, link-local, or cloud metadata address. | Correct the DNS record or remove the origin. |
+| **Server sent a redirect** | Redirects are never followed. | Publish the response at the address in the certificate. |
+| **Server returned an error** | An approved address answered with an HTTP error. | Check that the CRL or OCSP service is published at this address. If IIS serves an AD CS delta CRL, [allow the `+` in its name](#ad-cs-delta-crls-on-iis). |
+| **Server certificate not trusted** | The HTTPS certificate of an approved address could not be verified. | Correct that certificate, or install its CA in the trust store of the host. |
+| **Response too large** | The response exceeds 8 MiB. | Use OCSP or a smaller CRL. |
+| **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
+| **Response could not be verified** | The response is malformed, not signed by the issuing CA, or an OCSP response that includes the certificate of the issuing CA. | Check which CA the server publishes for. In the last case, remove that certificate from the OCSP responses or publish a CRL. |
+| **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
+| **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
+| **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
+| **Chain not trusted** | The agent host does not trust the root CA. | Install the root, or list it in `trustAnchorFiles`. |
+| **CA certificates unavailable** | The agent cannot read its trusted CAs, or an intermediate CA is missing. | Check that the files in `trustAnchorFiles` and `intermediateFiles` exist and are readable. |
+| **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
+| **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
+| **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
+| **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock and update the agent, then restart it to start a scan. |
+| **Last check out of date** | The last signed response has expired. | Check that the agent is running and can reach the approved addresses. |
+| **Not checked yet** | No agent has reported a check for this certificate. | Update the agent if it is older, then restart it. It scans its certificates when it starts. |
+| **No reason reported** | The agent is older and does not report reasons. | [Update the agent](../operations.md#upgrade-and-uninstall). |
+
+Results that are unknown, disabled, or out of date never count as a valid
+certificate status.
+
+### Network and trust limits
+
+Revocation checks connect directly to each responder; they do not use proxy environment variables or follow redirects. DNS answers containing loopback, link-local, or cloud metadata addresses are refused, as are responses larger than 8 MiB. Publish a directly reachable HTTP(S) endpoint and allow its origin.
+
+Private addresses are permitted once you approve their origin, because internal
+PKI servers use them. Approve only servers you know.
+
+HTTP(S) base and delta CRLs are supported.
 LDAP-only locations and restricted CRL scopes are unsupported. The agent uses
 Node’s system trust API when available. If system trust is unavailable, supply
 PEM trust anchors. Root trust anchors themselves have no revocation check.
-Upgrade the control plane and console before agents.
+Upgrade the control plane and console before agents. An older agent keeps
+working, but reports neither addresses nor reasons.
 
 Each reported observation is retained as workspace evidence; the inventory shows
 the latest result and, when a check fails, the last verified result. Evidence
 has no separate revocation retention setting and is deleted with the workspace.
 
-For unknown or stale results, check allowed responder origins, network reachability,
-CA trust and published CRL/OCSP validity. Correct the cause and wait for the next
-scan; restart after changing local configuration. A retained revoked finding
-remains visible until a fresh verified result supersedes it.
+#### AD CS delta CRLs on IIS
 
-If IIS returns HTTP 404.11 for an AD CS delta CRL URL containing `+`, allow
-double escaping only on the dedicated CRL publication directory and verify the
-URL from the agent. This relaxes request filtering for that directory.
+By default, IIS refuses the `+` in the name of an AD CS delta CRL with HTTP
+404.11, and certificates checked through that CRL get no result. Set the request
+filtering option `allowDoubleEscaping` to `true` only on the dedicated CRL
+publication directory, then verify the URL from the agent. This relaxes request
+filtering for that directory.
 
 [Agent configuration](../configuration.md) · [Trust distribution and signing-key rotation](../trust-and-key-rotation.md)

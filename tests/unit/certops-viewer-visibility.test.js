@@ -21,6 +21,13 @@ describe("CertOps viewer visibility", () => {
       { outcome: "installed", errorCode: "AGENT_RESULT_FAILED", topologyRedacted: true });
   });
 
+  it("shows why a revocation check has no result, without its address", () => {
+    const shown = { observedRevocationVerdict: "unknown", observedRevocationReason: "responder_unreachable" };
+    assert.deepEqual(viewer.evidenceForViewer({ metadata: shown }).metadata, shown);
+    const metadata = { ...shown, observedRevocationDetail: "ocsp.corp.example refused", observedRevocationEndpoint1: '{"u":"http://ocsp.corp.example"}' };
+    assert.deepEqual(viewer.evidenceForViewer({ metadata }).metadata, { ...shown, topologyRedacted: true });
+  });
+
   it("adds no marker when nothing was hidden", () => {
     const entry = { message: "Agent reported result: succeeded", metadata: { attempt: 1, groups: [{ id: "g1", name: "On call" }] } };
     assert.deepEqual(viewer.jobLogEntryForViewer(entry), entry);

@@ -14,7 +14,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `EMAIL_VERIFIED` and `EMAIL_VERIFICATION_RESENT` record the email-link `method`.
 - `PASSWORD_RESET_REQUESTED` follows email delivery and records `method`. `PASSWORD_RESET_COMPLETED` includes `method` and `two_factor_reset`.
 - `PASSWORD_CHANGED` records an authenticated password change with `via`.
-- `SYSTEM_ADMIN_CHANGED` records the subject user's resulting `is_admin` flag.
+- `SYSTEM_ADMIN_CHANGED` records the subject user's resulting `is_admin` flag. A removal also counts `workspaces_removed`, `workspaces_lowered` and `workspaces_to_review`.
 - `ONBOARDING_STARTED`, `ONBOARDING_COMPLETED`, and `ONBOARDING_RESET` record the onboarding `flow`.
 
 ## Workspaces and membership
@@ -24,7 +24,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `MEMBER_INVITED_OR_UPDATED` records `role`, `email`, `workspace_name`, and `recipient_type`. `INVITE_EMAIL_SENT` confirms delivery was handed to the mail provider and records `role`, `email`, and `workspace_name`.
 - `INVITATION_CANCELLED` records `email`, `role`, `workspace_name`, and `invitation_id`.
 - `WORKSPACE_MEMBERSHIP_ACCEPTED` records `role` and, for automatic setup, `kind`.
-- `MEMBER_ROLE_CHANGED` records `role` and `previous_role`. `MEMBER_REMOVED` records `removed_role` when a membership was deleted.
+- `MEMBER_ROLE_CHANGED` records `role` and `previous_role`. `MEMBER_REMOVED` records `removed_role` when a membership was deleted. Both add `reason: system_admin_revoked` when the person's own access changed because they lost the system admin role. `MEMBER_ROLE_CHANGED` with `reason: system_admin_access_confirmed` and the same `previous_role` means that someone confirmed a system admin's automatic access, so it now stays.
 - `WORKSPACE_ADMIN_RECOVERED` records an owner chosen with the [recovery command](authentication/administration.md#recover-a-workspace-without-an-owner). It has no actor. Metadata includes `role`, `previous_role`, `creator_changed`, `reason` and `via`.
 - `WORKSPACE_ALERT_SETTINGS_UPDATED` records `changed` and optional `contact_groups_changes`. Operator connections use `changed_fields` and can include `contact_group_id`.
 - `ALERT_PREFS_UPDATED` records which account preference keys `changed`.

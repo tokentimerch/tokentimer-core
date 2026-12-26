@@ -123,6 +123,48 @@ describe("Account deletion and workspaces shared with other people", () => {
     }
   });
 
+  it("cancels only the departing account's pending assistant enrollments", async () => {
+    const enrollments = require("../../apps/api/services/operator/enrollments");
+    const first = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
+    const second = await createWorkspace(creator, [[creator, "viewer"], [colleague, "viewer"]]);
+    const issue = async (workspaceId, userId) => {
+      const { grant } = await enrollments.createGrant({
+        workspaceId, userId, name: "Pending assistant", roleCeiling: "viewer",
+        scopes: ["mcp:identity:read"],
+      });
+      return () => enrollments.getGrant({ workspaceId, grantId: grant.id });
+    };
+    const own = await issue(first, creator.id);
+    const other = await issue(second, creator.id);
+    const kept = await issue(first, colleague.id);
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    for (const read of [own, other]) {
+      const grant = await read();
+      expect(grant.status).to.equal("revoked");
+      expect(grant.revokedAt).to.be.ok;
+      expect(grant.revokedBy).to.equal(creator.id);
+    }
+    expect((await kept()).status).to.equal("pending");
+  });
+
+  it("keeps the assistant enrollment when account deletion needs confirmation", async () => {
+    const enrollments = require("../../apps/api/services/operator/enrollments");
+    const workspaceId = await createWorkspace(creator, [[creator, "admin"], [colleague, "viewer"]]);
+    const { grant } = await enrollments.createGrant({
+      workspaceId, userId: creator.id, name: "Unconfirmed deletion", roleCeiling: "viewer",
+      scopes: ["mcp:identity:read"],
+    });
+
+    await deleteAccount(await signIn(creator)).expect(409);
+
+    const saved = await enrollments.getGrant({ workspaceId, grantId: grant.id });
+    expect(saved.status).to.equal("pending");
+    expect(saved.revokedAt).to.equal(null);
+    expect(saved.revokedBy).to.equal(null);
+  });
+
   it("never makes a manager or viewer the creator of a workspace without an admin", async () => {
     const managed = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
     const viewed = await createWorkspace(creator, [[colleague, "viewer"]]);

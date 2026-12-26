@@ -5,6 +5,7 @@
  */
 
 const { syncSsoSystemAdminGrant, hasPersistentSystemAdminAccess, ensureSystemAdminWorkspaceAccess } = require("./system-admin-sync");
+const { lockWorkspaces } = require("../services/systemAdmin");
 
 const ROLE_RANK = {
   admin: 3,
@@ -117,10 +118,13 @@ async function resolveSsoBindings({
   // can use the dashboard and manage tokens without a separate global mapping.
   // Manual system admins and durable SSO admin grants count even when the
   // current login no longer matches an admin mapping (grant-only SSO model).
+  const systemAdminGrants = {};
   if (effectiveSystemAdmin) {
     for (const { id } of await loadAllWorkspaces()) {
-      const existing = grantsByWorkspace.get(id);
-      grantsByWorkspace.set(id, pickHighest(existing, "workspace_manager"));
+      const mapped = grantsByWorkspace.get(id);
+      if (ROLE_RANK[mapped] >= ROLE_RANK.workspace_manager) continue;
+      grantsByWorkspace.set(id, "workspace_manager");
+      systemAdminGrants[id] = mapped ? "raised" : "created";
     }
   }
 
@@ -150,6 +154,8 @@ async function resolveSsoBindings({
     isAdmin,
     effectiveSystemAdmin,
     workspaceGrants,
+    systemAdminGrants,
+    strictSync: strictSync === true,
     revoked,
     matchedGroups: Array.from(new Set(matchedGroups)),
   };
@@ -177,7 +183,18 @@ async function hasAnyWorkspaceMembership(pool, userId) {
  * @param {object} args
  * @param {string} args.providerSlug
  */
-async function applyResolution({
+async function applyResolution(args) {
+  try {
+    return await applyResolutionOnce(args);
+  } catch (error) {
+    // A workspace was deleted meanwhile, or PostgreSQL ended a deadlock. Nothing was
+    // saved, so try once more with all mapped workspaces locked.
+    if (error?.code !== "23503" && error?.code !== "40P01") throw error;
+    return applyResolutionOnce({ ...args, lockAllWorkspaces: true });
+  }
+}
+
+async function applyResolutionOnce({
   pool,
   userId,
   providerSlug,
@@ -185,6 +202,7 @@ async function applyResolution({
   matchedGroups,
   writeAudit,
   logger,
+  lockAllWorkspaces = false,
 }) {
   const slug = providerSlug;
   if (!slug || typeof slug !== "string") {
@@ -225,26 +243,89 @@ async function applyResolution({
     adminRevoked = adminSync.adminRevoked;
     adminRevokeSkippedLastAdmin = adminSync.skippedLastAdmin;
     promotedSystemAdmin = adminSync.isAdmin === true;
+    if (resolution.effectiveSystemAdmin !== true) {
+      // The role may have been given since the mappings were read. Lock first,
+      // so that a change committed meanwhile is visible.
+      await client.query("SELECT is_admin FROM users WHERE id = $1 FOR SHARE", [userId]);
+      promotedSystemAdmin = await hasPersistentSystemAdminAccess(client, userId);
+    }
 
-    if (resolution.workspaceGrants.length > 0) {
-      const wsIds = resolution.workspaceGrants.map((g) => g.workspace_id);
-      const roles = resolution.workspaceGrants.map((g) => g.role);
+    // The role may have been removed since the mappings were read.
+    const origins = resolution.systemAdminGrants || {};
+    const grants = resolution.workspaceGrants.flatMap(({ workspace_id, role }) => {
+      const origin = origins[workspace_id] || null;
+      if (!origin || promotedSystemAdmin) return [{ workspace_id, role, origin }];
+      return origin === "raised" ? [{ workspace_id, role: "viewer", origin: null }] : [];
+    });
+    const wsIds = grants.map((g) => g.workspace_id);
+    const roles = grants.map((g) => g.role);
+    const revokeIds = resolution.revoked.map((r) => r.workspace_id);
+    // Lock only what changes, so that other sign-ins do not wait for each other. Lock it all
+    // at once, with the workspaces that a system admin does not have yet.
+    const lockedIds = await lockWorkspaces(
+      client,
+      `SELECT g.id
+         FROM UNNEST($2::uuid[], $3::text[]) AS g(id, role)
+         LEFT JOIN workspace_memberships m ON m.user_id = $1 AND m.workspace_id = g.id
+        WHERE $5
+           OR m.user_id IS NULL
+           OR (m.role <> g.role
+             AND (m.source = 'sso' OR m.role = 'viewer' OR m.system_admin_grant = 'created'))
+       UNION
+       SELECT UNNEST($4::uuid[])
+       UNION
+       SELECT w.id
+         FROM workspaces w
+        WHERE $6
+          AND NOT EXISTS (
+            SELECT 1 FROM workspace_memberships m
+             WHERE m.user_id = $1 AND m.workspace_id = w.id AND m.role <> 'viewer'
+          )`,
+      [userId, wsIds, roles, revokeIds, lockAllWorkspaces, promotedSystemAdmin],
+    );
+    if (grants.length > 0) {
+      const grantOrigins = grants.map((g) => g.origin);
+      // A group mapping takes over access that so far came from the system admin role.
+      // If the mapping now gives Viewer, only that role still justifies Manager. The same
+      // holds for any access without a mapping that strict sync would otherwise remove.
+      await client.query(
+        `UPDATE workspace_memberships m
+            SET source = 'sso', source_provider_slug = $4, system_admin_grant = t.origin
+           FROM UNNEST($2::text[], $3::text[]) AS t(ws_id, origin)
+          WHERE m.user_id = $1 AND m.workspace_id = t.ws_id::uuid
+            AND ((m.system_admin_grant = 'created' AND t.origin IS DISTINCT FROM 'created')
+              OR (m.source = 'sso' AND m.source_provider_slug = $4
+                AND m.role = 'workspace_manager'
+                AND ((m.system_admin_grant = 'raised' AND t.origin IS NULL)
+                  OR (m.system_admin_grant IS NULL AND t.origin = 'raised')
+                  OR ($5 AND m.system_admin_grant IS DISTINCT FROM 'created' AND t.origin = 'created'))))`,
+        [userId, wsIds, grantOrigins, slug, resolution.strictSync === true],
+      );
+      // An existing row is older than this grant, so losing the role restores it. Strict sync
+      // would have removed a row without a mapping, so that one goes away with the role.
       const grantQuery = await client.query(
         `INSERT INTO workspace_memberships
-           (user_id, workspace_id, role, invited_by, source, source_provider_slug)
-         SELECT $1::int, t.ws_id::uuid, t.role, NULL, 'sso', $4::text
-           FROM UNNEST($2::text[], $3::text[]) AS t(ws_id, role)
+           (user_id, workspace_id, role, invited_by, source, source_provider_slug, system_admin_grant)
+         SELECT $1::int, t.ws_id::uuid, t.role, NULL, 'sso', $4::text, t.origin
+           FROM UNNEST($2::text[], $3::text[], $5::text[]) AS t(ws_id, role, origin)
+           -- A workspace can be deleted after the mappings were read.
+           JOIN workspaces w ON w.id = t.ws_id::uuid
          ON CONFLICT (user_id, workspace_id) DO UPDATE
            SET role = EXCLUDED.role,
                source = 'sso',
-               source_provider_slug = EXCLUDED.source_provider_slug
+               source_provider_slug = EXCLUDED.source_provider_slug,
+               system_admin_grant = CASE
+                 WHEN EXCLUDED.system_admin_grant IS NOT NULL
+                   AND workspace_memberships.role = 'viewer'
+                   THEN CASE WHEN $6 THEN EXCLUDED.system_admin_grant ELSE 'raised' END
+               END
            WHERE (
              workspace_memberships.source = 'sso'
              AND workspace_memberships.source_provider_slug = $4
              AND workspace_memberships.role IS DISTINCT FROM EXCLUDED.role
            )
          RETURNING workspace_id, role AS new_role, xmax = 0 AS inserted`,
-        [userId, wsIds, roles, slug],
+        [userId, wsIds, roles, slug, grantOrigins, resolution.strictSync === true],
       );
       for (const row of grantQuery.rows) {
         appliedGrants.push({
@@ -255,8 +336,7 @@ async function applyResolution({
       }
     }
 
-    if (resolution.revoked.length > 0) {
-      const revokeIds = resolution.revoked.map((r) => r.workspace_id);
+    if (revokeIds.length > 0) {
       const del = await client.query(
         `DELETE FROM workspace_memberships
           WHERE user_id = $1
@@ -274,7 +354,8 @@ async function applyResolution({
       }
     }
 
-    if (promotedSystemAdmin) await ensureSystemAdminWorkspaceAccess(client, userId);
+    // The sign-in ends with the same call for a workspace created after the lock.
+    if (promotedSystemAdmin) await ensureSystemAdminWorkspaceAccess(client, userId, lockedIds);
     await client.query("COMMIT");
   } catch (err) {
     try {
