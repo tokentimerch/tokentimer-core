@@ -1,6 +1,7 @@
 import pg from "pg";
 import fs from "fs";
 import { createRequire } from "module";
+import { recordConnectionFailure } from "./failure-metadata.js";
 
 const require = createRequire(import.meta.url);
 try {
@@ -49,7 +50,10 @@ export const pool = new Pool({
 });
 
 export async function withClient(fn) {
-  const client = await pool.connect();
+  const client = await pool.connect().catch((error) => {
+    recordConnectionFailure(error);
+    throw error;
+  });
   try {
     return await fn(client);
   } finally {

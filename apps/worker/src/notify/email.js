@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "url";
+import { failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 import { sanitizeAutoSyncLocation } from "../shared/autoSyncLocation.js";
@@ -121,7 +122,7 @@ async function getDbSmtpConfig() {
     _dbSmtpCacheTime = now;
     return null;
   } catch (e) {
-    logger.warn("Failed to read SMTP config from DB:", e.message);
+    logger.warn("Failed to read SMTP config from DB", failureMetadata(e));
     return null;
   }
 }
@@ -455,7 +456,7 @@ function getLogoBuffer() {
         return buffer;
       }
     } catch (_err) {
-      logger.warn("File operation failed", { error: _err.message });
+      logger.warn("File operation failed", failureMetadata(_err));
     }
   }
 
@@ -500,7 +501,7 @@ function parseList(value) {
           return parsed.map((s) => String(s).trim()).filter(Boolean);
         }
       } catch (_err) {
-        logger.debug("Parse failed", { error: _err.message });
+        logger.debug("Parse failed", failureMetadata(_err));
       }
     }
     // Support comma, semicolon, whitespace and newlines as separators
@@ -689,9 +690,7 @@ export async function sendEmailNotification({
         }),
       );
     } catch (_err) {
-      logger.debug("Non-critical operation failed", {
-        error: _err.message,
-      });
+      logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
   }
   // FROM_EMAIL is only safe to force onto the From header in single-account
@@ -764,15 +763,11 @@ export async function sendEmailNotification({
               JSON.stringify({
                 level: "INFO",
                 message: "email-send-succeeded",
-                to,
-                subject,
                 accountIndex: i + 1,
               }),
             );
           } catch (_err) {
-            logger.debug("Non-critical operation failed", {
-              error: _err.message,
-            });
+            logger.debug("Non-critical operation failed", failureMetadata(_err));
           }
           return { success: true };
         }
@@ -790,16 +785,11 @@ export async function sendEmailNotification({
               error: responseIndicatesRateLimit
                 ? `Email rate limit reached. Please try again later or contact ${getSupportEmail()} if this persists.`
                 : `Email service temporarily unavailable. Please try again later or contact ${getSupportEmail()} if this persists.`,
-              providerError: raw,
-              to,
-              subject,
               accountIndex: i + 1,
             }),
           );
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         last = {
           success: false,
@@ -837,16 +827,12 @@ export async function sendEmailNotification({
               message: "email-send-failed",
               code,
               error,
-              providerError: raw,
-              to,
-              subject,
               accountIndex: i + 1,
+              ...failureMetadata(e),
             }),
           );
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         last = { success: false, error, code, providerError: raw };
         // try next account
@@ -892,15 +878,11 @@ export async function sendEmailNotification({
                   JSON.stringify({
                     level: "INFO",
                     message: "email-send-succeeded",
-                    to,
-                    subject,
                     source: "database",
                   }),
                 );
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               return { success: true };
             }
@@ -927,16 +909,12 @@ export async function sendEmailNotification({
                   message: "email-send-failed",
                   code,
                   error,
-                  providerError: raw,
-                  to,
-                  subject,
                   source: "database",
+                  ...failureMetadata(e),
                 }),
               );
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
             last = { success: false, error, code, providerError: raw };
           }
@@ -946,7 +924,7 @@ export async function sendEmailNotification({
         if (dbErr?.code === OUTBOUND_POLICY_DENIED && !last) {
           return { success: false, code: OUTBOUND_POLICY_DENIED, error: "SMTP destination is blocked by the outbound policy" };
         }
-        logger.warn("DB SMTP fallback failed:", dbErr.message);
+        logger.warn("DB SMTP fallback failed", failureMetadata(dbErr));
       }
     }
 

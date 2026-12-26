@@ -2396,6 +2396,12 @@ router.post(
         });
       }
 
+      logger.info("Manual endpoint health status saved", {
+        monitorId: domain.id,
+        workspaceId: req.workspace.id,
+        status,
+        statusCode,
+      });
       res.json({
         status,
         statusCode,
@@ -2404,7 +2410,11 @@ router.post(
         checkedAt: new Date().toISOString(),
       });
     } catch (e) {
-      logger.error("Endpoint health check error", { error: e.message });
+      logger.error("Endpoint health check error", {
+        monitorId: req.params.domainId,
+        workspaceId: req.workspace.id,
+        errorCode: e?.code,
+      });
       res.status(500).json({ error: "Health check failed" });
     }
   },

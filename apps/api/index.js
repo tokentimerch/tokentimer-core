@@ -706,6 +706,7 @@ app.post(
         });
       }
       const workspaceId = updated.rows[0].workspace_id;
+      logger.info("Alert channel retry queued", { alertId, workspaceId, channel });
       await resolveRequeuedNotifications([
         { id: alertId, workspace_id: workspaceId },
       ]);

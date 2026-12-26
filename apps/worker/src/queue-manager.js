@@ -7,7 +7,8 @@ import {
   gRunnerUp,
   pushMetrics,
 } from "./metrics.js";
-import { logger } from "./logger.js";
+import { failureMetadata } from "./failure-metadata.js";
+import { logger, runWorkerJob } from "./logger.js";
 import {
   computeDaysLeft,
   findThresholdWindow,
@@ -163,14 +164,18 @@ const shutdown = async (signal) => {
       JSON.stringify({
         level: "ERROR",
         message: "queue-manager-shutdown-error",
-        error: err.message,
+        ...failureMetadata(err),
       }),
     );
   }
   process.exit(0);
 };
 
-export async function queueDiscoveryJob({ closePool = true } = {}) {
+export function queueDiscoveryJob(options) {
+  return runWorkerJob("alert-discovery", () => discoverAlerts(options));
+}
+
+async function discoverAlerts({ closePool = true } = {}) {
   const startedAt = Date.now();
   let scanned = 0,
     queued = 0,
@@ -272,7 +277,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
           );
         }
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
 
       const assignedIds = assignedIdsFromRow(t.assigned_ids);
@@ -403,9 +408,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
                   },
                 });
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               updated++;
             }
@@ -462,9 +465,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
             },
           });
         } catch (_err) {
-          logger.debug("Non-critical operation failed", {
-            error: _err.message,
-          });
+          logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
         continue;
       }
@@ -498,6 +499,10 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
       }
 
       queued++;
+      logger.info("Alert queued", {
+        alertId: queuedAlert.rows[0].id,
+        workspaceId: t.workspace_id,
+      });
       await writeAudit(client, {
         subjectUserId: ownerUserId,
         action: "ALERT_QUEUED",
@@ -554,13 +559,13 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
       gRunnerUp.labels("queue-manager").set(1);
     });
   } catch (_err) {
-    logger.warn("DB operation failed", { error: _err.message });
+    logger.warn("DB operation failed", failureMetadata(_err));
   }
 
   try {
     await pushMetrics("queue-manager");
   } catch (_err) {
-    logger.warn("DB operation failed", { error: _err.message });
+    logger.warn("DB operation failed", failureMetadata(_err));
   }
 
   // Only close pool for one-shot execution. Long-running runners keep it open.
@@ -572,7 +577,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
         JSON.stringify({
           level: "ERROR",
           message: "queue-manager-pool-end-error",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
@@ -585,15 +590,7 @@ if (isNodeEntrypoint(import.meta.url)) {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  queueDiscoveryJob().catch(async (e) => {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "queue-discovery-error",
-        error: e.message,
-        stack: e.stack,
-      }),
-    );
+  queueDiscoveryJob().catch(async () => {
     try {
       if (!isShuttingDown) {
         await pool.end();
@@ -603,7 +600,7 @@ if (isNodeEntrypoint(import.meta.url)) {
         JSON.stringify({
           level: "ERROR",
           message: "queue-discovery-error-cleanup-failed",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }

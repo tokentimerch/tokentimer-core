@@ -79,13 +79,11 @@ function workerBootFailure(result, output) {
     return "did not complete";
   if (MISSING_MODULE_RE.test(output) || RUNTIME_FAILURE_RE.test(output))
     return "failed runtime startup";
-  if (
-    result.status !== 0 &&
-    !(
-      /\bECONNREFUSED\b/.test(output) &&
-      /pg-pool|\/apps\/worker\/src\/db\.js/.test(output)
-    )
-  ) {
+  const failures = output.split(/\r?\n/).filter(line => line.includes("Worker run failed"));
+  const refused = failures.length
+    ? failures.every(line => /"failureCode":"DB_CONNECTION_REFUSED"/.test(line))
+    : /\bECONNREFUSED\b/.test(output) && /pg-pool|\/apps\/worker\/src\/db\.js/.test(output);
+  if (result.status !== 0 && !(result.status === 1 && refused)) {
     return `exited ${result.status} without the expected PostgreSQL refusal`;
   }
   return null;
@@ -96,6 +94,12 @@ function bootWorker(image) {
   for (const entry of WORKER_IMAGE_ENTRYPOINTS) {
     console.log(`boot-published-images: worker ${image} ${entry}`);
     const { result, output } = runContainer(image, [
+      "--network",
+      "none",
+      "-e",
+      "DB_HOST=127.0.0.1",
+      "-e",
+      "DB_PORT=1",
       "--entrypoint",
       "node",
       image,

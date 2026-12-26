@@ -378,6 +378,33 @@ describe("opNotifications helpers (worker, ESM)", () => {
       );
     });
 
+    it("logs a failed incident email without its recipient or error text", async (t) => {
+      const mod = await importFresh(
+        "apps/worker/src/shared/opNotifications.js",
+      );
+      const { logger } = await import("../../apps/worker/src/logger.js");
+      const warn = t.mock.method(logger, "warn", () => {});
+      await mod.sendOperationalIncidentEmail(
+        emailClient().client,
+        params,
+        async ({ to }) => ({
+          success: false,
+          code: "SMTP_ERROR",
+          error: `550 no such user ${to}`,
+        }),
+      );
+      expect(warn.mock.calls.map((call) => call.arguments)).to.deep.equal([
+        [
+          "Operational incident email send failed",
+          {
+            errorCode: "SMTP_ERROR",
+            workspaceId: "ws-1",
+            notificationId: "notif-1",
+          },
+        ],
+      ]);
+    });
+
     it("includes only an in-workspace token owner, keeps admins, and deduplicates recipients", async () => {
       const mod = await importFresh(
         "apps/worker/src/shared/opNotifications.js",

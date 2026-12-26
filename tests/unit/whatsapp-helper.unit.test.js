@@ -20,6 +20,7 @@ describe("WhatsApp helper unit coverage", () => {
   let axios;
   let loggerModule;
   let sendWhatsApp;
+  let setWhatsAppHttpPostOverride;
   let originalEnv;
   let originalPost;
   let originalInfo;
@@ -50,7 +51,7 @@ describe("WhatsApp helper unit coverage", () => {
     originalDbQuery = dbPool.query;
     dbPool.query = async () => ({ rows: [] });
     // Isolate the module's credential cache from other notifier suites.
-    ({ sendWhatsApp } = await import(
+    ({ sendWhatsApp, setWhatsAppHttpPostOverride } = await import(
       `${pathToFileURL(workerModulePath).href}?test=${require("node:crypto").randomUUID()}`
     ));
     axios.post = async () => {
@@ -102,6 +103,31 @@ describe("WhatsApp helper unit coverage", () => {
     expect(result).to.deep.include({
       success: false,
       code: "INVALID_RECIPIENT",
+    });
+  });
+
+  it("logs the cause of a failed request without its message or recipient", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.TWILIO_ACCOUNT_SID = "sid";
+    process.env.TWILIO_AUTH_TOKEN = "token";
+    process.env.TWILIO_WHATSAPP_FROM = "+14155559999";
+    const lines = [];
+    loggerModule.logger.error = (line) => lines.push(line);
+    setWhatsAppHttpPostOverride(async () => {
+      throw Object.assign(new Error("timeout for +14155550100"), {
+        code: "ECONNABORTED",
+      });
+    });
+    const result = await sendWhatsApp({ to: "+14155550100", body: "hello" });
+    expect(result).to.include({ success: false, code: "SEND_ERROR" });
+    expect(lines).to.have.length(1);
+    expect(JSON.parse(lines[0])).to.deep.equal({
+      level: "ERROR",
+      message: "whatsapp-send-failed",
+      to: "***0100",
+      provider: "twilio",
+      errorType: "Error",
+      errorCode: "ECONNABORTED",
     });
   });
 

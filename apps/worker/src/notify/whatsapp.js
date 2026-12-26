@@ -1,6 +1,7 @@
 import { assertOutboundUrl, getNetworkConfig } from "@tokentimer/config/network";
 import axios from "axios";
 import crypto from "node:crypto";
+import { failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 
@@ -121,7 +122,7 @@ export async function sendWhatsApp({
         }),
       );
     } catch (_err) {
-      logger.warn("WhatsApp operation failed", { error: _err.message });
+      logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
     return { success: true, messageSid: "DRY_RUN_SID" };
   }
@@ -161,7 +162,7 @@ export async function sendWhatsApp({
           try {
             params.append("ContentVariables", JSON.stringify(contentVariables));
           } catch (_err) {
-            logger.warn("Network call failed", { error: _err.message });
+            logger.warn("Network call failed", failureMetadata(_err));
           }
         }
       } else {
@@ -212,11 +213,10 @@ export async function sendWhatsApp({
       try {
         logger.debug("whatsapp-send-attempt-failed", {
           status,
-          errorCode,
-          errorMsg,
+          errorCode: Number.isSafeInteger(errorCode) ? errorCode : undefined,
         });
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
       return {
         ok: false,
@@ -227,7 +227,7 @@ export async function sendWhatsApp({
         result: {
           success: false,
           error: errorMsg,
-          code: errorCode ? String(errorCode) : `HTTP_${status}`,
+          code: /^\d+$/.test(String(errorCode)) ? String(errorCode) : `HTTP_${status}`,
           providerError: data,
         },
       };
@@ -269,7 +269,7 @@ export async function sendWhatsApp({
           }),
         );
       } catch (_err) {
-        logger.warn("WhatsApp operation failed", { error: _err.message });
+        logger.warn("WhatsApp operation failed", failureMetadata(_err));
       }
       return attempted.result;
     }
@@ -281,17 +281,24 @@ export async function sendWhatsApp({
           message: "whatsapp-send-failed",
           to: maskPhone(toAddr),
           provider: "twilio",
-          errorCode: attempted.errorCode,
-          error: attempted.errorMsg,
+          errorCode: Number.isSafeInteger(attempted.errorCode) ? attempted.errorCode : undefined,
           status: attempted.status,
-          response: attempted.data,
         }),
       );
     } catch (_err) {
-      logger.warn("WhatsApp operation failed", { error: _err.message });
+      logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
     return attempted.result;
   } catch (e) {
+    logger.error(
+      JSON.stringify({
+        level: "ERROR",
+        message: "whatsapp-send-failed",
+        to: maskPhone(to),
+        provider: "twilio",
+        ...failureMetadata(e),
+      }),
+    );
     const raw = String(e?.message || "").trim();
     return { success: false, error: raw || "SEND_ERROR", code: "SEND_ERROR" };
   }
