@@ -282,7 +282,7 @@ integrations:
     notes: The inventory client uses the server default REST API version, which may change.
     sdks:
       - name: axios
-        version: 1.22.0
+        version: 1.23.0
         location: apps/api/package.json
     sources:
       - url: https://docs.github.com/en/rest/about-the-rest-api/api-versions
@@ -306,7 +306,7 @@ integrations:
     auth_method: GitLab token
     sdks:
       - name: axios
-        version: 1.22.0
+        version: 1.23.0
         location: apps/api/package.json
     sources:
       - url: https://docs.gitlab.com/api/rest/

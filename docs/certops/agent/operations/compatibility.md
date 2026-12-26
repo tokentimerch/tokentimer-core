@@ -55,7 +55,7 @@ matrix may work but are not covered by CI or release sign-off.
 |---|---|---|
 | Node.js | `>= 22.0.0, < 25.0.0` | Even-numbered Active LTS lines only (22, 24); odd/Current releases are not release-tested. |
 | Certbot | `2.x` (tested against the latest `2.x` release at release time) | `--manual` + `--csr` mode only; snap and pip installs both exercised in CI. |
-| acme.sh | Latest tagged release at release time (pinned commit recorded in CI config) | Uses the shipped `dns_certops` dnsapi hook; requires acme.sh's own `dnsapi` loading support (stable across acme.sh releases). |
+| acme.sh | `3.1.2` pinned in CI | Uses the shipped `dns_certops` hook. Check [state path requirements](../dns/configuration.md) before changing client versions. |
 | Operating system | Linux with systemd | `install-agent.sh` requires systemd. For other init systems, use the documented self-supervised process. Use `install-agent.sh --dry-run` to preview changes. See [platform qualification](../../../PLATFORM_QUALIFICATION.md#agent-installation-and-enrollment) for verified environments and workflows. |
 | Operating system (Windows) | Windows Server, build >= 14393 (2016) or later | `install-agent.ps1` refuses older builds; see the [Windows build-number floor](../windows-runtime.md). Server 2019, 2022 and 2025 are verified. Other eligible builds and Windows desktop editions require independent verification. |
 | DNS provider APIs | See `src/dns/providers/*.js`; each provider module documents the API version/date it was implemented against | Re-verified when a provider's upstream API has a breaking change. |
