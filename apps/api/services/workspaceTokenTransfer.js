@@ -360,13 +360,15 @@ async function transferTokenAssociations(
   // The credential and its expiry reminder belong to the same workspace.
   // Refuse the whole selection before changing any associations.
   const tracked = await client.query(
-    `SELECT 1 FROM workspace_automation_tokens
-      WHERE workspace_id = $1 AND inventory_token_id = ANY($2::int[]) LIMIT 1`,
+    `SELECT DISTINCT inventory_token_id FROM workspace_automation_tokens
+      WHERE workspace_id = $1 AND inventory_token_id = ANY($2::int[])
+      ORDER BY inventory_token_id`,
     [fromWorkspaceId, tokenIds],
   );
   if (tracked.rowCount) {
     throw new TransferAssociationConflictError(
       "Deselect automation token expiry records before transferring items.",
+      tracked.rows.map(({ inventory_token_id: tokenId }) => ({ code: "AUTOMATION_TOKEN_EXPIRY", tokenId })),
     );
   }
 

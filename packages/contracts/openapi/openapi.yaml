@@ -3563,9 +3563,10 @@ paths:
         administers. The same transaction remaps contact-group join rows
         (same destination id, else same group name, else dropped), moves
         linked endpoint monitors, and moves linked managed certificates
-        plus their targets, instances, jobs, and evidence. Unique collisions
-        in the destination return 409 TRANSFER_CONFLICT and leave the
-        source unchanged.
+        plus their targets, instances, jobs, and evidence. Automation token expiry
+        records must stay in the source workspace. Selecting any of them returns
+        409 TRANSFER_CONFLICT with their tokenId and code AUTOMATION_TOKEN_EXPIRY
+        in details. A conflict in either workspace cancels the entire transfer.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
       requestBody:
@@ -3622,7 +3623,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Destination already has a conflicting managed certificate or job
+          description: The source selection or destination conflicts with the transfer
           content:
             application/json:
               schema:

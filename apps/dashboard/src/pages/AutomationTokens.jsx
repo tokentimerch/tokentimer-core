@@ -4,6 +4,7 @@ import {
   Box,
   Checkbox,
   FormControl,
+  FormHelperText,
   FormLabel,
   HStack,
   Input,
@@ -105,7 +106,16 @@ function WorkspaceTokens({ workspaceId }) {
       setDays('90');
       setScopes(DEFAULT_SCOPES);
       setTrack(true);
-    } catch {
+    } catch (failure) {
+      const { status, data } = failure?.response || {};
+      if (status >= 400 && status < 500 && status !== 408) {
+        setError(
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Token creation was refused. Check the name, scopes and expiry.'
+        );
+        return;
+      }
       setNeedsReload(true);
       setError(
         'Could not confirm token creation. Refresh the list. If the new token is there but you did not receive its secret, revoke it before creating a replacement.'
@@ -217,7 +227,10 @@ function WorkspaceTokens({ workspaceId }) {
                   spacing={4}
                   maxW='40rem'
                 >
-                  <FormControl isRequired>
+                  <FormControl
+                    isRequired
+                    isInvalid={name.length > 0 && invalidName}
+                  >
                     <FormLabel fontSize='sm'>Token name</FormLabel>
                     <Input
                       ref={nameInput}
@@ -226,9 +239,15 @@ function WorkspaceTokens({ workspaceId }) {
                       value={name}
                       onChange={event => setName(event.target.value)}
                     />
-                    <Text color={muted} fontSize='xs'>
-                      3 to 100 characters
-                    </Text>
+                    <FormHelperText
+                      color={muted}
+                      fontSize='xs'
+                      aria-live='polite'
+                    >
+                      {name.length > 0 && invalidName
+                        ? `Use 3 to 100 characters. Current length: ${nameLength}.`
+                        : '3 to 100 characters'}
+                    </FormHelperText>
                   </FormControl>
                   <FormControl isRequired>
                     <FormLabel fontSize='sm'>Expires in (days)</FormLabel>
