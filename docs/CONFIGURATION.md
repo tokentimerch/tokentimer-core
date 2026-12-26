@@ -104,10 +104,8 @@ the origins users and integrations actually use in the browser.
 | `DB_PASSWORD`           | PostgreSQL password                     | `password` (dev fallback), `required` (prod) | API, worker |
 | `DB_SSL`                | DB SSL mode (`require` or `verify`)     | `unset (disabled)`                           | API, worker |
 | `PGSSLROOTCERT`         | Path to CA cert for DB SSL verify mode  | `unset`                                      | API, worker |
-| `DB_POOL_MAX`           | Max DB pool connections                 | `10`                                         | API, worker |
-| `DB_POOL_MIN`           | Min DB pool connections                 | `2`                                          | API, worker |
-| `DB_POOL_IDLE_TIMEOUT`  | Idle connection timeout (ms)            | `30000`                                      | API, worker |
-| `DB_CONNECTION_TIMEOUT` | DB connection timeout (ms)              | `5000`                                       | API, worker |
+
+Each API or worker process uses up to 10 database connections. Idle connections close after 30 seconds, with the API retaining up to two idle connections. Connection attempts time out after 30 seconds for the API and 10 seconds for the worker. `DB_POOL_MAX`, `DB_POOL_MIN`, `DB_POOL_IDLE_TIMEOUT` and `DB_CONNECTION_TIMEOUT` have no effect.
 
 ## Authentication and security
 
