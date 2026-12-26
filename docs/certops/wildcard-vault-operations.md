@@ -149,42 +149,54 @@ upload it to a ticket, support request or evidence store.
 
 ### Recover a consumer
 
-For `material_binding_uncertain` or `orphaned_unknown_effect`, first repair the
-actual certificate/key files and, for service delivery, the configured service
-and listeners. Then run reconciliation as the agent account, replacing
-`<bindingId>` with the consumer binding UUID:
+For `material_binding_uncertain` or `orphaned_unknown_effect`, inspect the
+destination and repair any affected files, service or listeners. Copy **Consumer ID**
+from **Distribution**. Run the local check under the agent account.
 
 ```sh
 sudo -u tokentimer-agent env TOKENTIMER_AGENT_CONFIG_DIR=/opt/tokentimer-agent/state \
-  node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js <bindingId>
+  node /opt/tokentimer-agent/app/bin/reconcile-material-binding.js <consumerId>
 ```
 
-On Windows, the agent account is SYSTEM. In Windows PowerShell as administrator,
-run the command through a temporary scheduled task. This example uses the package
-with bundled Node.js:
+For the [generic Windows archive](agent/windows/setup.md), use elevated Windows
+PowerShell. Verify the machine-wide Node.js and protected installation paths first.
+The temporary task runs as SYSTEM.
 
 ```powershell
-$id = '<bindingId>'
-$root = 'C:\Program Files\TokenTimerAgent'
-$node = "$root\app\runtime\amd64\node.exe"
-$out = [IO.Path]::GetTempFileName()
+$id = [guid]'<consumerId>'
+$root = 'C:\ProgramData\TokenTimerAgent'
+$node = 'C:\Program Files\nodejs\node.exe'
+$name = "TokenTimerRecovery-$([guid]::NewGuid())"
+$out = "$root\state\$name.log"
 $run = "set TOKENTIMER_AGENT_CONFIG_DIR=$root\state&& `"$node`" `"$root\app\bin\reconcile-material-binding.js`" $id > `"$out`" 2>&1"
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/d /s /c `"$run`""
-Register-ScheduledTask TokenTimerRecovery -Action $action -User SYSTEM -RunLevel Highest | Start-ScheduledTask
-do { Start-Sleep 2 } while ((Get-ScheduledTaskInfo TokenTimerRecovery).LastTaskResult -in 267009, 267011)
-Unregister-ScheduledTask TokenTimerRecovery -Confirm:$false
-Get-Content $out
+Register-ScheduledTask -TaskName $name -Action $action -User SYSTEM -RunLevel Highest | Out-Null
+try {
+  Start-ScheduledTask -TaskName $name
+  $limit = (Get-Date).AddMinutes(2)
+  do {
+    Start-Sleep -Seconds 2
+    if ((Get-Date) -gt $limit) { throw 'Check task and agent state before retrying.' }
+  } while ((Get-ScheduledTaskInfo -TaskName $name).LastTaskResult -in 267009, 267011)
+  Get-Content -LiteralPath $out
+} finally {
+  Unregister-ScheduledTask -TaskName $name -Confirm:$false
+}
 ```
 
-With the generic archive, set `$root = 'C:\ProgramData\TokenTimerAgent'` and
-`$node = (Get-Command node.exe).Source`.
+For the Windows Certificate Store without IIS, `"installed":false` means the
+local check found neither certificate nor key. It only releases the destination.
 
-This checks local files/listeners and clears the local uncertain marker. For the
-Windows Certificate Store without IIS, `"installed":false` means that the failed
-import wrote nothing and the destination is available again. It stays blocked when
-a certificate or private key remains, or when Windows cannot confirm the result.
-It does not update server verification. Retry the original deployment job,
-then resume the rollout. Fresh, accepted deployment evidence is still required.
+- Upgrade the API and agent, then choose **Request read-only reconciliation** in
+  **Distribution**. Have another authorized operator approve it. A successful
+  absence check clears the original hold. Retry and resume, or request a new
+  rollout with a valid version if retries are unavailable. Installation still
+  requires fresh evidence.
+- Older inspections can return `material_windows_import_failed` after local
+  release. Repeat the inspection after upgrading.
+- For `material_windows_verify_failed`, stop concurrent work and confirm the
+  service account. If a key remains, contact support with the job ID. Never
+  delete a key that another certificate may use.
 
 ### Recover after an agent crash
 

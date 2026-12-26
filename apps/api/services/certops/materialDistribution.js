@@ -437,6 +437,9 @@ async function consumerMatrix({ client, workspaceId, groupId, groupIds }) {
       'stagingJobId',d.staging_job_id,'stagingReceipt',d.staging_receipt,
       'observedFingerprint',d.observed_fingerprint_sha256,'observedValidTo',d.observed_valid_to,'observedAt',d.observed_at,
       'rolloutId',r.id,'rolloutState',r.state,'rolloutRequestJobId',r.approval_job_id)
+      || CASE WHEN j.needs_operator_reconciliation IS FALSE AND j.result_metadata->>'reconciliationJobId' IS NOT NULL
+          AND j.result_metadata->>'reconciliationProofKind'='absent'
+        THEN jsonb_build_object('reconciliationProofKind','absent') ELSE '{}'::jsonb END
       FROM certops_consumer_deployments d JOIN certops_distribution_rollouts r ON r.workspace_id=d.workspace_id AND r.id=d.rollout_id
       LEFT JOIN certificate_jobs j ON j.workspace_id=d.workspace_id AND j.id=COALESCE(d.job_id,d.staging_job_id)
       WHERE d.workspace_id=b.workspace_id AND d.binding_id=b.id ORDER BY r.generation DESC LIMIT 1) AS latest_deployment

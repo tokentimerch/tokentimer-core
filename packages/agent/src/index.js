@@ -2631,7 +2631,9 @@ async function executeJob({
       return {status:"succeeded",reconciliationReceipt:{schemaVersion:1,workspaceId:job.workspaceId,
         originalJobId:scope.originalJobId,groupId:scope.intent.groupId,
         bindingId:observed.bindingId,materialVersionId:scope.intent.materialVersionId,generation:observed.generation,
-        fingerprintSha256:observed.fingerprintSha256,proofKind:scope.intent.preparationOnly===true?"staged":"deployed",observedAt:new Date().toISOString()}};
+        fingerprintSha256:observed.fingerprintSha256,
+        proofKind:observed.installed === false ? "absent" : scope.intent.preparationOnly === true ? "staged" : "deployed",
+        observedAt:new Date().toISOString()}};
     }catch(error){return {status:"blocked",errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_reconciliation_failed"};}
   }
 
