@@ -5486,6 +5486,7 @@
       "tests/e2e/helpers/certops-windows-cli-oplock.js",
       "tests/e2e/helpers/certops-windows-cli-oplock-driver.ps1",
       "tests/e2e/helpers/certops-windows-cli-oplock-launcher.ps1",
+      "tests/e2e/helpers/certops-windows-installed-paths.js",
       "packages/agent/src/windows-cert-store/index.js",
       "packages/agent/src/windows-key-survivors/index.js",
       "packages/agent/src/issuers/chain-helper.js"
