@@ -22,6 +22,7 @@ import {
 } from '@chakra-ui/react';
 import { FiHelpCircle, FiPlus, FiTrash2 } from 'react-icons/fi';
 import { sanitizeFilterRules } from '../FilterRulesEditor';
+import { ROTATION_DATE_LABELS } from '../../utils/vaultRotation.js';
 
 const MODES = [
   {
@@ -294,11 +295,6 @@ export function vaultScanInclude(mode, includePKI, rules) {
   };
 }
 
-const ROTATION_DATE_LABELS = {
-  'custom_metadata.last_rotated_at': 'Last recorded rotation',
-  updated_time: 'KV version created',
-};
-
 export function VaultRotationRules({
   rules,
   onChange,
@@ -411,16 +407,20 @@ export function VaultRotationRules({
         </SimpleGrid>
       ))}
       <Box fontSize='xs' color={helpTextColor} overflowWrap='anywhere'>
-        <Text>The first matching prefix wins.</Text>
         <Text>
-          KV version created uses <Code fontSize='inherit'>updated_time</Code>.
-          Editing any field in the secret changes this date, even if the
-          credential stays the same.
+          The first matching prefix wins. Add specific prefixes first.
+        </Text>
+        <Text>
+          KV version created uses the current version’s creation date. Writing a
+          new version changes this date even if the credential stays the same.
+          Metadata edits alone keep the date.
         </Text>
         <Text>
           To track actual rotations, choose Last recorded rotation and set{' '}
           <Code fontSize='inherit'>custom_metadata.last_rotated_at</Code> each
-          time you rotate the credential.
+          time you rotate the credential. Use YYYY-MM-DD or an ISO 8601
+          timestamp with seconds and a time zone. Future dates are invalid.
+          TokenTimer uses the UTC date.
         </Text>
       </Box>
     </VStack>

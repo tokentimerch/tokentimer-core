@@ -27,6 +27,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Vault and OpenBao rotation deadlines.** Metadata-only edits no longer postpone a deadline based on **KV version created**. **Operator action:** rescan and review [rotation rules](docs/configuration/vault.md#rotation-rules) before reimporting. Corrected deadlines can be earlier.
+- Reimporting an asset preserves its description, contacts, use, cost and renewal details when the scan supplies no replacement.
 - After a long outage, an agent with many undelivered job results no longer loads all of them into memory, which could stop it before it delivered them.
 - The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)
 - On a server with many PowerShell modules, Windows agent commands no longer exceed their time limit. They load only the modules of Windows itself, never those of a user or another product.

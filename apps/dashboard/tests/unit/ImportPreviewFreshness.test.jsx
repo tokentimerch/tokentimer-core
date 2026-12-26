@@ -202,10 +202,10 @@ describe('Import preview freshness', () => {
     const rules = screen.getByRole('group', { name: 'Rules by path prefix' });
     expect(rules).toBeInTheDocument();
     expect(rules).toHaveTextContent(
-      /updated_time.*even if the credential stays the same/
+      /current version’s creation date.*even if the credential stays the same/
     );
     expect(rules).toHaveTextContent(
-      /actual rotations.*custom_metadata\.last_rotated_at/
+      /actual rotations.*custom_metadata\.last_rotated_at.*YYYY-MM-DD.*seconds and a time zone.*UTC/
     );
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
     expect(

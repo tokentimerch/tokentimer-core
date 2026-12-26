@@ -20054,7 +20054,7 @@ components:
         dateSource:
           type: string
           enum: [updated_time, custom_metadata.last_rotated_at]
-          description: updated_time can change when a secret is updated without rotating the credential.
+          description: The updated_time rule uses the creation time of the current KV version. A new version can contain the same credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -20178,7 +20178,7 @@ components:
               enum: [no_rule, missing_date, invalid_date]
         kvRetainedDeadline:
           type: object
-          description: Existing date kept on a rotation import, based on inventory at scan time.
+          description: Existing date kept on a manual or rotation metadata import, based on inventory at scan time.
           required: [date, reason]
           properties:
             date:

@@ -55,12 +55,12 @@ Under **Advanced scan options**, use **Path filters** to add exact paths or pref
 
 ## Rotation rules
 
-In **Apply rotation rules**, set a duration in months and a date source for each path prefix, such as `secret/production`. The preview shows the first matching prefix.
+In **Apply rotation rules**, choose a duration in months and a date source for each prefix. The first matching prefix wins. Add specific paths before broader ones.
 
-- Choose **Last recorded rotation** (`custom_metadata.last_rotated_at`) to track actual rotations. Have your workflow set this date each time it rotates the credential.
-- Choose **KV version created** (`updated_time`) when every new version means a rotation. Editing any field in the secret changes this date, even if the credential stays the same. Metadata-only edits leave it unchanged.
+- **Last recorded rotation** uses `custom_metadata.last_rotated_at`. Set it on rotation using `YYYY-MM-DD` or an ISO 8601 timestamp with seconds and a time zone. Future dates are invalid. TokenTimer uses the UTC date.
+- **KV version created** uses the current version’s creation date. A new version can contain unchanged credentials. Metadata edits alone leave the date intact.
 
-The preview shows **Not recorded** for a missing source date. If the selected date is missing or invalid, TokenTimer keeps the existing deadline or shows **Date needed** if none is known. Manual dates take priority.
+**No matching rotation rule**, **Not recorded** or **Invalid date** keeps a known deadline. Otherwise the preview shows **Date needed**. Dates set in TokenTimer after a Vault or OpenBao import take priority. Check duplicates before importing a manually created asset. Its date can change.
 
 ## Custom auth mount
 
