@@ -182,8 +182,6 @@ class Stack {
       ADMIN_PASSWORD: this.admin.password,
       ADMIN_NAME: "Synthetic administrator",
       ENABLE_METRICS: "false",
-      VITE_API_URL: this.urls.api,
-      VITE_ENVIRONMENT: "",
     };
   }
 
@@ -261,6 +259,18 @@ class Stack {
     );
     const viteCommand = path.join(path.dirname(vite), "bin", "vite.js");
     const site = path.join(this.privateDirectory, "site");
+    // Vite respects NODE_ENV even in build mode. Only the HTTP API needs
+    // development cookies. Pin all public dashboard flags against local .env.
+    const dashboardOptions = {
+      cwd: dashboard,
+      env: {
+        ...baseEnvironment(),
+        NODE_ENV: "production",
+        VITE_API_URL: this.urls.api,
+        VITE_ENVIRONMENT: "",
+        VITE_ONBOARDING_GUIDED_IMPORT_STEPS: "false",
+      },
+    };
 
     this.composeStarted = true;
     this.compose("up", "--detach", "--wait");
@@ -268,9 +278,7 @@ class Stack {
     const build = this.start(
       "build",
       [viteCommand, "build", "--outDir", site, "--emptyOutDir"],
-      {
-        cwd: dashboard,
-      },
+      dashboardOptions,
     );
     await Promise.all([
       this.ready(`${this.urls.api}/health`, api),
@@ -294,7 +302,7 @@ class Stack {
         String(this.ports[2]),
         "--strictPort",
       ],
-      { cwd: dashboard },
+      dashboardOptions,
     );
     await this.ready(this.urls.app, web);
   }

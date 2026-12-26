@@ -352,6 +352,30 @@ describe("accessibility report", () => {
 });
 
 describe("accessibility gate command", () => {
+  it("builds and previews the production dashboard against a local HTTP API", async () => {
+    const stack = new Stack({ portBase: 46000 });
+    const environments = {};
+    stack.ports = [];
+    stack.compose = () => {};
+    stack.ready = async () => {};
+    stack.start = (name, _args, options = {}) => {
+      environments[name] = options.env ?? stack.environment;
+      return { finished: Promise.resolve(0) };
+    };
+    try {
+      await stack.up();
+      assert.equal(environments.api.NODE_ENV, "development");
+      for (const env of [environments.build, environments.dashboard]) {
+        assert.equal(env.NODE_ENV, "production");
+        assert.equal(env.VITE_API_URL, stack.urls.api);
+        assert.equal(env.VITE_ONBOARDING_GUIDED_IMPORT_STEPS, "false");
+        assert.equal(env.DB_PASSWORD, undefined);
+      }
+    } finally {
+      await stack.down();
+    }
+  });
+
   it("isolates Compose projects even for two runs on the same ports", async () => {
     const previous = process.env.COMPOSE_PROJECT_NAME;
     process.env.COMPOSE_PROJECT_NAME = "unrelated-stack";
