@@ -52,7 +52,6 @@ const INHERITED = [
   "LANG",
   "CI",
   "PLAYWRIGHT_BROWSERS_PATH",
-  "COMPOSE_PROJECT_NAME",
   "DOCKER_HOST",
   "DOCKER_CONTEXT",
   "DOCKER_CONFIG",
@@ -149,6 +148,9 @@ class Stack {
     );
     this.children = new Set();
     this.composeStarted = false;
+    // Use the same private project for startup and cleanup, even if a shell
+    // or .env file sets COMPOSE_PROJECT_NAME for the developer's own stack.
+    this.project = `tt-accessibility-${portBase}-${crypto.randomBytes(6).toString("hex")}`;
     const secret = () => crypto.randomBytes(24).toString("hex");
     this.admin = {
       email: "admin@accessibility.test",
@@ -163,7 +165,6 @@ class Stack {
     };
     this.environment = {
       ...baseEnvironment(),
-      A11Y_PORT_BASE: String(portBase),
       NODE_ENV: "development",
       HOST: "127.0.0.1",
       PORT: String(apiPort),
@@ -186,18 +187,25 @@ class Stack {
     };
   }
 
+  composeArgs(...args) {
+    return [
+      "compose",
+      "--project-name",
+      this.project,
+      "-f",
+      composeFile,
+      ...args,
+    ];
+  }
+
   compose(...args) {
-    const result = spawnSync(
-      "docker",
-      ["compose", "-f", composeFile, ...args],
-      {
-        cwd: root,
-        env: this.environment,
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 180000,
-      },
-    );
+    const result = spawnSync("docker", this.composeArgs(...args), {
+      cwd: root,
+      env: this.environment,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 180000,
+    });
     if (result.status !== 0) {
       const reason =
         result.error?.message ??
@@ -255,8 +263,6 @@ class Stack {
     const site = path.join(this.privateDirectory, "site");
 
     this.composeStarted = true;
-    // A previous run that was killed may have left its container.
-    this.compose("down", "--volumes");
     this.compose("up", "--detach", "--wait");
     const api = this.start("api", [path.join(root, "apps", "api", "index.js")]);
     const build = this.start(
@@ -495,4 +501,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { checkGateResult, faultProblem, parseOptions };
+module.exports = { Stack, checkGateResult, faultProblem, parseOptions };

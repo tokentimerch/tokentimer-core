@@ -75,6 +75,30 @@ async function inventoryLoaded({ page, data }) {
   for (const name of data.assets) await shown(assetRow(page, name));
 }
 
+async function searchInventory(t, query) {
+  const { page } = t;
+  await t.goto(inventory(t));
+  await inventoryLoaded(t);
+  await tabTo(page, search(page), "the search field");
+  // The local filter runs before the debounced API search. A scan between
+  // them can measure the table while it fades out for the refresh.
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => {
+      const url = new URL(res.url());
+      return (
+        url.pathname === "/api/tokens" && url.searchParams.get("q") === query
+      );
+    }),
+    page.keyboard.type(query),
+  ]);
+  if (!response.ok())
+    throw new Error(`inventory search failed: ${response.status()}`);
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('[data-tour="token-list"]');
+    return panel && getComputedStyle(panel).opacity === "1";
+  });
+}
+
 const managerNavigation = [
   "Go to dashboard",
   "Expand menu",
@@ -354,12 +378,7 @@ const scenarios = [
     theme: "light",
     viewport: DESKTOP,
     sources: INVENTORY_SOURCES,
-    open: async (t) => {
-      await t.goto(inventory(t));
-      await inventoryLoaded(t);
-      await tabTo(t.page, search(t.page), "the search field");
-      await t.page.keyboard.type("a11y-valid");
-    },
+    open: (t) => searchInventory(t, "a11y-valid"),
     ready: async ({ page, data }) => {
       await shown(assetRow(page, "a11y-valid-api-key"));
       await assetRow(page, data.assets[0]).waitFor({ state: "detached" });
@@ -401,12 +420,7 @@ const scenarios = [
     theme: "light",
     viewport: DESKTOP,
     sources: INVENTORY_SOURCES,
-    open: async (t) => {
-      await t.goto(inventory(t));
-      await inventoryLoaded(t);
-      await tabTo(t.page, search(t.page), "the search field");
-      await t.page.keyboard.type("nothing-has-this-name");
-    },
+    open: (t) => searchInventory(t, "nothing-has-this-name"),
     ready: ({ page }) =>
       shown(
         page.getByText("No matching assets", { exact: true }),

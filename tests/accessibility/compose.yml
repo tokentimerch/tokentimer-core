@@ -1,7 +1,5 @@
-# Disposable PostgreSQL for the dashboard accessibility gate. The service and
-# network names are specific to the gate and the data lives in memory, so the
-# teardown cannot reach the data of another local stack.
-name: tt-accessibility-${A11Y_PORT_BASE:?set by scripts/run-accessibility-gate.cjs}
+# scripts/run-accessibility-gate.cjs assigns a unique Compose project per run.
+# The database lives in memory and is discarded at teardown.
 
 services:
   accessibility-postgres:

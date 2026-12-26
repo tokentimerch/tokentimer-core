@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  Stack,
   checkGateResult,
   faultProblem,
   parseOptions,
@@ -351,6 +352,32 @@ describe("accessibility report", () => {
 });
 
 describe("accessibility gate command", () => {
+  it("isolates Compose projects even for two runs on the same ports", async () => {
+    const previous = process.env.COMPOSE_PROJECT_NAME;
+    process.env.COMPOSE_PROJECT_NAME = "unrelated-stack";
+    const stacks = [];
+    try {
+      for (let i = 0; i < 2; i++) {
+        const stack = new Stack({ portBase: 46000 });
+        stacks.push(stack);
+        assert.equal(stack.environment.COMPOSE_PROJECT_NAME, undefined);
+        const up = stack.composeArgs("up", "--detach");
+        const down = stack.composeArgs("down", "--volumes");
+        assert.deepEqual(up.slice(0, -2), down.slice(0, -2));
+        assert.deepEqual(up.slice(0, 2), ["compose", "--project-name"]);
+        assert.match(up[2], /^tt-accessibility-46000-[a-f0-9]+$/);
+      }
+      assert.notEqual(
+        stacks[0].composeArgs("up")[2],
+        stacks[1].composeArgs("up")[2],
+      );
+    } finally {
+      if (previous === undefined) delete process.env.COMPOSE_PROJECT_NAME;
+      else process.env.COMPOSE_PROJECT_NAME = previous;
+      for (const stack of stacks) await stack.down();
+    }
+  });
+
   it("rejects selections that would check nothing or less than announced", () => {
     assert.equal(parseOptions([]).scenario, undefined);
     assert.throws(
