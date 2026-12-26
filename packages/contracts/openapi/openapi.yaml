@@ -7855,8 +7855,9 @@ paths:
         with sourceCount reporting all historical associations,
         activeSourceCount reporting current managed sources, and locationCount
         reporting the full observation count. Viewer
-        responses omit key, source and deployment references, renewal agent
-        names and the revocation detail. Each source period
+        responses omit key, source and deployment references and targetHostname.
+        Renewal agent identifiers, names, hostnames and revocation detail are
+        null for viewers. topologyRedacted is true when a value was hidden. Each source period
         includes its linked tokenId when a matching token exists. Retiring an
         identity closes periods still pointing to it and releases its managed
         quota; periods already rotated to another identity remain open.
@@ -7998,9 +7999,10 @@ paths:
         without a management period for it. Each contains managedCertificateId,
         source and sourceRef; these candidates do not create history or resume
         automation. An explicit re-add with selected renewal settings starts a
-        new period. Retired identities cannot be re-added. Viewer responses redact
-        deployment and source references and targetHostname, including
-        restartableSources.sourceRef.
+        new period. Retired identities cannot be re-added. Viewer responses omit
+        key, deployment and source references and targetHostname, including
+        restartableSources.sourceRef. Renewal agent identifiers, names, hostnames
+        and revocation detail are null. topologyRedacted is true when a value was hidden.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -9253,7 +9255,11 @@ paths:
       tags: [CertOps]
       summary: List certificate targets
       operationId: listCertOpsTargets
-      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material. For a workspace viewer, name, sourceRef, hostname, url and deploymentReference are null and topologyRedacted is true.
+      description: >-
+        Returns certificate targets such as hosts, endpoints, load balancers or
+        Kubernetes secrets. Targets never hold key material. For a workspace
+        viewer, name, sourceRef, hostname, url, deploymentReference and
+        responsibleAgentId are null. topologyRedacted is true when a value was hidden.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/limitParam"
@@ -9307,6 +9313,13 @@ paths:
                           description: True when names or references were hidden from a viewer. Absent otherwise.
                         targetType:
                           type: string
+                        locationKind:
+                          type: string
+                          nullable: true
+                        responsibleAgentId:
+                          type: string
+                          nullable: true
+                          description: Protocol agent identifier. Null for viewers or targets without an agent.
                         status:
                           type: string
                         source:
@@ -10428,8 +10441,10 @@ paths:
             maxLength: 128
         - in: query
           name: q
-          description: Case-insensitive substring match on job id, subject id, operation,
-            status, and related public job fields (max 128 characters).
+          description: >-
+            Case-insensitive substring match on job id, subject id, operation,
+            source and public certificate or trust anchor fields. Managers and
+            administrators can also search by agent and certificate source reference.
           schema:
             type: string
             maxLength: 128
@@ -17284,6 +17299,18 @@ components:
         expected_identity_unavailable has no intentId or job; transport_unavailable
         has an intentId and no job. queued has an active job and completed has
         a terminal job. Both include intentId.
+    CertOpsJobPendingReason:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+          nullable: true
+          description: Workspace viewers receive a generic explanation for the reason code.
     CertOpsJob:
       type: object
       additionalProperties: false
@@ -17388,6 +17415,40 @@ components:
           type: string
           format: uuid
           nullable: true
+        requestedByConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+        approvedByUserId:
+          type: integer
+          nullable: true
+        approvedByDisplayName:
+          type: string
+          nullable: true
+        approvedAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignedAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        needsOperatorReconciliation:
+          type: boolean
+        reconciliationReason:
+          type: string
+          nullable: true
+        pendingReason:
+          $ref: "#/components/schemas/CertOpsJobPendingReason"
+        claimedByAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        errorMessage:
+          type: string
+          maxLength: 1024
+          nullable: true
+          description: Null for a workspace viewer.
         createdAt:
           type: string
           format: date-time
@@ -17851,6 +17912,31 @@ components:
           type: string
           format: uuid
           nullable: true
+        requestedByConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+        approvedByUserId:
+          type: integer
+          nullable: true
+        approvedByDisplayName:
+          type: string
+          nullable: true
+        approvedAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignedAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        needsOperatorReconciliation:
+          type: boolean
+        reconciliationReason:
+          type: string
+          nullable: true
+        pendingReason:
+          $ref: "#/components/schemas/CertOpsJobPendingReason"
         createdAt:
           type: string
           format: date-time

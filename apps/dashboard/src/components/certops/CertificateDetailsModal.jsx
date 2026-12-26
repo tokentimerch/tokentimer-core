@@ -58,6 +58,7 @@ import RenewalBadge from './RenewalBadge.jsx';
 import RenewalScheduleFacts from './RenewalScheduleFacts.jsx';
 import RenewalPathBadge from './RenewalPathBadge.jsx';
 import { jobSubjectHref } from './certopsResourceLinks.js';
+import { useCertOpsCanManage } from './useCertOps.js';
 import {
   expiryDescriptor,
   AMBIGUOUS_CERTIFICATE_LINK_MESSAGE,
@@ -381,6 +382,7 @@ export default function CertificateDetailsModal({
     primaryButtonProps,
     tokens: modalTokens,
   } = useDashboardModalProps();
+  const canManage = useCertOpsCanManage();
   const editFieldId = useId();
   const [saving, setSaving] = useState(false);
   const [hasObservationHistory, setHasObservationHistory] = useState(false);
@@ -775,17 +777,32 @@ export default function CertificateDetailsModal({
           {ambiguousLink ? (
             <Box mb={4} role='status'>
               <Text fontSize='sm' color='dashboard.modal.muted'>
-                {AMBIGUOUS_CERTIFICATE_LINK_MESSAGE}
+                {canManage
+                  ? AMBIGUOUS_CERTIFICATE_LINK_MESSAGE
+                  : 'This asset is linked to multiple managed certificates.'}
               </Text>
-              <Link
-                as={RouterLink}
-                to={`/certops/certificates${token.workspace_id ? `?workspace=${encodeURIComponent(token.workspace_id)}` : ''}`}
-                fontSize='sm'
-                color='blue.400'
-              >
-                Choose a certificate in Certificate Management
-              </Link>
+              {canManage ? (
+                <Link
+                  as={RouterLink}
+                  to={`/certops/certificates${token.workspace_id ? `?workspace=${encodeURIComponent(token.workspace_id)}` : ''}`}
+                  fontSize='sm'
+                  color='blue.400'
+                >
+                  Choose a certificate in Certificate Management
+                </Link>
+              ) : null}
             </Box>
+          ) : null}
+          {certificate?.topologyRedacted ? (
+            <Text
+              mb={4}
+              fontSize='sm'
+              color='dashboard.modal.muted'
+              role='status'
+            >
+              Server names, paths and agent messages are visible to workspace
+              managers.
+            </Text>
           ) : null}
 
           <Box minW={0}>
@@ -1210,7 +1227,7 @@ export default function CertificateDetailsModal({
                 </Box>
               </Section>
             ) : null}
-            {certificate?.id || identityId ? (
+            {canManage && (certificate?.id || identityId) ? (
               <CertificateDeployments
                 workspaceId={
                   workspaceId || certOps.workspaceId || token.workspace_id

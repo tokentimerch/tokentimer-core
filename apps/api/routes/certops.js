@@ -1011,6 +1011,7 @@ function agentIdFromParams(req, res) {
 function jobListOptionsFromRequest(req) {
   return {
     workspaceId: req.workspace.id,
+    canReadTopology: viewer.canReadTopology(req),
     viewerUserId: req.user?.id,
     limit: req.query.limit,
     offset: req.query.offset,
@@ -3676,7 +3677,7 @@ router.get(
         includeObservedRetired: req.query.includeObservedRetired,
         unmanaged: req.query.unmanaged,
         q: req.query.q,
-        canReadTopology: req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager"),
+        canReadTopology: viewer.canReadTopology(req),
         sort: req.query.sort, direction: req.query.direction,
       });
       const enriched = await withRenewalState({
@@ -3886,6 +3887,7 @@ router.get(
     try {
       const result = await listManagedCertificates({
         workspaceId: req.workspace.id,
+        canReadTopology: viewer.canReadTopology(req),
         limit: req.query.limit,
         offset: req.query.offset,
         status: req.query.status,

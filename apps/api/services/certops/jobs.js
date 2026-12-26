@@ -2736,6 +2736,7 @@ async function listCertificateJobs(options) {
 
   const search = normalizeJobSearchQuery(options.q);
   if (search) {
+    const canReadTopology = options.canReadTopology === true ? "TRUE" : "FALSE";
     params.push(escapeIlikePattern(search.q));
     const idx = params.length;
     let fingerprintIdx = null;
@@ -2771,10 +2772,10 @@ async function listCertificateJobs(options) {
            AND mc.id::text = certificate_jobs.subject_id
            AND (
              COALESCE(mc.common_name, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
-             OR COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'${mcFingerprintMatch}
+             OR (${canReadTopology} AND COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\')${mcFingerprintMatch}
            )
       )
-      OR EXISTS (
+      OR (${canReadTopology} AND EXISTS (
         SELECT 1 FROM certops_agents a
          WHERE a.workspace_id = certificate_jobs.workspace_id
            AND a.id IN (certificate_jobs.claimed_by_agent_id, certificate_jobs.assigned_agent_id)
@@ -2783,7 +2784,7 @@ async function listCertificateJobs(options) {
              OR COALESCE(a.hostname, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
              OR COALESCE(a.agent_id, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
            )
-      )
+      ))
       OR EXISTS (
         SELECT 1 FROM certops_trust_anchors ta
          WHERE ta.workspace_id = certificate_jobs.workspace_id
