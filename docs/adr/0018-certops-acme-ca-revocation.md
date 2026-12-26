@@ -133,8 +133,9 @@ is sent again. It cannot undo the revocation.
   longer trusted, revoke at the CA directly.
 - **An unknown or unconfirmed outcome blocks every new request for that
   certificate**, even after the checks stop, because the CA may have received
-  the first one. If the CA shows the certificate as not revoked, revoke it at
-  the CA directly.
+  the first one. This includes an HTTP 429 response to submission. A rate
+  limit does not prove the request had no effect. Check the published status
+  and revoke directly with the CA if needed.
 - **The CA must be reachable directly at a public address.** The helper uses no
   proxy and refuses private addresses, so a CA on a private network gets nothing.
 - **Nothing follows a confirmed revocation.** TokenTimer does not renew the
