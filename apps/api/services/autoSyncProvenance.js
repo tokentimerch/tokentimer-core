@@ -245,6 +245,14 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       inventoryPayload.source_dimensions = dimensions;
     }
     applyVaultKvImportDeadline(inventoryPayload, existing);
+    if (existing) {
+      // Scan payloads use null for fields the provider does not supply.
+      // Omit them from the update so operator edits survive reimports.
+      for (const key of ["description", "contacts", "used_by", "cost", "renewal_url", "renewal_date"]) {
+        const value = inventoryPayload[key];
+        if (value == null || (typeof value === "string" && !value.trim())) delete inventoryPayload[key];
+      }
+    }
     const token = existing ? await Token.update(existing.id, {
       ...inventoryPayload, ...(manual ? { auto_sync_managed: false } : {}),
     }, { client }) : await Token.create({ ...inventoryPayload, userId, workspaceId,

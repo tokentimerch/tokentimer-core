@@ -79,18 +79,35 @@ test("rotation policies validate sources and apply the first segment-aligned rul
   for (const invalid of [{ months: 0 }, { months: 121 }, { months: 3.5 }, { dateSource: "created_time" }, { prefix: "" }]) {
     assert.throws(() => normalizeVaultScanInclude({ ...include, kvMetadata: { mode: "rotation", rules: [{ ...policy[0], ...invalid }] } }), { status: 400 });
   }
-  const original = { updated_time: "2026-01-31T18:00:00-06:00", custom_metadata: { last_rotated_at: "2026-08-31" } };
+  const original = {
+    current_version: 1,
+    versions: { 1: { created_time: "2026-01-31T18:00:00-06:00" } },
+    updated_time: "2026-01-31T18:00:00-06:00",
+    custom_metadata: { last_rotated_at: "2026-08-31" },
+  };
   const changed = { ...original, updated_time: "2026-10-31T20:00:00Z" };
   const calculate = (path, data) => vaultRotationDeadline(path, data, policy, now);
   assert.equal(calculate("secret/production/db", changed).deadline, "2027-02-28");
   assert.deepEqual(calculate("secret/production/db", original), calculate("secret/production/db", changed));
   assert.equal(calculate("secret/production-alt/db", original).deadline, "2026-05-01");
-  assert.equal(calculate("secret/staging/db", changed).deadline, "2027-01-31");
+  assert.equal(calculate("secret/staging/db", changed).deadline, "2026-05-01");
   assert.equal(calculate("other/db", changed).reason, "no_rule");
   assert.equal(calculate("secret/production/db", { updated_time: changed.updated_time }).reason, "missing_date");
   for (const last_rotated_at of ["2026-11-31", "2026-12-02", "2026-11-01T00:00:00", "2030-01-01T00:00:00Z"]) {
     assert.equal(calculate("secret/production/db", { custom_metadata: { last_rotated_at } }).reason, "invalid_date");
   }
+});
+
+test("KV rotation follows only the current version, even when OpenBao updates metadata", () => {
+  const calculate = (version) => vaultRotationDeadline("secret/staging/db", {
+    updated_time: "2026-10-01T00:00:00Z",
+    current_version: 3,
+    versions: { 1: { created_time: "2026-01-01T00:00:00Z" }, 3: version },
+  }, policy, new Date("2026-12-01T00:00:00Z"));
+  assert.equal(calculate({ created_time: "2026-04-29T15:00:00Z" }).deadline, "2026-07-29");
+  assert.equal(calculate({}).reason, "missing_date");
+  assert.equal(calculate({ created_time: "invalid" }).reason, "invalid_date");
+  assert.equal(calculate({ created_time: "2030-01-01T00:00:00Z" }).reason, "invalid_date");
 });
 
 test("rotation imports trust the bound deadline and preserve prior dates when necessary", () => {

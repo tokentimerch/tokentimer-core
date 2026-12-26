@@ -383,7 +383,7 @@ router.post(
             })),
           });
           result.scan_id = scan.scanId;
-          if (result.kvMetadata?.mode === "rotation" && !req.isWorkerCall) {
+          if (result.kvMetadata && !req.isWorkerCall) {
             await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
               logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
             });
@@ -443,7 +443,9 @@ router.post(
           ? parseInt(e.message.match(/\s(\d{3})$/)[1])
           : null);
 
-      if (isVaultAuthError(e)) {
+      if (e?.code === "INVALID_VAULT_SCAN_OPTION") {
+        userMessage = e.message;
+      } else if (isVaultAuthError(e)) {
         userMessage =
           VAULT_AUTH_USER_MESSAGES[e.code] ||
           e.message ||
@@ -842,7 +844,7 @@ router.post(
             algorithm: it?.algorithm || null,
             license_type: it?.license_type || null,
             vendor: it?.vendor || null,
-            cost: it?.cost || null,
+            cost: it?.cost === 0 ? 0 : it?.cost || null,
             renewal_url: it?.renewal_url || null,
             renewal_date: it?.renewal_date || null,
             contacts: it?.contacts || null,
@@ -2833,7 +2835,7 @@ router.post(
             vendor: it?.vendor
               ? sanitizeText(String(it.vendor)).substring(0, 255)
               : null,
-            cost: it?.cost ? Number(it.cost) : null,
+            cost: it?.cost || it?.cost === 0 ? Number(it.cost) : null,
             renewal_url: it?.renewal_url
               ? String(it.renewal_url).trim().substring(0, 500)
               : null,

@@ -97,6 +97,21 @@ describe('TokenDetailModal', () => {
     });
   });
 
+  it.each([
+    ['updated_time', 'KV version created'],
+    ['custom_metadata.last_rotated_at', 'Last recorded rotation'],
+  ])('displays the rotation label for %s', (dateSource, label) => {
+    renderModal({
+      ...baseToken,
+      source_dimensions: {
+        kvDeadline: 'rotation_policy',
+        kvRotation: { dateSource },
+      },
+    });
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText(dateSource)).not.toBeInTheDocument();
+  });
+
   it('uses compact label/value rows without removing dashboard asset data', () => {
     renderModal();
 
