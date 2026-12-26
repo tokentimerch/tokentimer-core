@@ -19,6 +19,18 @@ function inspectProcess(execFileImpl, command, signal) {
   return execWithoutShell(run, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `${LOAD_SYSTEM_MODULES}${command}`], 60000, signal);
 }
 
+// The first inspection of an empty store does not need .NET. The post-issue
+// proof does, so check the same inline PowerShell environment before issuance.
+async function storeOnlyPowerShellError({ execFileImpl = execFile, signal }) {
+  const result = await inspectProcess(execFileImpl, "$ExecutionContext.SessionState.LanguageMode", signal);
+  if (result.exitCode !== 0 || result.execError) {
+    return "Windows Certificate Store requires FullLanguage PowerShell. The agent could not verify the language mode.";
+  }
+  const mode = String(result.stdout || "").trim();
+  if (mode === "FullLanguage") return null;
+  return "Windows Certificate Store requires FullLanguage PowerShell. Check App Control or AppLocker restrictions on the agent.";
+}
+
 async function inspectStoreOnlyCertificate({ certificatePem, containerName, execFileImpl = execFile, signal, now = Date.now() }) {
   if (!isAgentOwnedContainerName(containerName)) return { status: "error", error: "invalid owned CNG container" };
   let certificate;
@@ -254,4 +266,4 @@ async function installStoreOnlyCertificate({ certificatePem, containerName, stat
   } finally { lock.release(); }
 }
 
-module.exports = { inspectStoreOnlyCertificate, inspectPendingStoreRequest, observeStoreOnlyPredecessor, installStoreOnlyCertificate };
+module.exports = { storeOnlyPowerShellError, inspectStoreOnlyCertificate, inspectPendingStoreRequest, observeStoreOnlyPredecessor, installStoreOnlyCertificate };
