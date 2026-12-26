@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "f0bcdbbc36eb6e318a591985f303f663a294ef31d6c3895187b9cd57b7f621a7"
+          "sha256": "892e7df6600f3830ee51f783e68eb464715cc85ff652edec16ec69b262b86e14"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "f0bcdbbc36eb6e318a591985f303f663a294ef31d6c3895187b9cd57b7f621a7"
+          "sha256": "892e7df6600f3830ee51f783e68eb464715cc85ff652edec16ec69b262b86e14"
         },
         {
           "id": "auth-route-compat-contract",
@@ -701,7 +701,7 @@
           "kind": "module",
           "path": "apps/api/services/operator/issuanceRequests.js",
           "status": "existing",
-          "sha256": "6eb8fd1e473b7e42670962883c0042ddeb491894ac28a358fc758a97c858a29c"
+          "sha256": "080ecad99264079ab4143494f268599a1597f7d4935a9eb53c81eb8476b98a99"
         },
         {
           "id": "mcp-issuance-validation",

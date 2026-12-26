@@ -20,6 +20,7 @@ const { writeAudit } = require("../audit");
 const CONNECTION_INITIALIZED = "OPERATOR_CONNECTION_INITIALIZED";
 const READ_ACTIVITY = "OPERATOR_READ_ACTIVITY";
 const READ_GROUP_WINDOW = "1 hour";
+const POOL_WAIT_MS = 250;
 const LOCK_TIMEOUT = "250ms";
 const STATEMENT_TIMEOUT = "1s";
 
@@ -67,9 +68,26 @@ function reportFailure(action, error) {
   logger.error("Operator activity audit write failed", { action, code: error?.code || null });
 }
 
+// PostgreSQL's local timeouts only apply after the pool hands us a client.
+async function acquireActivityClient() {
+  const pending = pool.connect();
+  let timer;
+  try {
+    const deadline = new Promise((resolve) => { timer = setTimeout(resolve, POOL_WAIT_MS); });
+    const client = await Promise.race([pending, deadline]);
+    if (client) return client;
+
+    // The pool cannot cancel a queued checkout. Return any late client unused.
+    pending.then((late) => late.release(), () => {});
+    throw Object.assign(new Error("Audit pool wait expired"), { code: "AUDIT_POOL_TIMEOUT" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // One round trip opens the transaction and bounds everything inside it.
 async function inBoundedTransaction(work) {
-  const client = await pool.connect();
+  const client = await acquireActivityClient();
   try {
     await client.query(
       `BEGIN; SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'; SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`,

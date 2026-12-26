@@ -27,7 +27,9 @@ const failures = {
   OPERATOR_PLAN_MISMATCH: [409, "The plan does not match"],
   OPERATOR_INTENT_STALE: [409, "The renewal intent changed; preview again"],
   OPERATOR_IDEMPOTENCY_CONFLICT: [409, "The request ID was already used for different input"],
-  OPERATOR_PENDING_LIMIT: [409, "Too many renewal requests await approval"],
+  OPERATOR_PENDING_LIMIT: [409, "Too many automation token or assistant requests are waiting for approval"],
+  CERTOPS_ACME_STORE_INVALID: [400, "Check the Windows store certificate, its renewal profile and the original agent's capabilities."],
+  CERTOPS_ACME_STORE_ORDER_UNCERTAIN: [409, "Resolve the existing Windows store enrollment before requesting another renewal."],
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: [409, "The certificate authority has too many renewals in progress"],
   CERTOPS_RENEWAL_QUOTA_EXCEEDED: [429, "The workspace has reached its renewal-job limit"],
 };
