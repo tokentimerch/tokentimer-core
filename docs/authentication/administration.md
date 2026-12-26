@@ -20,25 +20,25 @@ If the link expires, request a new one. If no email arrives, confirm the address
 
 ## Recover a workspace without an owner
 
-A workspace can lose its owner, for example when that person [deletes their account](#account-deletion). An operator with access to the API container can choose a new one. The person needs an active account. A local account must have a verified email address.
+An older workspace may have no owner. [Deleting an account](#account-deletion) can delete its workspaces. This command cannot restore them. Check both IDs before you run it. You cannot replace an active owner. Choose an active account with a verified email address for local sign-in.
 
 For Docker Compose, run this from your deployment directory:
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/recover-workspace-admin.js \
-  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+docker compose exec -T api node apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/recover-workspace-admin.js \
-  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
-On success, the command prints the workspace and user IDs, and the person can manage the workspace at once. If the creator's account was deleted, the new owner also becomes the recorded creator. The [audit history](../audit-events.md#workspaces-and-membership) of the workspace records `WORKSPACE_ADMIN_RECOVERED` with your reason, so leave out sensitive details.
+The command records the new owner as the workspace creator. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
 
-The command stops with `ACTIVE_ADMIN_EXISTS` while the workspace has an owner whose account was not deleted. This includes a creator without a membership, who still has owner access. No option overrides this check.
+If the report suggests `add_creator_membership`, pass `creator_user_id` to `--user`. That person still has owner access. Choosing anyone else returns `ACTIVE_ADMIN_EXISTS`.
 
 ## Invitations
 
@@ -51,13 +51,13 @@ Find workspaces without an owner, accounts that may no longer need access, Manag
 For Docker Compose, run it from your deployment directory:
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+docker compose exec -T api node apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
 On success, the file contains one JSON document. Start with `summary`, which counts the entries in each list. Read `workspaces_without_admin` and `creator_role_conflicts` before you remove anyone. Do not remove the creators they name, even if another list includes them. If the command prints `Workspace access report failed`, check that the API container can reach PostgreSQL, then run it again.
@@ -70,6 +70,7 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed there. If the owner's account was deleted, [choose a new owner](#recover-a-workspace-without-an-owner), which also removes that entry. Keep the others with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first, which also ends their automatic access since version 0.24.0. Otherwise their next sign-in restores it. For older access, see [Former system administrators](#former-system-administrators). |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
+| `connections_using_creator_access` | Active assistant connections for creators without a membership | Check who should own the workspace and revoke unexpected connections in **MCP assistants**. |
 | `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
 
 The other lists are usually empty. Keep any entries with the result.
@@ -85,13 +86,13 @@ System admins automatically become Manager of every workspace. When you remove t
 To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/former-system-admin-access.js
+docker compose exec -T api node apps/api/scripts/former-system-admin-access.js
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/former-system-admin-access.js
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/former-system-admin-access.js
 ```
 
 `former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. To see a workspace's name and members, sign in as a system administrator and open `/workspaces?workspace=<workspace-id>` in the dashboard. To find a person's name, match the user ID with [List members](api.md#list-members). Ask the workspace owner. If the access is no longer needed, change the role to **Viewer** in **Workspaces → Members**. If you remove the person from every workspace, their next sign-in can make them Manager of the [Default workspace](roles.md#default-workspace-on-join). For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.

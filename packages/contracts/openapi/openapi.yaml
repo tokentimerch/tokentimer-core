@@ -19335,6 +19335,7 @@ components:
           format: date-time
         actor_user_id:
           type: integer
+          nullable: true
         actor_display_name:
           type: string
         subject_user_id:
@@ -19346,6 +19347,7 @@ components:
         target_id:
           oneOf:
             - type: integer
+              nullable: true
             - type: string
         channel:
           type: string

@@ -47,6 +47,18 @@ describe("API OpenAPI conformance contract", () => {
     assert.match(endpoint, /"400":\s+description: Invalid notification ID/);
   });
 
+  it("allows an audit event without an actor or target ID", () => {
+    const yaml = fs.readFileSync(openApiPath, "utf8");
+    const event = yaml.match(/\n    AuditEvent:\n([\s\S]*?)(?=\n    \w+:|$)/);
+    assert.ok(event);
+    assert.match(event[1], /actor_user_id:\s+type: integer\s+nullable: true/);
+    // Only one branch can accept null, otherwise oneOf rejects it.
+    assert.match(
+      event[1],
+      /target_id:\s+oneOf:\s+- type: integer\s+nullable: true\s+- type: string/,
+    );
+  });
+
   it("allows nullable persisted notification messages", () => {
     const yaml = fs.readFileSync(openApiPath, "utf8");
     const start = yaml.indexOf("  /api/v1/workspaces/{id}/notifications:");
