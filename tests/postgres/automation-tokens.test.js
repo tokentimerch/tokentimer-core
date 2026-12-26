@@ -159,12 +159,38 @@ test("workspace tokens scan and import without a user and survive creator remova
     .send({ scan_id: github.scanId, items: [outsider] }).expect(403);
   assert.equal(refused.body.code, "AUTOMATION_IMPORT_ITEM_MISMATCH");
   assert.equal((await pool.query("SELECT id FROM tokens WHERE workspace_id=$1 AND name=$2", [workspace, outsider.name])).rowCount, 0);
-  const { body: generic } = await request(app).post("/api/v1/integrations/import").set("Authorization", auth)
-    .send({ scan_id: github.scanId, items: [{ name: "fixture-secret", source: "github-secret",
-      sourceObjectId: "fixture-secret", type: "secret", category: "key_secret", expiration: "2099-01-01", location: "github:fixture/example" }] })
-    .expect(201);
+  const item = {
+    name: `inventory\ttauto_${"a".repeat(16)}_${"b".repeat(64)}`,
+    source: "github-secret", sourceObjectId: "fixture-secret", type: "secret",
+    category: "key_secret", expiration: "2099-01-01", location: "github:fixture/example",
+  };
+  const { rows: [manual] } = await pool.query(
+    `INSERT INTO tokens (workspace_id, created_by, name, location, type, category, expiration, domains)
+     VALUES ($1, $2, $3, $4, 'ssl_cert', 'cert', CURRENT_DATE + 3, '{manual.example.test}') RETURNING *`,
+    [workspace, users.manager, item.name, item.location],
+  );
+  const importItem = () => request(app).post("/api/v1/integrations/import").set("Authorization", auth)
+    .send({ scan_id: github.scanId, items: [item] }).expect(201);
+  const { body: generic } = await importItem();
   assert.equal(generic.error_count, 0);
   assert.equal(generic.created_count, 1);
+  assert.equal(generic.updated_count, 0);
+  const { body: repeated } = await importItem();
+  assert.equal(repeated.created_count, 0);
+  assert.equal(repeated.updated_count, 1);
+  const { rows: [unchanged] } = await pool.query("SELECT * FROM tokens WHERE id = $1", [manual.id]);
+  assert.deepEqual(unchanged, manual);
+  const { rows: linked } = await pool.query(
+    "SELECT id FROM tokens WHERE workspace_id=$1 AND source_object_id=$2", [workspace, item.sourceObjectId],
+  );
+  assert.equal(linked.length, 1);
+  assert.notEqual(linked[0].id, manual.id);
+  const { rows: actions } = await pool.query(
+    `SELECT action, metadata->>'name' AS name FROM audit_events
+     WHERE workspace_id=$1 AND target_id=$2 AND action IN ('TOKEN_IMPORTED', 'TOKEN_UPDATED') ORDER BY id`,
+    [workspace, linked[0].id],
+  );
+  assert.deepEqual(actions, [{ action: "TOKEN_IMPORTED", name: item.name }, { action: "TOKEN_UPDATED", name: item.name }]);
 
   const name = `inventory\ttauto_${"a".repeat(16)}_${"b".repeat(64)}`;
   await pool.query("UPDATE tokens SET name=$2 WHERE id=$1", [token.inventory_token_id, name]);
@@ -190,7 +216,7 @@ test("workspace tokens scan and import without a user and survive creator remova
       continue;
     }
     assert.deepEqual(new Set(rows.map((row) => row.action)), new Set([
-      "AUTOMATION_TOKEN_CREATED", "AUTOMATION_TOKEN_REVOKED", "INTEGRATION_SCAN", "TOKEN_IMPORTED", "TOKENS_IMPORTED",
+      "AUTOMATION_TOKEN_CREATED", "AUTOMATION_TOKEN_REVOKED", "INTEGRATION_SCAN", "TOKEN_IMPORTED", "TOKEN_UPDATED", "TOKENS_IMPORTED",
     ]));
     assert.ok(rows.every((row) => row.metadata.automation_token_prefix === token.token_prefix));
     assert.ok(rows.filter((row) => ["INTEGRATION_SCAN", "TOKENS_IMPORTED"].includes(row.action)).every((row) => row.actor_user_id === null));
