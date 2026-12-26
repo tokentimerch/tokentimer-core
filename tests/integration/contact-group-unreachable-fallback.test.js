@@ -124,6 +124,15 @@ describe("Contact groups that cannot alert anybody", function () {
   const queue = (extra) => run("src/queue-manager.js", extra, [0]);
   const deliver = (extra) => run("src/delivery-worker.js", extra);
 
+  async function runDigestToday(s) {
+    // The digest scheduler uses its local weekday, even across UTC midnight.
+    await TestUtils.execQuery(
+      "UPDATE workspace_settings SET weekly_digest_day = $2 WHERE workspace_id = $1",
+      [s.workspaceId, new Date().getDay() || 7],
+    );
+    await run("src/weekly-digest-runner.js");
+  }
+
   async function contact(workspaceId, name, { phone, email = address(name) } = {}) {
     const created = await as("post", `/api/v1/workspaces/${workspaceId}/contacts`)
       .send({
@@ -737,11 +746,7 @@ describe("Contact groups that cannot alert anybody", function () {
     // The digest has its own email setting: no new email to the default group.
     await setGroup(s, "team", { weekly_digest_email: true });
     await setGroup(s, "default", { weekly_digest_email: true });
-    await TestUtils.execQuery(
-      "UPDATE workspace_settings SET weekly_digest_day = $2 WHERE workspace_id = $1",
-      [s.workspaceId, new Date().getUTCDay() || 7],
-    );
-    await run("src/weekly-digest-runner.js");
+    await runDigestToday(s);
     expect(mailedTo(s)).to.not.include("quietdefault");
   });
 
@@ -767,11 +772,7 @@ describe("Contact groups that cannot alert anybody", function () {
     });
     await setGroup(s, "team", { email_contact_ids: [], weekly_digest_email: true });
     await setGroup(s, "default", { weekly_digest_email: true });
-    await TestUtils.execQuery(
-      "UPDATE workspace_settings SET weekly_digest_day = $2 WHERE workspace_id = $1",
-      [s.workspaceId, new Date().getUTCDay() || 7],
-    );
-    await run("src/weekly-digest-runner.js");
+    await runDigestToday(s);
     expect(mailedTo(s)).to.deep.equal(["probedefault"]);
 
     await reachThreshold(s, 200);
