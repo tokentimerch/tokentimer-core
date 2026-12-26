@@ -123,7 +123,10 @@ test("retirement preview retains a recorded Store receipt deadline and appends I
       "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema",
       "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []),
       "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector",
-      "certops_identity_restore", "workspace_automation_tokens", "automation_renewal_requests"];
+      "certops_identity_restore", "workspace_automation_tokens", "automation_renewal_requests",
+      "certops_deployment_destination_operations", "certops_deployment_destination_ownership",
+      "certops_deployment_destination_observation", "certops_controller_destination_domain_fence",
+      "certops_destination_ownership_transition"];
     const expected = [...recorded, ...at(missing, 110 + tail.length)];
     validateMigrationHistory(recorded);
     assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
@@ -184,6 +187,11 @@ test("retirement preview with the preflight index retains its ledger when secure
     { version: soloApproval ? 134 : 133, name: "certops_identity_restore" },
     { version: soloApproval ? 135 : 134, name: "workspace_automation_tokens" },
     { version: soloApproval ? 136 : 135, name: "automation_renewal_requests" },
+    { version: soloApproval ? 137 : 136, name: "certops_deployment_destination_operations" },
+    { version: soloApproval ? 138 : 137, name: "certops_deployment_destination_ownership" },
+    { version: soloApproval ? 139 : 138, name: "certops_deployment_destination_observation" },
+    { version: soloApproval ? 140 : 139, name: "certops_controller_destination_domain_fence" },
+    { version: soloApproval ? 141 : 140, name: "certops_destination_ownership_transition" },
   ]);
   assert.deepEqual(composeMigrations(registry, after), after);
   const forged = after.map((row) => ({ ...row }));
@@ -222,7 +230,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

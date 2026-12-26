@@ -127,6 +127,11 @@ test("upgrades a real main database with PagerDuty recovery at migration 114 and
       [139, "certops_identity_restore"],
       [141, "workspace_automation_tokens"],
       [142, "automation_renewal_requests"],
+      [143, "certops_deployment_destination_operations"],
+      [144, "certops_deployment_destination_ownership"],
+      [145, "certops_deployment_destination_observation"],
+      [146, "certops_controller_destination_domain_fence"],
+      [147, "certops_destination_ownership_transition"],
     ]);
     const preserved = await client.query("SELECT version,name,executed_at FROM migrations WHERE version <= 114 ORDER BY version");
     assert.deepEqual(preserved.rows, before);
@@ -199,7 +204,9 @@ for (const [history, applied, remaining] of [
       assert.deepEqual(upgraded.slice(before.length).map(({ version, name }) => [version, name]),
         [...remaining, ...migrations.migrations.filter(({ name }) => name === "certops_solo_approval_authority").map(({ name }) => name),
           "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector", "certops_identity_restore",
-          "workspace_automation_tokens", "automation_renewal_requests"].map((name, index) => [before.at(-1).version + index + 1, name]));
+          "workspace_automation_tokens", "automation_renewal_requests",
+          "certops_deployment_destination_operations", "certops_deployment_destination_ownership", "certops_deployment_destination_observation",
+          "certops_controller_destination_domain_fence", "certops_destination_ownership_transition"].map((name, index) => [before.at(-1).version + index + 1, name]));
       await assertReceiptColumns(client);
       migrate(database);
       assert.deepEqual(await readLedger(client), upgraded);

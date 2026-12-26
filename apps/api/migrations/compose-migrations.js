@@ -28,6 +28,13 @@ const iisPreviewMigrations = [
   "certops_iis_absence_proofs",
   "certops_enrollment_jobs_index",
 ];
+const destinationFeatures = new Set([
+  "certops_deployment_destination_operations",
+  "certops_deployment_destination_ownership",
+  "certops_deployment_destination_observation",
+  "certops_controller_destination_domain_fence",
+  "certops_destination_ownership_transition",
+]);
 const storeAndIisFeatures = new Set([
   ...storePreviewMigrations, ...iisPreviewMigrations, ADCS_PREFLIGHT_INDEX, "certops_acme_store_cancelled",
 ]);
@@ -370,7 +377,8 @@ function composeMigrations(migrations, recorded = []) {
           "distribution_pagerduty_recovery", "certops_observed_revocation"]);
         const beforeRetirement = [...independent.filter((name) => !laterRetirement.has(name)), ...independent.filter((name) => laterRetirement.has(name))];
         const deferredAtPreview = (name) =>
-          storeAndIisFeatures.has(name) || name === SSO || name === "certops_agent_log_disabled_reason";
+          storeAndIisFeatures.has(name) || name === SSO || name === "certops_agent_log_disabled_reason" ||
+          destinationFeatures.has(name);
         const beforeStore = beforeRetirement.filter((name) => !deferredAtPreview(name));
         const afterStore = beforeRetirement.filter(deferredAtPreview);
         const historicalOrders = [independent, beforeRetirement].flatMap((ordered) =>

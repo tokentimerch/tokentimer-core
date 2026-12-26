@@ -44,6 +44,8 @@ describe("worker logger redaction parity (C3)", () => {
       jobId: "job_abc123",
       password: "should-not-appear",
       apiKey: "should-not-appear-either",
+      passphrase: "short-value",
+      context: { PfxPassphrase: "another-value", "pass_phrase": "third-value", phase: "validate" },
       privateKey: key,
       stdout: `openssl error, dumping key for debug: ${key}`,
       headers: { authorization: "Bearer leaked-worker-token" },
@@ -54,6 +56,12 @@ describe("worker logger redaction parity (C3)", () => {
 
     assert.equal(workerResult.password, "[REDACTED]");
     assert.equal(workerResult.apiKey, "[REDACTED]");
+    assert.equal(workerResult.passphrase, "[REDACTED]");
+    assert.deepEqual(workerResult.context, {
+      PfxPassphrase: "[REDACTED]",
+      "pass_phrase": "[REDACTED]",
+      phase: "validate",
+    });
     // Field-name redaction is the outer defense layer: "privateKey" matches
     // the sensitive-key pattern and is redacted before content-based
     // scrubbing runs, so it comes back as the generic marker, not the

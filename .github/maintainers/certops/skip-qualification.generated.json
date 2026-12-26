@@ -821,6 +821,33 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "84eb2187b64006b3b3f9",
+      "file": "packages/agent/src/deployment-destinations/execution.test.js",
+      "line": 18,
+      "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "47b8dc1eaad3225561d8",
+      "file": "packages/agent/src/deployment-destinations/execution.test.js",
+      "line": 309,
+      "name": "without supported durable ownership a writer is refused",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "91de8049727e0384fbaa",
+      "file": "packages/agent/src/deployment-destinations/ownership.test.js",
+      "line": 14,
+      "name": "(unknown - no enclosing describe()/it()/test() title found above this line)",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "3df89c260dedffe07e62",
       "file": "packages/agent/src/discovery/discovery.test.js",
       "line": 332,
@@ -931,7 +958,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4527,
+      "line": 4591,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -1017,7 +1044,7 @@
     {
       "id": "fa3bcd874625c1befd31",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 488,
+      "line": 489,
       "name": "refuses a group/other-readable file on POSIX",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -1026,7 +1053,7 @@
     {
       "id": "e03762e2624a4efbd711",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 502,
+      "line": 503,
       "name": "enforces a real restricted ACL end to end on win32",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -1035,8 +1062,17 @@
     {
       "id": "0b3996b1b499149871b4",
       "file": "packages/agent/src/platform/platform.test.js",
-      "line": 586,
+      "line": 587,
       "name": "gives the same decisions as Full Language Mode on real win32 files",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "windows-elevated",
+      "workflowJob": "windows_agent_quality"
+    },
+    {
+      "id": "a50e4e49cc736bb5f484",
+      "file": "packages/agent/src/platform/platform.test.js",
+      "line": 692,
+      "name": "still refuses a foreign access entry on a kept owner on real win32 files",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
       "workflowJob": "windows_agent_quality"

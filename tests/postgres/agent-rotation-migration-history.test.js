@@ -57,6 +57,15 @@ const releaseTail = [
   "shared_sso_schema",
   "certops_acme_store_cancelled",
 ];
+const destinationTail = [
+  "workspace_automation_tokens",
+  "automation_renewal_requests",
+  "certops_deployment_destination_operations",
+  "certops_deployment_destination_ownership",
+  "certops_deployment_destination_observation",
+  "certops_controller_destination_domain_fence",
+  "certops_destination_ownership_transition",
+];
 const rotationNames = new Set(["agent_credential_rotations", "agent_credential_rotation_ack"]);
 const rowsAt = (names, first) => names.map((name, index) => ({ version: first + index, name }));
 const logReason = { version: 137, name: "certops_agent_log_disabled_reason" };
@@ -65,8 +74,8 @@ const restore = { version: 139, name: "certops_identity_restore" };
 const digest = { version: 136, name: "workspace_weekly_digest_day" };
 const soloApproval = require(entry).migrations.filter(({ name }) => name === "certops_solo_approval_authority")
   .map(({ version, name }) => ({ version, name }));
-const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore];
-const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name];
+const canonicalUpgradeTail = [...rowsAt(releaseTail, 114), ...soloApproval, digest, logReason, storeOnly, restore, ...rowsAt(destinationTail, 141)];
+const independentTail = [...soloApproval.map(({ name }) => name), digest.name, logReason.name, storeOnly.name, restore.name, ...destinationTail];
 const combinedUpgradeTail = [...releaseTail.filter(name => !rotationNames.has(name)), ...independentTail];
 
 test("fresh database applies the canonical rotation pair and restarts unchanged", { timeout: 120000 }, async () => {

@@ -315,6 +315,16 @@ Current behavior:
 - Ed25519 CSR generation is not supported: `generateCsr` throws a clear
   error for ed25519 keys (use `ec-p256` or `rsa-*` when a CSR is needed).
 
+## Deployment destination extension
+
+An edition may explicitly compose read-only validation and execution preflight. A receipt expires for approval and dispatch after 15 minutes. Both the controller and the local adapter must resolve the canonical mutation domain independently. Validation receipts must bind that domain before reserving an execution claim. The local hold requires an owner-only Linux state directory and durable directory sync.
+
+Use one authoritative controller per writer domain, including all aliases and restored copies. The controller keeps the domain reserved across workspace reassignment and deletion. Result delivery, lease expiry, and restart leave both holds intact. Historical observation requires fresh read-only authority, the same provisioned domain, and the original authenticated hold. Its signed scope carries no material references. Native mutation remains disabled. See the [canonical contract](../../../../packages/contracts/certops/deployment-destination.schema.json).
+
+Preview execution receipts bind a verified confirmation or an unknown outcome to the signed owner and a separate durable intended-effect record. Core rejects these receipts before consuming a nonce.
+
+An explicitly composed client can use `authorizeDestinationValidationReceipt` to verify the exact receipt against its original authenticated dispatch and current policy after credential and queue waits. Return a synchronous function bound to the verified policy generation. It must return `true` immediately before sequence allocation and send. Replay uses the same composition and isolated outbox. Denial leaves the entry pending under normal retry policy.
+
 ## Related
 
 [Agent overview](../../../../docs/certops/agent.md) · [Configuration](../../../../docs/certops/agent/configuration.md) · [Operations](../../../../docs/certops/agent/operations.md)

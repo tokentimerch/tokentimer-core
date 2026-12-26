@@ -161,7 +161,14 @@ function evaluateAgentJobEligibility({
     return result(false, "operation_unsupported");
   }
   const { providerOf, providerCapability } = require("../../../../packages/contracts/certops/material-provider.cjs");
-  const materialProviderCapability = providerCapability(providerOf(job.payload?.publication || job.payload?.materialDeployment));
+  const materialProvider = providerOf(job.payload?.publication || job.payload?.materialDeployment);
+  const materialProviderCapability = providerCapability(materialProvider);
+  const windowsPublication = agent.platform === "win32" && Boolean(job.payload?.publication);
+  if (windowsPublication && (materialProvider !== "openbao-kv2" ||
+      job.payload.target?.type !== "domain" || job.payload.keyMode !== "vault-managed" ||
+      (job.issuerKind ?? job.payload.issuerKind ?? "acme") !== "acme" || job.payload.acmeKind !== "acme.sh")) {
+    return result(false, "material_capability_unavailable");
+  }
   const connector = job.operation === "reconcile-from-store"
     ? job.payload?.materialReconciliation?.intent?.connector
     : job.payload?.materialDeployment?.connector;
@@ -172,7 +179,8 @@ function evaluateAgentJobEligibility({
     ? ["windows-material-store-only-v1", "windows-cert-store-v1"]
     : ["windows-material-iis-v1", "windows-cert-store-v1", "iis-binding-v1"];
   const materialCapabilities = job.payload?.publication
-    ? [materialProviderCapability, "certificate-publication-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY]
+    ? [materialProviderCapability, "certificate-publication-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY,
+      ...(windowsPublication ? ["windows-openbao-publication-v1"] : [])]
     : job.operation === "deploy-from-store" ? [materialProviderCapability, "deploy-from-store-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY,
       ...(agent.platform === "win32" ? windowsCapabilities : [])] : [];
   if(job.operation==="cleanup-from-store") {
