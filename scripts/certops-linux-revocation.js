@@ -81,6 +81,14 @@ async function eventually(label, check, timeoutMs = 90000) {
   throw new Error(`${label} did not happen: ${JSON.stringify(last)}`);
 }
 
+// The dashboard copies a property followed by a comma for the next property in config.json.
+function configWithRevocationSetting(config, setting) {
+  const { observedRevocation } = JSON.parse(`{${setting.trim().replace(/,$/, "")}}`);
+  assert.equal(typeof observedRevocation?.enabled, "boolean");
+  assert.ok(Array.isArray(observedRevocation.allowedOrigins));
+  return { ...config, observedRevocation: { ...config.observedRevocation, ...observedRevocation } };
+}
+
 async function main() {
   assert.equal(process.platform, "linux");
   assert.equal(process.getuid(), 0, "Root is required");
@@ -157,11 +165,12 @@ async function main() {
     // Returns the count once the previous agent is gone. The systemctl call blocks
     // these servers, so its last requests are only counted after a pause. Every
     // later request comes from the agent that runs with the new setting.
-    const apply = async (block, count = contacts) => {
+    const apply = async (setting, count = contacts) => {
+      const next = configWithRevocationSetting(readConfig(), setting);
       service("stop");
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const seen = count();
-      editConfig((config) => ({ ...config, observedRevocation: { ...config.observedRevocation, ...JSON.parse(block).observedRevocation } }));
+      editConfig(() => next);
       service("start");
       return seen;
     };
@@ -184,7 +193,7 @@ async function main() {
     await scenario("approval-separates-every-outcome", async () => {
       await apply(page
         ? await page.prepare("valid.lab.test", async (panel) => { for (const origin of approved) await panel.toggle(origin); })
-        : planRevocationChange(await origins(), { enabled: true, selected: approved }).json);
+        : planRevocationChange(await origins(), { enabled: true, selected: approved }).setting);
       await expectStatuses("Approved checks", Object.fromEntries(Object.entries(cases).map(([name, [, expected]]) => [name, expected])));
       assert.equal(blocked.requests.length, 0, "An unapproved address was contacted");
       assert.ok(!published.requests.some((url) => url.includes("redirect-target")), "A redirect was followed");
@@ -209,7 +218,7 @@ async function main() {
       const keep = approved.filter((origin) => origin !== at(published));
       const seen = await apply(page
         ? await page.prepare("valid.lab.test", (panel) => panel.toggle(at(published)))
-        : planRevocationChange(await origins(), { enabled: true, selected: keep }).json, () => published.requests.length);
+        : planRevocationChange(await origins(), { enabled: true, selected: keep }).setting, () => published.requests.length);
       await expectStatuses("Removal", { valid: "origin_not_allowed", revoked: "origin_not_allowed", "ocsp-valid": "good" });
       assert.equal(published.requests.length, seen, "A removed address was contacted");
       const found = await statuses();
@@ -221,7 +230,7 @@ async function main() {
     await scenario("deactivation-stops-every-contact", async () => {
       const seen = await apply(page
         ? await page.prepare("ocsp-valid.lab.test", (panel) => panel.toggleMonitoring())
-        : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).json);
+        : planRevocationChange(await origins(), { enabled: false, selected: approved.filter((origin) => origin !== at(published)) }).setting);
       await expectStatuses("Deactivation", every("monitoring_disabled"));
       const agent = await origins();
       assert.deepEqual([agent.monitoring, agent.approvedOriginCount], ["disabled", approved.length - 1]);
@@ -309,5 +318,5 @@ async function openBrowser(fixture, register) {
   };
 }
 
-module.exports = { main };
+module.exports = { configWithRevocationSetting, main };
 if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });
