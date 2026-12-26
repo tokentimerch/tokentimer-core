@@ -295,11 +295,15 @@ async function runOutage({
       onPhase(mode);
       const until = Date.now() + durationMs / OUTAGE_MODES.length;
       const grown = () => mode !== "claims-only" || entryIds(outboxDir).length > backlog;
-      while (Date.now() < until || (!grown() && Date.now() < until + 30_000)) {
+      // A retention pass can outlast a short phase on a busy runner.
+      // Refused connections never reach the server.
+      const reached = () => mode === "refused" || server.requests[mode] > 0;
+      while (Date.now() < until || ((!grown() || !reached()) && Date.now() < until + 30_000)) {
         await delay(100);
         alive(mode);
       }
       assert.ok(grown(), "the agent persisted no new outcome while results were refused");
+      assert.ok(reached(), `no request reached the control plane in mode "${mode}"`);
     }
     outage.push(...agent.samples);
 

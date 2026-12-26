@@ -173,7 +173,7 @@ describe(
     it("keeps the operator's memory limit unless --memory-max is given", () => {
       const upgrade = dryRun([]);
       assert.equal(upgrade.status, 0, upgrade.stderr);
-      assert.doesNotMatch(upgrade.stdout, /memory\.conf/);
+      assert.doesNotMatch(upgrade.stdout, /\[dry-run\] (write|rm).*memory\.conf/);
 
       for (const args of [["--memory-max", "768M"], ["--memory-max=768M"]]) {
         const raised = dryRun(args);
@@ -254,7 +254,26 @@ describe(
       return result.stdout;
     };
 
-    it("bounds the service and runs a stop explanation that ships in the package", () => {
+    it("reports an existing memory drop-in without printing arbitrary file contents", (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-keep-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const dropIn = path.join(dir, "memory.conf");
+      const script = fs.readFileSync(installer, "utf8")
+        .replace('MEMORY_DROPIN_FILE="$UNIT_DROPIN_DIR/memory.conf"', 'MEMORY_DROPIN_FILE="$TEST_MEMORY_DROPIN"');
+      for (const value of ["640M", "1G", "infinity", "unexpected text"]) {
+        fs.writeFileSync(dropIn, `[Service]\nMemoryMax=${value}\n`);
+        const result = spawnSync("sh", ["-c", script, installer, "--dry-run", "--api-url", "https://cp.example.com",
+          "--workspace-id", "ws-1", "--no-trust-store"], {
+          encoding: "utf8", timeout: 15_000, env: { ...process.env, TEST_MEMORY_DROPIN: dropIn, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const expected = value === "unexpected text" ? "see memory.conf" : value;
+        assert.ok(result.stdout.includes(`Keeping existing memory limit (${expected})`));
+        assert.doesNotMatch(result.stdout, /unexpected text/);
+      }
+    });
+
+    it("bounds the service and names an existing stop script", () => {
       const unit = fs.readFileSync(path.join(__dirname, "tokentimer-agent.service"), "utf8");
       for (const setting of ["MemoryMax=512M", "MemorySwapMax=0", "OOMPolicy=continue"]) {
         assert.match(unit, new RegExp(`^${setting}$`, "m"));
@@ -264,28 +283,32 @@ describe(
     });
 
     it("explains a full heap and stays silent on ordinary stops", () => {
-      // Without the original options, the installer would drop the write paths.
-      assert.match(explain("ABRT"), /heap was full .*with your original options and --memory-max SIZE/);
+      assert.match(explain("ABRT"), /heap was full/);
       for (const status of ["", "0", "1", "86", "TERM"]) assert.equal(explain(status), "");
     });
 
-    it("tells a kill at the limit from an exhausted host on cgroup v2 and v1", () => {
+    it("reports cgroup evidence without attributing an earlier child kill to the agent", () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-stop-"));
       const source = fs.readFileSync(path.join(__dirname, "../bin/explain-memory-stop.sh"), "utf8");
       const limit = 512 * 1024 * 1024;
       const v2 = { "memory.max": limit };
       const v1 = { "memory.limit_in_bytes": limit };
       const cases = [
-        ["v2 limit", "", { ...v2, "memory.events": "oom 1\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
-        ["v2 host", "", { ...v2, "memory.events": "oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
+        // A child killed before a manual SIGKILL leaves the same counters as a direct kill.
+        ["v2 earlier child", "", { ...v2, "memory.events": "oom 1\noom_kill 1\n" }, /service reached its memory limit \(512 MiB\).*earlier kill/],
+        ["v2 earlier child then host", "", { ...v2, "memory.events": "oom 1\noom_kill 2\n" }, /host or a parent cgroup/],
+        ["v2 heap", "", v2, /heap was full .*with your original options and --memory-max SIZE/, "ABRT"],
+        ["v2 unlimited", "", { "memory.max": "max" }, /heap was full .*memory limit: unlimited/, "ABRT"],
+        ["v1 unlimited", "memory", { "memory.limit_in_bytes": "9223372036854771712" }, /heap was full .*memory limit: unlimited/, "ABRT"],
+        ["v2 host", "", { ...v2, "memory.events": "oom 0\noom_kill 1\n" }, /host or a parent cgroup/],
         ["v2 manual kill", "", { ...v2, "memory.events": "oom 0\noom_kill 0\n" }, /^$/],
         // A refused request of several pages leaves the recorded peak just below the limit.
-        ["v1 limit", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit - 4096, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /at its memory limit \(512 MiB\)/],
-        ["v1 host", "memory", { ...v1, "memory.failcnt": 0, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /whole host ran out of memory/],
+        ["v1 limit", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit - 4096, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /service reached its memory limit \(512 MiB\)/],
+        ["v1 host", "memory", { ...v1, "memory.failcnt": 0, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /host or a parent cgroup/],
         ["v1 manual kill", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 0\n" }, /^$/],
       ];
       try {
-        for (const [name, controller, files, expected] of cases) {
+        for (const [name, controller, files, expected, status = "KILL"] of cases) {
           const host = path.join(root, name.replaceAll(" ", "-"));
           const cgroup = path.join(host, "cgroup", controller, "agent.service");
           fs.mkdirSync(cgroup, { recursive: true });
@@ -293,11 +316,14 @@ describe(
           fs.writeFileSync(path.join(host, "self"), `${controller ? "9:memory:/agent.service\n1:name=systemd:/agent.service\n" : ""}0::/agent.service\n`);
           const script = source.replaceAll("/sys/fs/cgroup", `${host}/cgroup`).replaceAll("/proc/self/cgroup", `${host}/self`);
           const result = spawnSync("sh", ["-c", script], {
-            encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH, EXIT_STATUS: "KILL" },
+            encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH, EXIT_STATUS: status },
           });
           assert.equal(result.status, 0, `${name}: ${result.stderr}`);
           assert.equal(result.stderr, "", name);
           assert.match(result.stdout, expected, name);
+          if (status === "KILL" || name.includes("unlimited")) {
+            assert.doesNotMatch(result.stdout, /killed it|raise the limit|--memory-max/, name);
+          }
         }
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
