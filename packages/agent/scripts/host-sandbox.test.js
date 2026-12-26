@@ -12,6 +12,7 @@ const {
   isSystemTrustStorePath,
   isTrustStoreRecursiveAclPath,
   buildSystemdOverride,
+  removedInstallerOptions,
   buildMemoryOverride,
   buildPolkitRule,
   planPolkitRule,
@@ -104,6 +105,40 @@ describe("host-sandbox systemd override", () => {
       (text.match(/\/etc\/ssl\/certs/g) || []).length,
       1,
     );
+  });
+});
+
+describe("host-sandbox folders removed by a re-run", () => {
+  const stateDir = "/opt/tokentimer-agent/state";
+  const previousText = buildSystemdOverride({
+    stateDir,
+    writePaths: ["/etc/nginx/certs", "/srv/tls", "/etc/ssl/certs"],
+    optionalWritePaths: ["/var/www/html/.well-known/acme-challenge", "/var/www/shop/.well-known/acme-challenge"],
+  });
+
+  it("names the options that keep each folder", () => {
+    assert.deepEqual(removedInstallerOptions({ previousText, stateDir }), [
+      "--write-path /etc/nginx/certs",
+      "--write-path /srv/tls",
+      "--acme-webroot /var/www/html",
+      "--acme-webroot /var/www/shop",
+    ]);
+  });
+
+  it("leaves out the folders this run still includes", () => {
+    assert.deepEqual(
+      removedInstallerOptions({
+        previousText,
+        stateDir,
+        writePaths: ["/srv/tls", "/etc/nginx/certs/"],
+        optionalWritePaths: ["/var/www/html/.well-known/acme-challenge"],
+      }),
+      ["--acme-webroot /var/www/shop"],
+    );
+  });
+
+  it("reports nothing on a first installation", () => {
+    assert.deepEqual(removedInstallerOptions({ previousText: "", stateDir }), []);
   });
 });
 

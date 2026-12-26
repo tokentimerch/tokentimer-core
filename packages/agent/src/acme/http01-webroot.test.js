@@ -259,6 +259,7 @@ describe("webroot inspection on a POSIX host", { skip: LINUX_USER_SKIP }, () => 
     };
     const readOnly = inspectWebroot(webroot, { access });
     assertRefused(readOnly, HTTP01_CODES.WEBROOT_READ_ONLY, undefined);
-    assert.match(readOnly.detail, /--acme-webroot/);
+    // Each installer run replaces the folders of the earlier one.
+    assert.match(readOnly.detail, /every --write-path included, and --acme-webroot \S+$/);
   });
 });

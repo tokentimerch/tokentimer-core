@@ -114,7 +114,9 @@ Options:
                          OS trust store: the installer takes ownership of
                          --write-path dirs, which would break /etc/ssl/certs
                          for the rest of the host. Trust-store dirs are
-                         granted automatically (see --trust-store).
+                         granted automatically (see --trust-store). Pass
+                         every path again on each re-run: the installer lists
+                         the ones it removes.
   --write-paths-file F   File with one absolute write path per line (# comments
                          and blank lines allowed). Merged with --write-path.
   --acme-webroot PATH    Existing web server directory to use for ACME HTTP-01
@@ -767,6 +769,9 @@ done
 for trust_path in $TRUST_STORE_PATHS; do
   OVERRIDE_ARGS="$OVERRIDE_ARGS --write-path $trust_path"
 done
+# Read before the file below is replaced. One option per line.
+# shellcheck disable=SC2086
+REMOVED_OPTIONS=$(node "$HOST_SANDBOX_JS" removed-options --previous-file "$UNIT_DROPIN_FILE" $OVERRIDE_ARGS)
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '%s\n' "[dry-run] mkdir -p $UNIT_DROPIN_DIR"
   # shellcheck disable=SC2086
@@ -892,4 +897,14 @@ if [ -n "$RELOAD_SERVICES" ]; then
   log "     (merged with grants from earlier installs; see $POLKIT_RULE_FILE)"
   log "     Configure policy commandProfiles.reloadArgv as"
   log "     [\"systemctl\",\"reload\",\"<unit>\"] (no sudo)."
+fi
+if [ -n "$REMOVED_OPTIONS" ]; then
+  log ""
+  log "WARNING: the agent loses access to folders of an earlier installation,"
+  log "because this run did not include these options:"
+  printf '%s\n' "$REMOVED_OPTIONS" | while IFS= read -r removed_option; do
+    log "       $removed_option"
+  done
+  log "Certificates that use these folders can no longer be renewed. To keep"
+  log "them, run the installer again with your other options and these ones."
 fi

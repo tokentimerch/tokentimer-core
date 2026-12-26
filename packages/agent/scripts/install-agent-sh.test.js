@@ -231,6 +231,51 @@ describe(
       assert.doesNotMatch(existing.stdout, /\[dry-run\] (?:mkdir|chmod 0755) \S*\.well-known/);
     });
 
+    it("lists the folders of an earlier installation that a re-run removes", t => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-rerun-")));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      // The same package, with its drop-in in a directory this test can write.
+      const agent = path.join(root, "agent");
+      const link = (from, to, except) => {
+        fs.mkdirSync(to, { recursive: true });
+        for (const name of fs.readdirSync(from)) {
+          if (name !== except) fs.symlinkSync(path.join(from, name), path.join(to, name));
+        }
+      };
+      link(path.join(__dirname, ".."), agent, "scripts");
+      link(__dirname, path.join(agent, "scripts"), "install-agent.sh");
+      const dropIns = path.join(root, "drop-ins");
+      const source = fs.readFileSync(installer, "utf8");
+      const script = source.replace(/^UNIT_DROPIN_DIR=.*$/m, () => `UNIT_DROPIN_DIR="${dropIns}"`);
+      assert.notEqual(script, source);
+      const copy = path.join(agent, "scripts", "install-agent.sh");
+      fs.writeFileSync(copy, script);
+      const webroot = path.join(root, "html");
+      fs.mkdirSync(webroot);
+      const rerun = options => {
+        const result = spawnSync("sh", [copy, "--dry-run", "--api-url", "https://cp.example.com", "--workspace-id", "ws-1", "--no-trust-store", ...options], {
+          encoding: "utf8", timeout: 15_000, env: { ...process.env, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout;
+      };
+
+      assert.doesNotMatch(rerun(["--write-path", "/srv/tls"]), /WARNING/);
+      fs.mkdirSync(dropIns);
+      fs.writeFileSync(
+        path.join(dropIns, "override.conf"),
+        `[Service]\nReadWritePaths=${installRoot}/state /srv/tls -${webroot}/.well-known/acme-challenge\n`,
+      );
+      const upgraded = rerun([]);
+      assert.match(upgraded, /WARNING: the agent loses access to folders/);
+      assert.match(upgraded, /^install-agent: {8}--write-path \/srv\/tls$/m);
+      assert.ok(upgraded.includes(`       --acme-webroot ${webroot}\n`));
+      const partial = rerun(["--acme-webroot", webroot]);
+      assert.match(partial, /^install-agent: {8}--write-path \/srv\/tls$/m);
+      assert.doesNotMatch(partial, /^install-agent: +--acme-webroot/m);
+      assert.doesNotMatch(rerun(["--write-path", "/srv/tls", "--acme-webroot", webroot]), /WARNING/);
+    });
+
     it("refuses a missing, relative or redirected webroot before installing", t => {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-webroot-")));
       t.after(() => fs.rmSync(root, { recursive: true, force: true }));

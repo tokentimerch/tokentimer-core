@@ -10,6 +10,7 @@
  *
  * CLI:
  *   node host-sandbox.js override --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]
+ *   node host-sandbox.js removed-options --previous-file FILE --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]
  *   node host-sandbox.js memory-override SIZE
  *   node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]
  *   node host-sandbox.js validate-path PATH
@@ -202,6 +203,32 @@ function buildSystemdOverride({ stateDir, writePaths = [], optionalWritePaths = 
   return lines.join("\n");
 }
 
+const CHALLENGE_SUFFIX = "/.well-known/acme-challenge";
+
+/**
+ * Installer options that would keep what a new override takes away from the
+ * agent. Every run replaces the list of folders, so an option left out removes
+ * a folder that a certificate may still need. OS trust-store folders are left
+ * out, because the installer finds them itself.
+ *
+ * @param {{ previousText: string, stateDir: string, writePaths?: string[], optionalWritePaths?: string[] }} options
+ *   previousText is the override written by an earlier run
+ * @returns {string[]}
+ */
+function removedInstallerOptions({ previousText, stateDir, writePaths = [], optionalWritePaths = [] } = {}) {
+  const kept = new Set([stateDir, ...writePaths, ...optionalWritePaths].map(validateAbsolutePath));
+  const previous = [...String(previousText || "").matchAll(/^ReadWritePaths=(.*)$/gm)]
+    .flatMap((match) => match[1].split(/\s+/))
+    .map((entry) => entry.replace(/^[-+]+/, ""))
+    .filter((entry) => entry.startsWith("/") && !kept.has(entry))
+    .filter((entry) => !Object.values(TRUST_STORE_WRITE_PATHS).some((paths) => paths.includes(entry)));
+  return uniquePreserveOrder(previous).map((entry) =>
+    entry.endsWith(CHALLENGE_SUFFIX)
+      ? `--acme-webroot ${entry.slice(0, -CHALLENGE_SUFFIX.length)}`
+      : `--write-path ${entry}`,
+  );
+}
+
 // Measured with Certbot: at 80 MiB the kernel kills the agent during a renewal or
 // after an outage, and at 96 MiB both complete with almost nothing to spare.
 const MIN_MEMORY_MIB = 128;
@@ -377,6 +404,7 @@ function printUsage() {
   process.stdout.write(
     "Usage:\n" +
       "  node host-sandbox.js override --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]\n" +
+      "  node host-sandbox.js removed-options --previous-file FILE --state-dir DIR [--write-path DIR ...] [--optional-write-path DIR ...]\n" +
       "  node host-sandbox.js memory-override SIZE\n" +
       "  node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]\n" +
       "  node host-sandbox.js validate-path PATH\n" +
@@ -396,6 +424,7 @@ function parseArgs(argv) {
     optionalWritePaths: [],
     reloadServices: [],
     ruleFile: "",
+    previousFile: "",
     replace: false,
     path: "",
     service: "",
@@ -418,6 +447,8 @@ function parseArgs(argv) {
       options.writePaths.push(arg.slice("--write-path=".length));
     } else if (arg === "--optional-write-path") {
       options.optionalWritePaths.push(argv[++i] || "");
+    } else if (arg === "--previous-file") {
+      options.previousFile = argv[++i] || "";
     } else if (arg === "--rule-file") {
       options.ruleFile = argv[++i] || "";
     } else if (arg.startsWith("--rule-file=")) {
@@ -467,6 +498,18 @@ function main(argv = process.argv.slice(2)) {
         optionalWritePaths: options.optionalWritePaths,
       }),
     );
+    return 0;
+  }
+  if (command === "removed-options") {
+    let previousText = "";
+    try {
+      previousText = fs.readFileSync(options.previousFile, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    for (const option of removedInstallerOptions({ ...options, previousText })) {
+      process.stdout.write(`${option}\n`);
+    }
     return 0;
   }
   if (command === "memory-override") {
@@ -543,6 +586,7 @@ module.exports = {
   isSystemTrustStorePath,
   isTrustStoreRecursiveAclPath,
   buildSystemdOverride,
+  removedInstallerOptions,
   buildMemoryOverride,
   buildPolkitRule,
   planPolkitRule,

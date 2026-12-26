@@ -67,7 +67,7 @@ The job error starts with one of these codes. A failed run leaves the installed 
 | `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
 | `HTTP01_DOMAIN_NOT_ALLOWED` | A name in the certificate is not covered by `domains` for this webroot | Add the name to `acmeWebroots`, then restart the agent |
 | `HTTP01_CLIENT_BUSY` | Another Certbot run is active on this agent | Wait for it to finish |
-| `HTTP01_WEBROOT_*` | The agent cannot use the directory | Follow the message, then re-run the installer with `--acme-webroot` if access is missing |
+| `HTTP01_WEBROOT_*` | The agent cannot use the directory | Follow the message. If access is missing, re-run the installer with all its [original options](linux/installer.md#installer-flags) and `--acme-webroot` |
 
 After you fix the cause, TokenTimer [retries an automatic renewal](operations.md#recover-a-failed-job) by itself. Start the renewal again yourself if the job was rejected: `HTTP01_DOMAIN_NOT_ALLOWED`, `HTTP01_WEBROOT_NOT_ALLOWED` and `HTTP01_WEBROOT_OVERLAP`.
 
