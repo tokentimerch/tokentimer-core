@@ -112,7 +112,8 @@ async function requestIssuance({ client, operator, issuance, planId, planHash: s
   const job = outcome.job || outcome;
   await writeAudit({ client, actorUserId: operator.userId, subjectUserId: operator.userId, action: "CERTOPS_JOB_CREATED_MANUAL",
     targetType: "certificate_job", targetId: job.id, workspaceId: operator.workspaceId,
-    metadata: { jobId: job.id, operation: "issue", subjectType: job.subjectType, subjectId: job.subjectId, source: "api", via: "operator_connection" } });
+    metadata: { jobId: job.id, operation: "issue", subjectType: job.subjectType, subjectId: job.subjectId, source: "api", via: "operator_connection",
+      connection_id: operator.connectionId, request_id: requestId } });
   const expires = new Date(now.getTime() + APPROVAL_TTL_MS);
   const inserted = await client.query(`INSERT INTO operator_action_requests
     (id,workspace_id,connection_id,user_id,request_id,plan_id,plan_hash,operation,identity_id,subject_id,job_id,approval_expires_at,created_at,updated_at)

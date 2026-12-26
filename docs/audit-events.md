@@ -82,7 +82,7 @@ Delivery events include `alert_id` and `alert_key` when an alert exists. Workspa
 - `OPERATOR_CONNECTION_INITIALIZED` records each successful connection handshake of a remote assistant, even seconds after the previous one. Metadata includes `via`, `connection_id`, `transport: oauth` and `handshake` (`initialize` or `server_discover`, depending on the client's protocol version). A token refresh, a refused sign-in or a rejected handshake records nothing.
 - `OPERATOR_READ_ACTIVITY` records that an assistant connection successfully read data. Metadata includes `via`, `connection_id`, `tool` (such as `tt_list_tokens`) and `transport`: `oauth` for remote sign-in or `connection_credential` for the local adapter.
 
-To follow one assistant, search the **Audit** page for its connection ID. **MCP assistants** does not show this ID. Copy it from `OPERATOR_CONNECTION_CREATED` for a remote sign-in or a connection created through the API, or from `OPERATOR_ENROLLMENT_REDEEMED` for a local adapter set up with a setup code. Both events name the represented user.
+In **Audit**, select **This workspace** to follow a colleague’s assistant. Search for the `connection_id` from `OPERATOR_CONNECTION_CREATED` or, for a local setup code, `OPERATOR_ENROLLMENT_REDEEMED`. The redemption row has no actor. Use `subject_user_id` in the export to identify the represented user. For certificate issuance, `CERTOPS_JOB_CREATED_MANUAL` includes the connection and request IDs.
 
 Connection and read events also name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
 
@@ -91,7 +91,7 @@ Connection and read events also name the represented user and never contain cred
 - **A local adapter's start is not visible.** Its handshake stays on the user's computer. Its first recorded read shows activity, not the start of a session.
 - **Disconnections are not recorded.** No event does not mean that an assistant is disconnected.
 - **Only successful reads are recorded.** Previews, listing the available tools and refused requests are not. One tool can appear with another: `tt_get_certificate` with a fingerprint also records `tt_list_certificates`.
-- **An audit problem does not refuse a read.** If the audit write fails, or has to wait too long for a database lock, the assistant still gets its answer, the event is not recorded and the API logs `Operator activity audit write failed`. Each database wait is limited to 250 ms. Changes keep their own events and are not saved without them.
+- **If recording fails**, the assistant still gets its answer. The API logs `Operator activity audit write failed`. Acquiring a database connection and waiting for a lock each have a 250 ms limit. Each statement has a one-second limit. Changes still require their own audit events.
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 

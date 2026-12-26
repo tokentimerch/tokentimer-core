@@ -448,6 +448,13 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
         assert.equal(tools.find(tool => tool.name === "tt_request_issuance").validateOutput(submitted.body), true);
         assert.equal(submitted.body.state, approval ? "pending_approval" : "pending");
+        const events = await pool.query(
+          "SELECT metadata FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_JOB_CREATED_MANUAL' AND metadata->>'jobId'=$2",
+          [workspaceId, String(submitted.body.jobId)],
+        );
+        assert.equal(events.rowCount, 1);
+        assert.equal(events.rows[0].metadata.connection_id, c.id);
+        assert.equal(events.rows[0].metadata.request_id, requestId);
         const source = await pool.query("SELECT subject_id FROM certificate_jobs WHERE id=$1", [submitted.body.jobId]);
         const certificateId = source.rows[0].subject_id;
         const certificates = await get("/api/v1/operator/certificates", c.credential);
