@@ -136,6 +136,20 @@ describe("operator connections on PostgreSQL", { concurrency: false }, () => {
     assert.equal((await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid, false);
   });
 
+  it("refuses legacy connections and new grants for an anonymized creator", async () => {
+    const userId = await createUser("former");
+    const workspaceId = await createWorkspace(userId);
+    const options = { userId, workspaceId, noExpiry: true };
+    const { connection, plaintextCredential } = await create(options);
+    await pool.query(
+      "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+      [userId, `deleted+${userId}@example.invalid`],
+    );
+    assert.equal((await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid, false);
+    assert.equal((await connections.authenticateConnectionId({ connectionId: connection.id })).valid, false);
+    await assert.rejects(create(options), { code: connections.CONNECTION_FORBIDDEN });
+  });
+
   it("honors the implicit workspace-owner rule and nothing broader", async () => {
     const { plaintextCredential } = await create({ userId: owner, roleCeiling: "admin", scopes: ["mcp:agents:read"] });
     const outcome = await connections.authenticateCredential({ rawCredential: plaintextCredential });

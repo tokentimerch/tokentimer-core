@@ -125,8 +125,26 @@ test("creation defaults to 90 days and tracking, and log scrubbing preserves onl
     { name: "Vault cron", scopes: ["scan"], days: 90, track: true });
   assert.equal(parseCreation({ name: "Vault cron", scopes: ["scan"], expires_in_days: 366 }), null);
   assert.equal(parseCreation({ name: "Vault cron", scopes: [] }), null);
+  assert.equal(parseCreation({ name: "🔑🔑", scopes: ["scan"] }), null);
+  assert.equal(parseCreation({ name: "🔑".repeat(100), scopes: ["scan"] }).name, "🔑".repeat(100));
+  assert.equal(parseCreation({ name: "🔑".repeat(101), scopes: ["scan"] }), null);
   const raw = family.generate();
   const { lookupPrefix } = family.parse(raw);
   assert.equal(parseCreation({ name: raw, scopes: ["scan"] }), null);
   assert.equal(scrubLogString(`Failed ${raw}; prefix ${lookupPrefix}`), `Failed [REDACTED]; prefix ${lookupPrefix}`);
+});
+
+test("audit redaction preserves escaped text and scrubs nested keys and values", async () => {
+  const raw = family.generate();
+  const escaped = `\t${raw.slice(1)}`;
+  const metadata = { name: escaped, nested: [{ [raw]: `note ${raw}` }], count: 3, enabled: true };
+  let stored;
+  await require("../../apps/api/services/audit").writeAudit({
+    action: "TOKEN_IMPORTED", metadata,
+    client: { async query(_sql, params) { stored = params[6]; } },
+  });
+  assert.deepEqual(stored, {
+    name: escaped, nested: [{ "[REDACTED]": "note [REDACTED]" }], count: 3, enabled: true,
+  });
+  assert.equal(metadata.nested[0][raw], `note ${raw}`);
 });

@@ -494,6 +494,31 @@ describe('ExecutorJobsPanel approvals', () => {
     expect(dialog.getByRole('button', { name: 'Approve' })).toBeEnabled();
   });
 
+  it.each([true, false])(
+    'shows the automation origin and reserves approval for a different manager (creator %s)',
+    isAutomationTokenCreator => {
+      useCertOpsJobsMock.mockReturnValue(
+        jobsState({
+          jobs: [
+            {
+              ...pendingJob,
+              requestedByUserId: null,
+              requestedViaAutomationToken: true,
+              isAutomationTokenCreator,
+              soloConfirmationEligible: false,
+            },
+          ],
+        })
+      );
+      renderPanel({ currentUserId: 42, soloConfirmation: true });
+      expect(screen.getByText('Automation token request')).toBeInTheDocument();
+      const approve = screen.getByRole('button', { name: 'Approve' });
+      if (isAutomationTokenCreator) expect(approve).toBeDisabled();
+      else expect(approve).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
+    }
+  );
+
   it('shows the requester why approval needs a different person while leaving rejection available', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({

@@ -69,3 +69,33 @@ test("Vault example does not echo secrets on HTTP, transport, or item failure", 
   await assert.rejects(scanAndImport(env, async () => { throw new Error(env.TOKENTIMER_AUTOMATION_TOKEN); }),
     { message: "Vault scan request failed" });
 });
+
+test("Vault example reports known scan refusals without echoing response data", async () => {
+  for (const [status, detail, hint] of [
+    [400, { code: "INTEGRATION_PRIVATE_ADDRESS_BLOCKED" }, "INTEGRATION_ALLOW_PRIVATE_IPS"],
+    [400, { error: "Vault address not allowed" }, "allowlists"],
+    [403, { code: "OUTBOUND_POLICY_DENIED" }, "allowlists"],
+    [403, { code: "VAULT_PERMISSION_DENIED" }, "Vault policy"],
+    [400, { code: env.VAULT_TOKEN }, "HTTP 400"],
+  ]) {
+    const { calls, request } = fake([{ error: env.VAULT_TOKEN, ...detail }, status]);
+    await assert.rejects(scanAndImport(env, request), (err) =>
+      err.message.includes(hint) && !err.message.includes(env.VAULT_TOKEN));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("Vault example diagnoses partial scans without printing mount names or provider errors", async () => {
+  for (const [flag, hint] of [
+    ["permissionDenied", "Vault read policy"],
+    ["truncated", "item limit"],
+    ["hasExcludedPaths", "excluded paths"],
+    ["hasErrors", "mount access"],
+  ]) {
+    const item = { ...scan.summary[0], complete: false, [flag]: true, error: env.VAULT_TOKEN };
+    const { calls, request } = fake([{ ...scan, summary: [item, scan.summary[1]] }, 200]);
+    await assert.rejects(scanAndImport(env, request), (err) =>
+      err.message.includes(hint) && !err.message.includes(env.VAULT_TOKEN) && !err.message.includes(item.mount));
+    assert.equal(calls.length, 1);
+  }
+});

@@ -357,6 +357,19 @@ async function transferTokenAssociations(
   // Serialize authority changes with CertOps admission/dispatch in both tenants.
   await client.query("SELECT id FROM workspaces WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [[fromWorkspaceId, toWorkspaceId]]);
 
+  // The credential and its expiry reminder belong to the same workspace.
+  // Refuse the whole selection before changing any associations.
+  const tracked = await client.query(
+    `SELECT 1 FROM workspace_automation_tokens
+      WHERE workspace_id = $1 AND inventory_token_id = ANY($2::int[]) LIMIT 1`,
+    [fromWorkspaceId, tokenIds],
+  );
+  if (tracked.rowCount) {
+    throw new TransferAssociationConflictError(
+      "Deselect automation token expiry records before transferring items.",
+    );
+  }
+
   const sourceGroups = await loadWorkspaceGroups(client, fromWorkspaceId);
   const destGroups = await loadWorkspaceGroups(client, toWorkspaceId);
   const { map: groupIdMap } = buildContactGroupTransferMap(

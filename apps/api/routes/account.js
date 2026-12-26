@@ -12,6 +12,7 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
 
@@ -65,6 +66,31 @@ router.delete(
         }
       }
 
+      // Settle pending enrollments before collecting active connections. A
+      // concurrent redemption that finishes first must be included below.
+      await client.query(
+        `UPDATE operator_enrollment_grants
+            SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
+          WHERE user_id = $1 AND status = 'pending'`,
+        [userId],
+      );
+
+      // Revoke before locking workspaces, in the same transaction as the
+      // account change. Revocation also cancels jobs that have not yet started.
+      const connections = await client.query(
+        `SELECT id, workspace_id FROM operator_connections
+          WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id, id`,
+        [userId],
+      );
+      for (const connection of connections.rows) {
+        await revokeConnection({
+          client,
+          workspaceId: connection.workspace_id,
+          connectionId: connection.id,
+          revokedBy: userId,
+        });
+      }
+
       // Remove sessions where passport.user equals this userId
       await client.query(
         "DELETE FROM session WHERE sess->'passport'->>'user' = $1",
@@ -76,15 +102,15 @@ router.delete(
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
 
-      // Block new members until the end of the transaction: the checks below
-      // decide which workspaces are deleted.
+      // Block other membership changes until the end of the transaction: the checks
+      // below decide which workspaces are deleted.
       await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
              OR EXISTS (
                SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
+                WHERE m.workspace_id = w.id AND m.user_id = $1
              )
           ORDER BY w.id
             FOR UPDATE OF w`,

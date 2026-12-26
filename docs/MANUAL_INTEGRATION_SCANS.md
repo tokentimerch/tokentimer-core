@@ -17,9 +17,20 @@ Send `Authorization: Bearer` and `Content-Type: application/json` to your TokenT
 3. With the same token, `POST` the top-level `scan_id` and the selected `items` unchanged to `/api/v1/integrations/import`. For Vault or OpenBao, use `/api/v1/integrations/vault/import` instead. The API checks the saved scan and the provenance of the selected items. You can omit `workspace_id`; if supplied, it must match the token.
 4. Check `error_count` even on HTTP `201`, which can include item errors. Open **Tokens** in the target workspace and verify the imported records' source and expiry. These records describe provider inventory; they are not credentials for TokenTimer or for the provider. Check **Audit** for the workspace automation token's name or prefix.
 
+For a token-based scan, send these JSON fields. Use provider credentials with read access to the requested inventory.
+
+| Provider | Fields |
+| --- | --- |
+| `aws` | `accessKeyId`, `secretAccessKey` and `sessionToken` for temporary credentials |
+| `azure` | `vaultUrl` and `token` |
+| `azure-ad` | `token` |
+| `gcp` | `projectId` and `accessToken` |
+| `github` or `gitlab` | `baseUrl` and `token` |
+| `vault` | `address`, `token` and an optional `mounts` array |
+
 ### Example: preview GitLab inventory
 
-In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` from your secret store. Set `TOKENTIMER_URL` to your TokenTimer HTTPS origin. The example uses GitLab.com; replace `https://gitlab.com` for a self-managed GitLab. Use Bash, `curl`, and `jq` with shell tracing off. Keep the private result until you have reviewed it, then enter `yes` to import every returned item or cancel with Enter.
+In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` from your secret store. Set `TOKENTIMER_URL` to your TokenTimer HTTPS origin. The example uses GitLab.com; replace `https://gitlab.com` for a self-managed GitLab. Use Bash, `curl`, and `jq` with shell tracing off. Review the preview privately. Enter `yes` to import every item or press Enter to cancel. The example deletes temporary files on exit.
 
 ```bash
 (
@@ -35,9 +46,15 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
     curl --fail --silent --show-error --header @"$work/auth" \
       --header 'Content-Type: application/json' --data-binary @- \
       "$TOKENTIMER_URL/api/v1/integrations/gitlab/scan" >"$work/scan.json"
-  jq -e '(.scan_id | type == "string" and length > 0) and
-    (.items | type == "array") and (.summary | length > 0) and
-    all(.summary[]; .complete == true)' "$work/scan.json" >/dev/null
+  if ! jq -e '(.scan_id | type == "string" and length > 0) and
+    (.items | type == "array") and (.summary | type == "array" and length > 0) and
+    all(.summary[]; .complete == true)' "$work/scan.json" >/dev/null; then
+    printf '%s\n' 'GitLab scan incomplete or missing scan ID. Nothing imported. Check permissions and item limits.' >&2
+    jq -r '.summary[]? | select(.complete != true) |
+      (if (.sourceKind | IN("gitlab-project-token","gitlab-group-token","gitlab-pat","gitlab-deploy-token","gitlab-trigger-token","gitlab-ssh-key"))
+       then .sourceKind else "unknown scope" end) + (if .truncated == true then " (truncated)" else " (incomplete)" end)' "$work/scan.json" >&2
+    exit 1
+  fi
   jq '.items[] | {name, location}' "$work/scan.json"
   if jq -e '.items | length == 0' "$work/scan.json" >/dev/null; then exit 0; fi
   read -r -p 'Import all listed items? Type yes to continue: ' answer
@@ -53,9 +70,9 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
 
 ## If the run fails
 
-- HTTP `401`: Check the token was copied correctly and isn't expired or revoked. Send it without a `Cookie` header.
+- HTTP `401`: Check that the automation token is valid and sent without cookies. For scan failures also verify the provider credential.
 - HTTP `403`: Check the token scope, workspace and scan provenance. A provider permission failure also requires checking the provider credential. Do not retry cleanup by changing the selected items.
-- HTTP `429`: Honor `Retry-After` before retrying.
+- HTTP `429`: Check both TokenTimer and provider rate limits. Honor `Retry-After` when present.
 - Import item errors: Some records may already be saved. Inspect the result in private, check **Tokens**, and retry only the intended items after correcting the failure.
 
 Cleanup is optional, destructive, and not needed to import inventory. It requires `import` and `cleanup`, `cleanup.enabled: true` and `cleanup.provider` in the import body, and the top-level `scan_id` from a fresh, eligible persisted scan. See [Cleanup and removal](AUTO_SYNC.md#cleanup-and-removal) before enabling it.

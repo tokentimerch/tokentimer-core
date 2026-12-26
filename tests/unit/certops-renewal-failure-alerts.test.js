@@ -51,6 +51,12 @@ function createMockClient(handler) {
 // linked to token 77, no existing alert, one admin, email-eligible group.
 function happyPathHandler(overrides = {}) {
   return (sql, params) => {
+    if (sql.includes("FROM workspace_contacts")) {
+      const known = overrides.contacts || ((id) => `${id}@example.test`);
+      return {
+        rows: params[1].map((id) => ({ id, email: known(id), whatsapp: null })),
+      };
+    }
     if (sql.includes("FROM managed_certificates")) {
       return overrides.managedCert !== undefined
         ? overrides.managedCert
@@ -312,6 +318,38 @@ describe("renewalFailureAlerts.queueCertRenewalFailedAlert", () => {
       q.text.includes("INSERT INTO alert_queue"),
     );
     assert.deepEqual(JSON.parse(insert.params[4]), ["email", "webhooks"]);
+  });
+
+  it("uses the workspace default when the group has only WhatsApp contacts", async () => {
+    // Renewal failures never go out over WhatsApp, configured or not.
+    const { state, client } = createMockClient(
+      happyPathHandler({
+        assignedGroups: { rows: [{ contact_group_id: "g-phone" }] },
+        settings: {
+          rows: [
+            {
+              email_alerts_enabled: true,
+              contact_groups: [
+                { id: "g-phone", whatsapp_contact_ids: ["c1"] },
+                { id: "g-hook", webhook_names: ["ops"] },
+              ],
+              default_contact_group_id: "g-hook",
+              webhook_urls: [{ name: "ops" }],
+            },
+          ],
+        },
+      }),
+    );
+    const outcome = await queueCertRenewalFailedAlert({
+      client,
+      job: renewJob(),
+      workspaceId: WORKSPACE_A,
+    });
+    assert.equal(outcome.queued, true);
+    const insert = state.queries.find((q) =>
+      q.text.includes("INSERT INTO alert_queue"),
+    );
+    assert.deepEqual(JSON.parse(insert.params[4]), ["webhooks"]);
   });
 
   it("builds a stable alert key from the job id", () => {

@@ -8,7 +8,7 @@ const {
   splitExisting,
 } = require("../../apps/api/services/onboarding/summary");
 
-const emailContact = { id: "c1", details: { email: "ops@example.com" } };
+const emailContact = { id: "c1", details: { email: "ops@example.com" }, email: "ops@example.com" };
 const phoneOnly = { id: "c2", details: {} };
 
 describe("onboarding summary helpers", () => {
@@ -109,6 +109,46 @@ describe("groups attached to session items", () => {
     ],
     default_contact_group_id: "g1",
   };
+
+  it("counts configured contacts separately from reachable expiry groups", async () => {
+    const disabled = {
+      ...settings,
+      email_alerts_enabled: false,
+      plan: "team",
+      webhook_urls: [{ name: "channel", url: "https://example.test/hook" }],
+      contact_groups: [...settings.contact_groups, { id: "hook", webhook_names: ["channel"] }],
+    };
+    const pool = {
+      async query(sql, params) {
+        if (sql.includes("FROM workspace_settings")) return { rows: [disabled] };
+        if (sql.includes("FROM workspace_contacts")) {
+          assert.equal(params[0], "w1");
+          return { rows: [emailContact] };
+        }
+        if (sql.includes("token_contact_groups")) {
+          return { rows: [
+            { token_id: 51, contact_group_id: "g1" },
+            { token_id: 52, contact_group_id: "g1" },
+            { token_id: 52, contact_group_id: "hook" },
+          ] };
+        }
+        return { rows: sql.includes("COUNT(") ? [{ n: 0 }] : [] };
+      },
+    };
+    const summarize = () => buildSummary(pool, {
+      workspaceId: "w1",
+      certops: { observedCertificates: { items: [{ tokenId: 51 }, { tokenId: 52 }] } },
+    });
+    const first = await summarize();
+    assert.equal(first.alerts.contactGroups.defaultHasEmailRecipient, true);
+    assert.equal(first.alerts.contactGroups.defaultHasRecipient, false);
+    assert.deepEqual(first.references.tokenGroups, { 51: [], 52: ["hook"] });
+    disabled.default_contact_group_id = "hook";
+    const next = await summarize();
+    assert.equal(next.alerts.contactGroups.defaultHasRecipient, true);
+    assert.deepEqual(next.references.tokenGroups, { 51: [], 52: ["hook"] });
+    assert.equal(JSON.stringify(next).includes("example.test"), false);
+  });
 
   it("lists only groups that exist and reach a recipient", () => {
     const reachable = reachableGroupIds(settings, [emailContact, phoneOnly]);

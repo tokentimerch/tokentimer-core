@@ -334,6 +334,25 @@ describe('CertificateDetailsModal', () => {
     }
   );
 
+  it('asks for a new status when the operator refreshes the addresses', async () => {
+    const refresh = vi.fn();
+    renderModal({
+      canManageRevocation: true,
+      workspaceId: 'workspace-1',
+      certOps: {
+        certificate: {
+          ...certificate,
+          fingerprintSha256: 'a'.repeat(64),
+          observedRevocation: { verdict: 'disabled' },
+        },
+        refresh,
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review addresses' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps renewal badges in the header and private key in the body', () => {
     renderModal({
       certOps: {
@@ -634,6 +653,23 @@ describe('CertificateDetailsModal', () => {
     expect(screen.getByText('Managed certificate ID')).toBeInTheDocument();
     expect(screen.getByText('SHA-256 fingerprint')).toBeInTheDocument();
     expect(screen.queryByText('Technical details')).not.toBeInTheDocument();
+  });
+
+  it('shows the identity UUID separately from the managed certificate ID', () => {
+    const identityId = '88888888-3333-4444-8111-000099991111';
+    renderModal({ identityId });
+    const diagnostics = screen.getByTestId('certificate-diagnostics');
+    const row = within(diagnostics)
+      .getByText('Certificate identity UUID')
+      .closest('[data-detail-row]');
+    expect(within(row).getByTitle(identityId)).toBeInTheDocument();
+    expect(
+      within(row).getByRole('button', {
+        name: 'Copy to clipboard',
+        hidden: true,
+      })
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(certificate.id)).not.toBeInTheDocument();
   });
 
   it('places the advanced certificate diagnostics inside Certificate operations', () => {

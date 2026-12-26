@@ -29,6 +29,7 @@ const {
   parseSubjectAltNames,
 } = require("./parser");
 const { normalizeObservedRevocation } = require("./observedRevocation");
+const { withoutRevocationDiagnostics } = require("./observedRevocationDiagnostics");
 const { retainObservedRevocationOnUnverifiedGoodSql } = require("./certificateSecurity");
 const {
   upsertManagedCertificateByMonitorSource,
@@ -794,6 +795,7 @@ async function upsertInventoryForObservation(client, observation) {
         tokenNotesSourceLabel: isFilesystem
           ? "agent filesystem discovery"
           : "agent Windows discovery",
+        contactGroupsFromAgentRowId: observation.agentRowId,
       },
       existingManagedCertificate,
     );
@@ -1063,7 +1065,7 @@ async function persistOneObservation(client, observation) {
   delete clientMetadata.certificatePem;
 
   const metadata = {
-    ...clientMetadata,
+    ...withoutRevocationDiagnostics(clientMetadata),
     // Security-relevant invariant: server-owned fields win.
     agentId: observation.agentId,
     summary: observation.summary,

@@ -53,6 +53,7 @@ const {
   loadSoloApprovalPolicy,
 } = require("./jobApprovalAuthority");
 const {
+  AUTOMATION_REQUEST_CREATORS,
   CERTOPS_JOB_NOT_FOUND,
   appendCertificateJobLog,
   jobFromRow,
@@ -342,19 +343,12 @@ function normalizeReason(value) {
   return redactGenericSecrets(trimmed);
 }
 
-/**
- * Non-requester rule. requested_by_user_id is the authority: when it is set
- * and equals the approver, the approval is forbidden. Jobs requested via an
- * API token have requested_by_user_id = null and may be approved by any
- * authorized member (the token does not map to a session user in this
- * schema; if a caller resolves such a mapping it must pass the resolved id
- * as requestedByUserId at creation time to get self-approval protection).
- */
+// A machine renewal keeps its own identity, but its token creator cannot
+// provide the independent approval required by the workspace.
 function assertNonRequester(job, approverUserId) {
   if (
-    job.requestedByUserId !== null &&
-    job.requestedByUserId !== undefined &&
-    String(job.requestedByUserId) === String(approverUserId)
+    job.isAutomationTokenCreator ||
+    (job.requestedByUserId != null && String(job.requestedByUserId) === String(approverUserId))
   ) {
     throw serviceError(
       "The user who requested a CertOps job cannot approve it",
@@ -363,14 +357,14 @@ function assertNonRequester(job, approverUserId) {
   }
 }
 
-async function loadJobForApproval(db, workspaceId, jobId, { lock = false } = {}) {
+async function loadJobForApproval(db, workspaceId, jobId, { lock = false, viewerUserId } = {}) {
   const result = await db.query(
     `SELECT id, workspace_id, operation, status, mode, source, payload,
             subject_type, subject_id, enrollment_id, assigned_agent_id, required_target_selector,
             required_dns_provider, required_command_profile,
             requested_by_user_id, requested_by_api_token_id, requested_by_connection_id,
             approved_by_user_id, approval_authority, approved_at, approved_payload_hash,
-            approved_canonical_intent_hash
+            approved_canonical_intent_hash, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE workspace_id = $1
         AND id = $2
@@ -381,7 +375,7 @@ async function loadJobForApproval(db, workspaceId, jobId, { lock = false } = {})
   if (!row) {
     throw serviceError("Certificate job not found", CERTOPS_JOB_NOT_FOUND);
   }
-  const job = jobFromRow(row);
+  const job = jobFromRow(row, viewerUserId);
   job.enrollmentId = row.enrollment_id || null;
   return job;
 }
@@ -523,7 +517,7 @@ async function approveJob(options, { newlyCreatedJob = false } = {}) {
       !await hasActiveJobApprover(db, workspaceId, approverUserId, { lock: true }))) {
     throw serviceError("Solo confirmation requires an authorized operator and workspace Job approval off", CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE);
   }
-  const job = await loadJobForApproval(db, workspaceId, jobId, { lock: true });
+  const job = await loadJobForApproval(db, workspaceId, jobId, { lock: true, viewerUserId: approverUserId });
   if (job.status !== "pending_approval") {
     throw serviceError(
       "Certificate job is not awaiting approval",

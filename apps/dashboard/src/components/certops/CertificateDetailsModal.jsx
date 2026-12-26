@@ -3,6 +3,7 @@ import {
   ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
+import { CertificateRevocationSection } from './RevocationOrigins.jsx';
 import Section from '../DashboardDetailsSection.jsx';
 import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
@@ -188,6 +189,7 @@ function DetailRow({
 // Collapsed by default; lives at the end of Certificate operations.
 function CertificateDiagnostics({
   certificate,
+  identityId,
   canCompare,
   uncheckedRevocation,
   workspaceId,
@@ -227,6 +229,15 @@ function CertificateDiagnostics({
                 fingerprint={certificate.fingerprintSha256}
               />
             ) : null}
+          </DetailRow>
+        ) : null}
+        {hasValue(identityId) ? (
+          <DetailRow label='Certificate identity UUID' {...rowProps}>
+            <CopyableId
+              id={identityId}
+              size='sm'
+              color='dashboard.modal.text'
+            />
           </DetailRow>
         ) : null}
         {hasValue(certificate?.id) ? (
@@ -347,6 +358,7 @@ export default function CertificateDetailsModal({
   isOpen,
   onClose,
   isViewer,
+  canManageRevocation = !isViewer,
   contactGroups = [],
   workspaceContacts = [],
   onTokenUpdated,
@@ -466,8 +478,10 @@ export default function CertificateDetailsModal({
       (observation.verdict === 'not_configured' &&
         !revocationNeedsAttention(observedRevocationDescriptor(observation))));
   const showRevocation = hasRevocation && !uncheckedRevocation;
+  const certificateIdentityId = identityId || certificate?.identityId;
   const hasDiagnostics =
     uncheckedRevocation ||
+    hasValue(certificateIdentityId) ||
     hasAnyValue(certificate?.fingerprintSha256, certificate?.id);
   const hasCertificateOperations =
     hasDiagnostics ||
@@ -1061,6 +1075,18 @@ export default function CertificateDetailsModal({
               </Section>
             ) : null}
 
+            {hasRevocation && !isEditing ? (
+              <CertificateRevocationSection
+                certificate={certificate}
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                canManage={canManageRevocation}
+                enclosed={compactTableSections}
+                onRefresh={certOps.refresh}
+              />
+            ) : null}
+
             {hasCertificateOperations ? (
               <Section
                 title='Certificate operations'
@@ -1079,6 +1105,7 @@ export default function CertificateDetailsModal({
                         certificate?.fingerprintSha256,
                       ])}
                       certificate={certificate}
+                      identityId={certificateIdentityId}
                       canCompare={isOpen && !isEditing}
                       uncheckedRevocation={uncheckedRevocation}
                       workspaceId={
@@ -1206,7 +1233,7 @@ export default function CertificateDetailsModal({
                 managedCertificateId={
                   identityId ? managedCertificateId : certificate?.id
                 }
-                identityId={identityId || certificate?.identityId}
+                identityId={certificateIdentityId}
                 isOpen={isOpen}
                 registration={
                   !isEditing && !currentRegistration?.changed

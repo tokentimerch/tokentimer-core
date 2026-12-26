@@ -9,7 +9,11 @@ const submitRecovery = " Replay the same reviewed plan and request ID with the s
 const conflictGuidance = {
   CERTOPS_WORKSPACE_PAUSED: "Check whether certificate operations should resume before retrying.",
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: "Wait for in-progress renewals to finish.",
-  OPERATOR_PENDING_LIMIT: "Review the renewals waiting for approval.",
+  OPERATOR_PENDING_LIMIT: "Review automation token and assistant requests waiting for approval.",
+  OPERATOR_CERTIFICATE_NOT_MANAGED: "Select a managed certificate with a renewal profile in TokenTimer.",
+  OPERATOR_CERTIFICATE_RETIRED: "Select an active certificate. Retired certificates cannot be renewed.",
+  CERTOPS_ACME_STORE_ORDER_UNCERTAIN: "Resolve the existing Windows store enrollment before requesting another renewal.",
+  CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, profile and original agent capabilities.",
   OPERATOR_PLAN_EXPIRED: "Create and review a new preview.",
   OPERATOR_INTENT_STALE: "The renewal intent changed. Create and review a new preview.",
   OPERATOR_PLAN_USED: "Check the original submission using its request ID.",
@@ -67,16 +71,19 @@ async function run(mode, env, request = fetch) {
     }
     if (!expected.includes(response.status)) {
       let conflict;
-      if (response.status === 409) {
+      if (response.status === 400 || response.status === 409) {
         const details = await response.json().catch(() => null);
         if (typeof details?.code === "string" && Object.hasOwn(conflictGuidance, details.code)) {
           conflict = conflictGuidance[details.code];
         }
       }
       const recovery = {
+        400: conflict || "Check the renewal request fields.",
         401: "Check the credential.",
         403: "Check the renewal scope, token workspace and edition eligibility.",
-        404: "Check the API origin, feature availability and requested record.",
+        404: label === "Preview"
+          ? "Copy the Certificate identity UUID from Advanced certificate diagnostics. Check the workspace and API origin."
+          : "Check the API origin, feature availability and requested record.",
         409: conflict || "Review the plan, request ID and workspace renewal policy in TokenTimer.",
         429: "Wait before retrying. Keep the same inputs for a submission.",
       }[response.status] || "Check TokenTimer without printing the response body.";

@@ -37,6 +37,18 @@ describe('workspace automation token creation', () => {
     apiClient.get.mockResolvedValue({ data: { tokens: [] } });
   });
 
+  it('counts token names in Unicode characters', async () => {
+    render(page());
+    const input = await screen.findByRole('textbox', { name: /token name/i });
+    const create = screen.getByRole('button', { name: 'Create token' });
+    fireEvent.change(input, { target: { value: '🔑🔑' } });
+    expect(create).toBeDisabled();
+    fireEvent.change(input, { target: { value: '🔑'.repeat(100) } });
+    expect(create).toBeEnabled();
+    fireEvent.change(input, { target: { value: '🔑'.repeat(101) } });
+    expect(create).toBeDisabled();
+  });
+
   it('shows the destination, submits safe defaults, and clears the secret when changing workspace', async () => {
     apiClient.post.mockResolvedValue({
       data: {

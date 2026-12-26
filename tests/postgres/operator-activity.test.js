@@ -414,6 +414,28 @@ describe("operator connection and read auditing on PostgreSQL", { concurrency: f
     assert.equal((await audited(reader.connectionId, READ)).length, 1, "recording resumes with the next read");
   });
 
+  it("finishes the read while the pool is full and returns the late checkout unused", async () => {
+    const { connectionId } = await localConnection();
+    const held = [];
+    try {
+      for (let i = 0; i < pool.options.max; i++) held.push(await pool.connect());
+      logged.length = 0;
+      const started = Date.now();
+      await activity.recordRead({
+        operator: { workspaceId: workspace, connectionId, userId: manager },
+        route: "/api/v1/operator/tokens",
+        transport: "connection_credential",
+      });
+      assert.ok(Date.now() - started < 3000);
+      assert.equal(logged.filter((entry) => entry.includes("AUDIT_POOL_TIMEOUT")).length, 1);
+    } finally {
+      for (const client of held) client.release();
+    }
+    assert.equal((await audited(connectionId, READ)).length, 0);
+    assert.equal(pool.waitingCount, 0);
+    assert.equal(pool.idleCount, pool.totalCount);
+  });
+
   it("gives up quickly when the audit write has to wait, and leaves the pool usable", async () => {
     const readers = await Promise.all(Array.from({ length: 12 }, () => localConnection()));
     const grant = await authorizeRemote();
@@ -438,7 +460,11 @@ describe("operator connection and read auditing on PostgreSQL", { concurrency: f
       const waits = await pending;
       assert.ok(unrelated < 3000, `an unrelated query waited ${unrelated} ms`);
       assert.ok(Math.max(...waits) < 5000, `a request waited ${Math.max(...waits)} ms`);
-      assert.equal(logged.filter((entry) => entry.includes("Operator activity audit write failed") && entry.includes("55P03")).length, 13);
+      // Some readers may time out waiting for a client before they can reach the locked row.
+      const failures = logged.filter((entry) => entry.includes("Operator activity audit write failed"));
+      assert.equal(failures.length, 13);
+      assert.ok(failures.some((entry) => entry.includes("55P03")));
+      assert.ok(failures.every((entry) => entry.includes("55P03") || entry.includes("AUDIT_POOL_TIMEOUT")));
     } finally {
       await holder.query("ROLLBACK");
       holder.release();

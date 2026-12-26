@@ -38,6 +38,8 @@ function WorkspaceTokens({ workspaceId }) {
   const [workspace, setWorkspace] = useState(null);
   const [tokens, setTokens] = useState(null);
   const [name, setName] = useState('');
+  const nameLength = Array.from(name.trim()).length;
+  const invalidName = nameLength < 3 || nameLength > 100;
   const [days, setDays] = useState('90');
   const [scopes, setScopes] = useState(DEFAULT_SCOPES);
   const [track, setTrack] = useState(true);
@@ -79,7 +81,7 @@ function WorkspaceTokens({ workspaceId }) {
 
   async function create(event) {
     event.preventDefault();
-    if (busy || secret || !tokens || needsReload) return;
+    if (busy || secret || !tokens || needsReload || invalidName) return;
     setBusy(true);
     setError('');
     try {
@@ -223,9 +225,10 @@ function WorkspaceTokens({ workspaceId }) {
                       placeholder='e.g. Scheduled Vault scan'
                       value={name}
                       onChange={event => setName(event.target.value)}
-                      minLength={3}
-                      maxLength={100}
                     />
+                    <Text color={muted} fontSize='xs'>
+                      3 to 100 characters
+                    </Text>
                   </FormControl>
                   <FormControl isRequired>
                     <FormLabel fontSize='sm'>Expires in (days)</FormLabel>
@@ -283,10 +286,7 @@ function WorkspaceTokens({ workspaceId }) {
                   colorScheme='blue'
                   isLoading={busy && !revokeId}
                   isDisabled={
-                    busy ||
-                    needsReload ||
-                    !scopes.length ||
-                    name.trim().length < 3
+                    busy || needsReload || !scopes.length || invalidName
                   }
                 >
                   Create token
