@@ -425,6 +425,11 @@ authorized approver. This takes precedence over the per-job setting. Changing
 the setting requires a fresh decision on unclaimed jobs whose authorization
 is no longer valid.
 
+With **Job approval** on, another manager or admin must approve a renewal
+requested with an automation token. The token creator cannot approve it.
+With the setting off, new token renewals queue immediately. A token renewal
+already waiting for approval still requires independent review.
+
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
 `config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
