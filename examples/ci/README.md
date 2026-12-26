@@ -22,7 +22,7 @@ Use the same token to check status again. Revoking or replacing it blocks access
 
 ## Schedule a Vault scan and import
 
-Create a [workspace automation token](../../docs/MANUAL_INTEGRATION_SCANS.md#create-a-workspace-token) with `scan` and `import`. Run the script from the same checkout as the examples on Node 24. TokenTimer must be able to reach the Vault address. In a file only the scheduler account can read, save the TokenTimer secret as `TOKENTIMER_AUTOMATION_TOKEN` and a restricted Vault credential as `VAULT_TOKEN`. In that file, also set `TOKENTIMER_URL` and `VAULT_ADDR` to HTTPS URLs and `VAULT_MOUNTS` to a comma-separated list of KV v2 or PKI mounts.
+Create a [workspace automation token](../../docs/MANUAL_INTEGRATION_SCANS.md#create-a-workspace-token) with `scan` and `import`. Run the script from the same checkout as the examples on Node 24. Check the [Vault policy](../../docs/configuration/vault.md#minimum-policy), including read access to KV v2 data for this example. Verify that the API can reach Vault and that its [integration address policy](../../docs/CONFIGURATION.md#integration-base-urls) permits the host, especially on private networks. In a file only the scheduler account can read, save the TokenTimer secret as `TOKENTIMER_AUTOMATION_TOKEN` and a restricted Vault credential as `VAULT_TOKEN`. In that file, also set `TOKENTIMER_URL` and `VAULT_ADDR` to HTTPS URLs and `VAULT_MOUNTS` to a comma-separated list of KV v2 or PKI mounts.
 
 ```cron
 15 2 * * * /usr/bin/node --env-file=/etc/tokentimer/vault-scan.env /opt/tokentimer/examples/ci/vault-scan-import.cjs
