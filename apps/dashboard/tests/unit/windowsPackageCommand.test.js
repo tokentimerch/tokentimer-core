@@ -16,8 +16,9 @@ import { AGENT_PACKAGE_VERSION } from '../../src/components/onboarding/agentRele
 const root = path.resolve(import.meta.dirname, '../../../..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const windowsIt = process.platform === 'win32' ? it : it.skip;
-const archive = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.tgz`;
-const inventory = `tokentimer-agent-${AGENT_PACKAGE_VERSION}.inventory.json`;
+const signedVersion = '0.24.0';
+const archive = `tokentimer-agent-${signedVersion}.tgz`;
+const inventory = `tokentimer-agent-${signedVersion}.inventory.json`;
 const files = [
   'verify-agent.ps1',
   archive,
@@ -26,27 +27,66 @@ const files = [
   inventory,
   `${inventory}.p7`,
 ];
-const base = `https://github.com/tokentimerch/tokentimer-core/releases/download/v${AGENT_PACKAGE_VERSION}`;
+const base = `https://github.com/tokentimerch/tokentimer-core/releases/download/v${signedVersion}`;
 
 describe('Windows package command', () => {
   it('offers the verification script and every file it needs from the same release', () => {
-    expect(buildWindowsPackageLinks().map(link => link.url)).toEqual(
-      files.map(file => `${base}/${file}`)
-    );
+    expect(
+      buildWindowsPackageLinks(signedVersion).map(link => link.url)
+    ).toEqual(files.map(file => `${base}/${file}`));
+  });
+
+  it.each(['0.21.0', '0.21.1', '0.22.0', '0.23.0'])(
+    'uses the published assets and guide for %s',
+    version => {
+      const file = `tokentimer-agent-${version}.tgz`;
+      const legacy = buildWindowsPackageSteps(version);
+      const expected = [file, `${file}.sha256`, 'windows-authenticode.json'];
+      const root = `https://github.com/tokentimerch/tokentimer-core`;
+      expect(buildWindowsPackageLinks(version).map(link => link.url)).toEqual(
+        expected.map(name => `${root}/releases/download/v${version}/${name}`)
+      );
+      const guide = version.startsWith('0.21.')
+        ? 'install-windows.md'
+        : 'windows/verify-archive.md';
+      expect(legacy.guide).toBe(
+        `${root}/blob/v${version}/docs/certops/agent/${guide}`
+      );
+      expect(legacy.checksum).toContain('Get-FileHash');
+      expect(legacy.checksum).toContain("throw 'Checksum mismatch'");
+      expect(legacy.folder).toBe(
+        `$env:ProgramFiles\\TokenTimerAgentPackage-${version}`
+      );
+      expect(buildPackageCommand('windows', version)).not.toMatch(
+        /verify-agent|inventory\.json/
+      );
+    }
+  );
+
+  it('downloads all signed release files from one URL and stops on errors', () => {
+    expect(
+      buildWindowsPackageSteps(signedVersion).download.split('\n')
+    ).toEqual([
+      `$release = '${base}'`,
+      '$files = @(',
+      ...files.map(file => `  '${file}'`),
+      ')',
+      'foreach ($file in $files) { Invoke-WebRequest "$release/$file" -OutFile $file -UseBasicParsing -ErrorAction Stop }',
+    ]);
   });
 
   windowsIt('downloads the same files with PowerShell', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tt-pkg-'));
     try {
       const stub =
-        'function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) "$Uri > $OutFile" }\n';
+        'function Invoke-WebRequest { [CmdletBinding()] param($Uri, $OutFile, [switch]$UseBasicParsing) "$Uri > $OutFile" }\n';
       const result = spawnSync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          stub + buildWindowsPackageSteps().download,
+          stub + buildWindowsPackageSteps(signedVersion).download,
         ],
         { encoding: 'utf8', timeout: 20000, windowsHide: true, cwd: dir }
       );
@@ -60,7 +100,7 @@ describe('Windows package command', () => {
   });
 
   it('checks the signature of the script before it runs', () => {
-    const steps = buildWindowsPackageSteps();
+    const steps = buildWindowsPackageSteps(signedVersion);
     expect(Object.keys(steps)).toEqual([
       'download',
       'checkSigner',
@@ -70,7 +110,7 @@ describe('Windows package command', () => {
       'Get-AuthenticodeSignature .\\verify-agent.ps1 | Format-List Status, SignerCertificate'
     );
     expect(steps.checkPackage).toBe(
-      `.\\verify-agent.ps1 -Version ${AGENT_PACKAGE_VERSION}`
+      `.\\verify-agent.ps1 -Version ${signedVersion}`
     );
     const guide = read('docs/certops/agent/windows/verify-archive.md');
     for (const step of ['checkSigner', 'checkPackage']) {

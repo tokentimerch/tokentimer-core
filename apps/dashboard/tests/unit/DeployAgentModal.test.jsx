@@ -383,10 +383,19 @@ describe('DeployAgentModal', () => {
       buildWindowsPackageLinks().map(link => link.url)
     );
     const packageSteps = buildWindowsPackageSteps();
-    for (const [label, command] of [
-      ['Check the script signature', packageSteps.checkSigner],
-      ['Check the package', packageSteps.checkPackage],
-    ]) {
+    if (packageSteps.guide) {
+      expect(
+        screen.getByRole('link', {
+          name: 'Windows verification guide for this release',
+        })
+      ).toHaveAttribute('href', packageSteps.guide);
+    }
+    for (const [label, command] of packageSteps.guide
+      ? [['Check the checksum', packageSteps.checksum]]
+      : [
+          ['Check the script signature', packageSteps.checkSigner],
+          ['Check the package', packageSteps.checkPackage],
+        ]) {
       const block = screen.getByRole('group', { name: `${label} (command)` });
       expect(
         within(block).getByRole('button', { name: `Copy ${label}` })
