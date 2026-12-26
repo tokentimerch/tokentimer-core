@@ -881,6 +881,35 @@ describe('CertificateDetailsModal', () => {
     expect(screen.getAllByText('Valid from')).toHaveLength(1);
   });
 
+  it('saves notes without rewriting the groups inherited from discovery', async () => {
+    const inherited = {
+      ...token,
+      contact_group_ids: ['group-1', 'group-2'],
+    };
+    const notes = 'Rotation is managed by security.';
+    updateTokenMock.mockResolvedValue({ ...inherited, notes });
+    renderModal({
+      token: inherited,
+      contactGroups: [
+        { id: 'group-1', name: 'Platform On-Call' },
+        { id: 'group-2', name: 'Security On-Call' },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Notes'), {
+      target: { value: notes },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(updateTokenMock).toHaveBeenCalledTimes(1));
+    const [id, payload] = updateTokenMock.mock.calls[0];
+    expect(id).toBe(inherited.id);
+    expect(payload.notes).toBe(notes);
+    expect(payload).not.toHaveProperty('contact_group_ids');
+    expect(payload).not.toHaveProperty('contact_group_id');
+  });
+
   it('edits and saves every certificate field supported by the previous details modal', async () => {
     const updated = { ...token, name: 'Renamed certificate' };
     const onTokenUpdated = vi.fn();
