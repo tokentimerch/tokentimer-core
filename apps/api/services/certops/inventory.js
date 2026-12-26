@@ -13,6 +13,7 @@ const {
   classifyCertificateSecurity,
   observedRevocationPrioritySql,
   retainObservedRevocationOnUnverifiedGoodSql,
+  retainedRevocationWithLatestPolicySql,
 } = require("./certificateSecurity");
 const { publicObservedRevocation } = require("./observedRevocationDiagnostics");
 const {
@@ -1446,7 +1447,10 @@ async function upsertAgentFilesystemInstance(client, options) {
            "certificate_instances.public_metadata->'observedRevocation'",
            "EXCLUDED.public_metadata->'observedRevocation'",
          )}
-           THEN jsonb_build_object('observedRevocation', certificate_instances.public_metadata->'observedRevocation')
+           THEN jsonb_build_object('observedRevocation', ${retainedRevocationWithLatestPolicySql(
+             "certificate_instances.public_metadata->'observedRevocation'",
+             "EXCLUDED.public_metadata->'observedRevocation'",
+           )})
          WHEN certificate_instances.public_metadata ? 'observedRevocation'
           AND (
             ( certificate_instances.public_metadata->'observedRevocation' ? 'revision' AND EXCLUDED.public_metadata->'observedRevocation' ? 'revision'

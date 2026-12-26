@@ -30,7 +30,7 @@ const {
 } = require("./parser");
 const { normalizeObservedRevocation } = require("./observedRevocation");
 const { withoutRevocationDiagnostics } = require("./observedRevocationDiagnostics");
-const { retainObservedRevocationOnUnverifiedGoodSql } = require("./certificateSecurity");
+const { retainObservedRevocationOnUnverifiedGoodSql, retainedRevocationWithLatestPolicySql } = require("./certificateSecurity");
 const {
   upsertManagedCertificateByMonitorSource,
   upsertAgentFilesystemTarget,
@@ -986,7 +986,10 @@ async function retainUnmanagedObservation(client, observation) {
            "certops_slot_observations.observed_revocation",
            "EXCLUDED.observed_revocation",
          )}
-           THEN certops_slot_observations.observed_revocation
+           THEN ${retainedRevocationWithLatestPolicySql(
+             "certops_slot_observations.observed_revocation",
+             "EXCLUDED.observed_revocation",
+           )}
          WHEN (
             ( certops_slot_observations.observed_revocation ? 'revision' AND EXCLUDED.observed_revocation ? 'revision'
               AND (certops_slot_observations.observed_revocation->>'revision')::numeric >= (EXCLUDED.observed_revocation->>'revision')::numeric
