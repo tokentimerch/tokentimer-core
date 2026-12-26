@@ -61,6 +61,7 @@ import apiClient, {
 } from '../utils/apiClient';
 import { logger } from '../utils/logger.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
+import { useCertOpsIsWorkspaceAdmin } from './certops/useCertOps.js';
 import {
   domainFormatUrl,
   domainSslBadge,
@@ -90,23 +91,24 @@ function isManualCheckBlocked(monitor) {
   );
 }
 
-function failedMonitorGuidance(monitor) {
-  if (
-    monitor.outbound_policy_blocked ||
-    !['error', 'unhealthy'].includes(monitor.last_health_status)
-  ) {
-    return null;
-  }
-  return `Monitor reference ${monitor.id}. Verify the endpoint is reachable from TokenTimer. Share this reference and the check time with your administrator.`;
+function hasFailedCheck(monitor) {
+  return (
+    !monitor.outbound_policy_blocked &&
+    ['error', 'unhealthy'].includes(monitor.last_health_status)
+  );
 }
 
 function FailedMonitorDetails({ monitor, color }) {
-  const guidance = failedMonitorGuidance(monitor);
-  return guidance ? (
+  const isAdmin = useCertOpsIsWorkspaceAdmin();
+  return (
     <Text fontSize='xs' color={color} overflowWrap='anywhere'>
-      {guidance}
+      Monitor reference {monitor.id}. Verify the endpoint is reachable from
+      TokenTimer.{' '}
+      {isAdmin
+        ? 'Cause unclear? Search the worker logs for this reference.'
+        : 'Cause unclear? Share this reference and the check time with your administrator.'}
     </Text>
-  ) : null;
+  );
 }
 
 function OutboundPolicyBadge({ monitor }) {
@@ -1194,7 +1196,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   {d.alert_after_failures || 2}x
                                 </Badge>
                               </HStack>
-                              {showDiagnostics && (
+                              {showDiagnostics && hasFailedCheck(d) && (
                                 <FailedMonitorDetails
                                   monitor={d}
                                   color={muted}
@@ -1423,7 +1425,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   </HStack>
                                 </Td>
                               </Tr>,
-                              showDiagnostics && failedMonitorGuidance(d) && (
+                              showDiagnostics && hasFailedCheck(d) && (
                                 <Tr key={`${d.id}-details`}>
                                   <Td colSpan={8}>
                                     <FailedMonitorDetails

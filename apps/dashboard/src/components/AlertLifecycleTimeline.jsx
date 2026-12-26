@@ -31,6 +31,7 @@ import {
   AlertUpcomingSection,
   formatChannelLabel,
 } from './AlertStateDisplay.jsx';
+import { useCertOpsIsWorkspaceAdmin } from './certops/useCertOps.js';
 
 const EVENT_META = {
   threshold_reached: {
@@ -222,26 +223,44 @@ function eventSpecificBadges(event) {
   return [REASON_LABELS[event.reason]].filter(Boolean);
 }
 
-function eventExpansionDetails(event, showDiagnostics) {
-  const details = [];
-  if (event.error_message) {
-    details.push({ label: 'Detail', value: event.error_message });
-  }
-  if (
-    showDiagnostics &&
+function hasFailedDelivery(event) {
+  return (
     event.alert_id != null &&
     ['delivery_failed', 'delivery_partial', 'delivery_blocked'].includes(
       event.type
     )
-  ) {
-    details.push({ label: 'Alert reference', value: event.alert_id });
-    details.push({
-      label: 'Next step',
-      value:
-        'Share this reference with your administrator to check the affected channel before retrying.',
-    });
-  }
-  return details;
+  );
+}
+
+function FailedDeliveryGuidance({ event, color }) {
+  const isAdmin = useCertOpsIsWorkspaceAdmin();
+  const params = new URLSearchParams({ workspace: event.workspace_id || '' });
+  return (
+    <Box color={color} fontSize='xs' wordBreak='break-word'>
+      <Text>Alert reference: {event.alert_id}</Text>
+      {/* A requeue cannot send anything while the monthly limit is reached. */}
+      {event.reason !== 'monthly_limit' ? (
+        <Text>
+          Next step: fix the channel, then open{' '}
+          <Link
+            as={RouterLink}
+            to={`/control-center?${params.toString()}`}
+            textDecoration='underline'
+          >
+            Control Center
+          </Link>
+          {' → Workspace alerting → Queue and select '}
+          <strong>Requeue blocked/failed</strong>. This retries every failed or
+          blocked alert in the workspace.
+        </Text>
+      ) : null}
+      <Text>
+        {isAdmin
+          ? 'Cause unclear? Search the worker logs for this alert reference.'
+          : 'Cause unclear? Share this alert reference with your administrator.'}
+      </Text>
+    </Box>
+  );
 }
 
 export function AlertLifecycleEventRow({
@@ -367,9 +386,10 @@ function AlertLifecycleExpandableRow({
   const rowRef = useRef(null);
   const channel = formatChannel(event.channel);
   const timeLabel = formatAlertLifecycleEventTime(event);
-  const expansion = eventExpansionDetails(event, showDiagnostics);
+  const showGuidance = showDiagnostics && hasFailedDelivery(event);
   const badges = eventSpecificBadges(event);
-  const hasDetails = expansion.length > 0 || badges.length > 0;
+  const hasDetails =
+    Boolean(event.error_message) || showGuidance || badges.length > 0;
 
   useEffect(() => {
     if (focused || defaultExpanded) setExpanded(true);
@@ -454,18 +474,14 @@ function AlertLifecycleExpandableRow({
               ))}
             </HStack>
           ) : null}
-          {expansion.map(item => (
-            <Text
-              key={`${item.label}:${item.value}`}
-              color={muted}
-              fontSize='xs'
-              wordBreak='break-word'
-            >
-              {item.label === 'Detail'
-                ? item.value
-                : `${item.label}: ${item.value}`}
+          {event.error_message ? (
+            <Text color={muted} fontSize='xs' wordBreak='break-word'>
+              {event.error_message}
             </Text>
-          ))}
+          ) : null}
+          {showGuidance ? (
+            <FailedDeliveryGuidance event={event} color={muted} />
+          ) : null}
         </Box>
       </Collapse>
     </Box>

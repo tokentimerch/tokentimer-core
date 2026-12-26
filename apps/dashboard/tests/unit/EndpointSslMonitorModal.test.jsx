@@ -5,14 +5,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import EndpointSslMonitorModal from '../../src/components/EndpointSslMonitorModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
-const { listMonitors, postRequest, showSuccessMessage, breakpoint, toastError } =
-  vi.hoisted(() => ({
-    listMonitors: vi.fn(),
-    postRequest: vi.fn(),
-    showSuccessMessage: vi.fn(),
-    breakpoint: vi.fn(),
-    toastError: vi.fn(),
-  }));
+const {
+  listMonitors,
+  postRequest,
+  showSuccessMessage,
+  breakpoint,
+  toastError,
+  isWorkspaceAdmin,
+} = vi.hoisted(() => ({
+  listMonitors: vi.fn(),
+  postRequest: vi.fn(),
+  showSuccessMessage: vi.fn(),
+  breakpoint: vi.fn(),
+  toastError: vi.fn(),
+  isWorkspaceAdmin: vi.fn(() => false),
+}));
 
 vi.mock('@chakra-ui/react', async importOriginal => ({
   ...(await importOriginal()),
@@ -29,6 +36,10 @@ vi.mock('../../src/utils/apiClient', async importOriginal => ({
   showSuccessMessage,
 }));
 
+vi.mock('../../src/components/certops/useCertOps.js', () => ({
+  useCertOpsIsWorkspaceAdmin: isWorkspaceAdmin,
+}));
+
 vi.mock('react-hot-toast', () => ({ default: { error: toastError } }));
 
 beforeEach(() => {
@@ -36,6 +47,7 @@ beforeEach(() => {
   postRequest.mockReset();
   listMonitors.mockReset();
   showSuccessMessage.mockClear();
+  isWorkspaceAdmin.mockReturnValue(false);
 });
 
 const requestReference = '0b9a286d-fae1-4871-9aff-e57f3d09f1a4';
@@ -197,6 +209,27 @@ it.each([
     const reference = screen.queryByText(/Monitor reference monitor-1/);
     if (visible) expect(reference).toBeVisible();
     else expect(reference).not.toBeInTheDocument();
+  }
+);
+
+it.each([
+  [
+    'a manager',
+    false,
+    'Share this reference and the check time with your administrator.',
+  ],
+  ['an admin', true, 'Search the worker logs for this reference.'],
+])(
+  'tells %s how to find why a check failed',
+  async (_name, isAdmin, nextStep) => {
+    isWorkspaceAdmin.mockReturnValue(isAdmin);
+    breakpoint.mockReturnValue(true);
+    renderMonitor({ last_health_status: 'error' }, { showDiagnostics: true });
+    expect(
+      await screen.findByText(/Monitor reference monitor-1/)
+    ).toHaveTextContent(
+      `Monitor reference monitor-1. Verify the endpoint is reachable from TokenTimer. Cause unclear? ${nextStep}`
+    );
   }
 );
 
