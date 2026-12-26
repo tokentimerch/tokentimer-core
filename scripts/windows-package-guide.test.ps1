@@ -103,7 +103,11 @@ function Get-AuthenticodeSignature([string]$LiteralPath) {
     [pscustomobject]$result
 }
 # Without elevation, the real command would lock this test out of its own files.
-if (!$elevated) { function icacls { $global:LASTEXITCODE = 0 } }
+if (!$elevated) {
+    function Set-Acl { param($LiteralPath, $AclObject) $script:fixtureAcl = $AclObject }
+    function Get-Acl { param($LiteralPath) $script:fixtureAcl }
+    function icacls { $global:LASTEXITCODE = 0 }
+}
 
 # Selects the package that New-Case builds: with bundled Node.js, or generic.
 function Set-Package([string]$Architecture, [string]$Version = '1.2.3') {
@@ -183,7 +187,13 @@ function Test-Package([string]$Name, $Expected, [scriptblock]$Change) {
                 }
                 foreach ($rule in $rules) {
                     if ($rule.IdentityReference.Value -notin $allowed -or $rule.AccessControlType -ne 'Allow' -or
-                        $rule.FileSystemRights -ne 'FullControl') { throw 'unexpected package access' }
+                        $rule.FileSystemRights -ne 'FullControl') {
+                        $kind = if ($entry.FullName -eq $folder) { 'root' } elseif ($entry.PSIsContainer) { 'folder' } else { 'file' }
+                        $principal = if ($rule.IdentityReference.Value -in $allowed) { 'trusted' } else { 'other' }
+                        throw ("unexpected package access ({0}, {1}, {2}, mask {3:X8}, inherited {4}, {5}, {6})" -f
+                            $kind, $principal, $rule.AccessControlType, [int]$rule.FileSystemRights,
+                            $rule.IsInherited, $rule.InheritanceFlags, $rule.PropagationFlags)
+                    }
                 }
             }
         }
@@ -440,7 +450,15 @@ try {
         function New-Item { throw (New-Object UnauthorizedAccessException) }
     }
     Test-Package 'folder protection fails' (New-Refusal 'Windows could not protect the folder of the package' 'installed\TokenTimerAgentPackage-1.2.3.unchecked' 'Run the check again.') {
-        function icacls { $global:LASTEXITCODE = 5 }
+        function Set-Acl { throw 'access denied' }
+    }
+    Test-Package 'folder access readback differs' (New-Refusal 'Windows could not protect the folder of the package' 'installed\TokenTimerAgentPackage-1.2.3.unchecked' 'Run the check again.') {
+        function Set-Acl { param($LiteralPath, $AclObject) $script:fixtureAcl = $AclObject }
+        function Get-Acl {
+            $script:fixtureAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'), 'Read', 'Allow'))
+            $script:fixtureAcl
+        }
     }
     Test-Package 'folder owner fails' (New-Refusal 'Windows could not change the owner of the extracted files' 'installed\TokenTimerAgentPackage-1.2.3.unchecked' 'Run the check again.') {
         function icacls { $global:LASTEXITCODE = if ($args -match '/setowner') { 5 } else { 0 } }
