@@ -346,7 +346,18 @@ async function executePinnedDeployment({ job, stores, bindings, stateDir, policy
           return {status:"succeeded",deploymentReceipt:receipt,errorMessage:null};
         } catch(error) {
           if(error.nothingImported===true)mutated=false;
-          if(prepared&&!mutated) { if(previous)writeProtectedJson(record,previous);else fs.rmSync(record,{force:true}); }
+          if (prepared && !mutated) {
+            // Preserve the exact failed attempt across lost acknowledgements.
+            // A previous generation cannot prove this job, and absence must
+            // never replace a confirmed installation for the same generation.
+            if (error.nothingImported === true && (!previous || previous.generation < intent.generation)) {
+              writeProtectedJson(record, {
+                generation: intent.generation, intentHash: hash, intent, originalJobId: job.jobId,
+                uncertain: false, installed: false, certificatePem: bundle.certificatePem,
+              });
+            } else if (previous) writeProtectedJson(record, previous);
+            else fs.rmSync(record, { force: true });
+          }
           return {status:mutated?"orphaned_unknown_effect":"failed",deploymentReceipt:receipt,
             errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_windows_deployment_failed"};
         }
@@ -543,12 +554,13 @@ async function reconcilePinnedDeployment({ job,bindings,stateDir,policyEngine,wi
         catch(error) {
           // The import may have failed before it wrote anything. Only an
           // unresolved import qualifies, never a certificate that disappeared.
-          if((previous.uncertain!==true && previous.installed!==false) || !await connector.absent(installed,signal).catch(()=>false))throw error;
+          if (intent.verificationOnly === true || (previous.uncertain !== true && previous.installed !== false) ||
+              !await connector.absent(installed, signal).catch(() => false)) throw error;
+          signal?.throwIfAborted();
           const released=await complete({reconciled:true,installed:false,bindingId:intent.bindingId,generation:intent.generation},
             {...previous,uncertain:false,installed:false,reconciledAt:new Date().toISOString()});
-          // A recovery job can only report an installed certificate.
-          if(originalJobId)throw failure("material_windows_import_failed");
-          return released;
+          // A signed inspection identifies the exact certificate checked.
+          return originalJobId ? { ...released, fingerprintSha256: intent.fingerprintSha256 } : released;
         }
         return complete({reconciled:true,bindingId:intent.bindingId,generation:intent.generation,fingerprintSha256:intent.fingerprintSha256},
           {...previous,uncertain:false,installed:undefined,reconciledAt:new Date().toISOString()});

@@ -192,6 +192,9 @@ to existing rollout policy; they cannot advance a canary without evidence.
 
 ## Failure recovery and rollback
 
+For the Certificate Store without IIS, follow [Recover a consumer](wildcard-vault-operations.md#recover-a-consumer)
+to check whether an unsuccessful import left a certificate or key.
+
 Keep the existing state directory, protected credentials, journals and retained
 material across service restarts. After uncertain activation, stop competing
 work, inspect the exact store/IIS/HTTP.sys/listener state, and follow the existing

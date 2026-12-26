@@ -77,7 +77,8 @@
         "proofKind": {
           "enum": [
             "staged",
-            "deployed"
+            "deployed",
+            "absent"
           ]
         }
       }

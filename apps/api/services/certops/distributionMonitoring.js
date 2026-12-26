@@ -34,7 +34,9 @@ function consumerHealth(
   if (
     row.latest_deployment?.needsOperatorReconciliation === true ||
     row.latest_deployment?.stage === "orphaned_unknown_effect" ||
-    row.latest_deployment?.jobStatus === "orphaned_unknown_effect"
+    (row.latest_deployment?.jobStatus === "orphaned_unknown_effect" &&
+      !(row.latest_deployment.stage === "failed" &&
+        row.latest_deployment.reconciliationProofKind === "absent"))
   )
     return "uncertain_external_effects";
   if (
