@@ -170,25 +170,6 @@ describe(
       assert.equal(fs.existsSync(unexpectedSystemctl), false);
     });
 
-    it("reports an existing memory drop-in without printing arbitrary file contents", (t) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-keep-"));
-      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-      const dropIn = path.join(dir, "memory.conf");
-      const script = fs.readFileSync(installer, "utf8")
-        .replace('MEMORY_DROPIN_FILE="$UNIT_DROPIN_DIR/memory.conf"', 'MEMORY_DROPIN_FILE="$TEST_MEMORY_DROPIN"');
-      for (const value of ["640M", "1G", "infinity", "unexpected text"]) {
-        fs.writeFileSync(dropIn, `[Service]\nMemoryMax=${value}\n`);
-        const result = spawnSync("sh", ["-c", script, installer, "--dry-run", "--api-url", "https://cp.example.com",
-          "--workspace-id", "ws-1", "--no-trust-store"], {
-          encoding: "utf8", timeout: 15_000, env: { ...process.env, TEST_MEMORY_DROPIN: dropIn, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "" },
-        });
-        assert.equal(result.status, 0, result.stderr);
-        const expected = value === "unexpected text" ? "see memory.conf" : value;
-        assert.ok(result.stdout.includes(`Keeping existing memory limit (${expected})`));
-        assert.doesNotMatch(result.stdout, /unexpected text/);
-      }
-    });
-
     it("keeps the operator's memory limit unless --memory-max is given", () => {
       const upgrade = dryRun([]);
       assert.equal(upgrade.status, 0, upgrade.stderr);
@@ -272,6 +253,25 @@ describe(
       assert.equal(result.status, 0, result.stderr);
       return result.stdout;
     };
+
+    it("reports an existing memory drop-in without printing arbitrary file contents", (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-keep-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const dropIn = path.join(dir, "memory.conf");
+      const script = fs.readFileSync(installer, "utf8")
+        .replace('MEMORY_DROPIN_FILE="$UNIT_DROPIN_DIR/memory.conf"', 'MEMORY_DROPIN_FILE="$TEST_MEMORY_DROPIN"');
+      for (const value of ["640M", "1G", "infinity", "unexpected text"]) {
+        fs.writeFileSync(dropIn, `[Service]\nMemoryMax=${value}\n`);
+        const result = spawnSync("sh", ["-c", script, installer, "--dry-run", "--api-url", "https://cp.example.com",
+          "--workspace-id", "ws-1", "--no-trust-store"], {
+          encoding: "utf8", timeout: 15_000, env: { ...process.env, TEST_MEMORY_DROPIN: dropIn, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const expected = value === "unexpected text" ? "see memory.conf" : value;
+        assert.ok(result.stdout.includes(`Keeping existing memory limit (${expected})`));
+        assert.doesNotMatch(result.stdout, /unexpected text/);
+      }
+    });
 
     it("bounds the service and names an existing stop script", () => {
       const unit = fs.readFileSync(path.join(__dirname, "tokentimer-agent.service"), "utf8");
