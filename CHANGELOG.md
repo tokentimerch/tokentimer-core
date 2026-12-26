@@ -28,6 +28,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Vault and OpenBao scans.** A confirmed deletion or destruction of the current KV version no longer stops other items from being imported. If a listed item cannot be verified, the [scheduled example](examples/ci/README.md#schedule-a-vault-scan-and-import) still stops before import.
 - After a long outage, an agent with many undelivered job results no longer loads all of them into memory, which could stop it before it delivered them.
 - The Windows agent can read its credential and remove its used bootstrap token when PowerShell runs in Constrained Language Mode. File owner checks stay as strict. App Control for Business and AppLocker enforcement are not qualified yet. [Windows runtime](docs/certops/agent/windows-runtime.md#restricted-powershell)
 - On a server with many PowerShell modules, Windows agent commands no longer exceed their time limit. They load only the modules of Windows itself, never those of a user or another product.

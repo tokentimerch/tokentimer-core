@@ -4460,6 +4460,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationImportResponse"
+        "409":
+          description: The import conflicts with its scan or cleanup state. Check the completed scan and retry with matching items.
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -4752,6 +4754,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationImportResponse"
+        "409":
+          description: The import conflicts with its scan or cleanup state. Check the completed scan and retry with matching items.
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -20474,7 +20478,8 @@ components:
           description: >-
             Automation tokens require the top-level scan_id from a completed
             scan in this workspace, even without cleanup. Any nested scan ID
-            must match. Sessions can instead supply cleanup.scanId or cleanup.scan_id.
+            must match. Sessions may use cleanup.scanId. The cleanup.scan_id
+            alias is accepted only when cleanup.enabled is true.
         cleanup:
           type: object
           description: Obsolete-item cleanup requires a completed scan. Automation tokens need both import and cleanup scopes.
