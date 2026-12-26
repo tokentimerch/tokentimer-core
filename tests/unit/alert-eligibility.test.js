@@ -9,9 +9,31 @@ const {
   buildDeliveryState,
   countWorkspaceAlertEligibility,
   enrichTokenWithAlertStateBestEffort,
+  loadAlertStates,
+  loadEligibilityOnlyStates,
 } = require("../../apps/api/services/alertEligibility");
 
 describe("workspace eligibility summary", () => {
+  it("keeps configured webhooks available in both self-hosted views", async () => {
+    const asset = eligibleAsset({
+      token_id: 1,
+      workspace_plan: "oss",
+      settings_workspace_id: "local",
+      contact_groups: [{ id: "ops", webhook_names: ["pager"] }],
+      webhook_urls: [{ name: "pager", url: "https://example.test/hook" }],
+    });
+    const queryable = {
+      async query(sql) {
+        assert.match(sql, /FROM tokens t/);
+        return { rows: [asset] };
+      },
+    };
+    for (const load of [loadAlertStates, loadEligibilityOnlyStates]) {
+      const states = await load([1], { queryable, referenceDate: REFERENCE_DATE });
+      assert.deepEqual(states.get("1").eligibility.eligible_channels, ["webhooks"]);
+    }
+  });
+
   it("counts the whole workspace via the shared evaluator, not a page", async () => {
     const calls = [];
     const queryable = {
@@ -52,7 +74,7 @@ describe("workspace eligibility summary", () => {
     });
     assert.deepEqual(summary, {
       total: 3,
-      counts: { outside_threshold: 1, due: 1, suppressed: 1 },
+      counts: { outside_threshold: 1, due: 1, blocked: 0, suppressed: 1 },
     });
     assert.equal(calls.length, 2);
     assert.equal(calls[0].params[0], "workspace-1");
@@ -196,15 +218,50 @@ describe("alert eligibility evaluator", () => {
     assert.equal(result.reason, "retired_certificate");
   });
 
-  it("suppresses a reached threshold without eligible recipients or channels", () => {
+  it("blocks a reached threshold without eligible recipients or channels", () => {
     const result = evaluate(
       eligibleAsset({
         contact_groups: [{ id: "ops", email_contact_ids: [] }],
       }),
     );
-    assert.equal(result.status, "suppressed");
+    assert.equal(result.status, "blocked");
     assert.equal(result.reason, "no_eligible_channels");
     assert.deepEqual(result.eligible_channels, []);
+  });
+
+  it("stays quiet by choice only when the workspace switched email alerts off", () => {
+    const emailOff = evaluate(eligibleAsset({ ws_email_alerts_enabled: false }));
+    assert.equal(emailOff.status, "suppressed");
+    assert.equal(emailOff.reason, "no_eligible_channels");
+    const known = evaluate(
+      eligibleAsset({ unreachable_reason: "email_disabled" }),
+    );
+    assert.equal(known.status, "suppressed");
+  });
+
+  it("blocks a group whose contacts cannot receive, and names it", () => {
+    const unreachable = {
+      id: "ops",
+      name: "Ops",
+      reason: "recipients_not_confirmed",
+    };
+    const result = evaluate(
+      eligibleAsset({
+        unreachable_reason: unreachable.reason,
+        unreachable_contact_group: unreachable,
+      }),
+    );
+    assert.equal(result.status, "blocked");
+    assert.deepEqual(result.unreachable_contact_group, unreachable);
+    const early = evaluate(
+      eligibleAsset({
+        expiration: "2026-12-20",
+        unreachable_reason: unreachable.reason,
+        unreachable_contact_group: unreachable,
+      }),
+    );
+    assert.equal(early.status, "outside_threshold");
+    assert.deepEqual(early.unreachable_contact_group, unreachable);
   });
 
   it("uses contact-group threshold overrides and named webhook eligibility", () => {

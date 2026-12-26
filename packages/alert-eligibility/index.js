@@ -366,6 +366,7 @@ function evaluateAlertEligibility(
     eligible_channels: eligibleChannels,
     contact_group_id: resolvedGroup?.id || null,
     contact_group_name: resolvedGroup?.name || null,
+    unreachable_contact_group: asset.unreachable_contact_group || null,
     metadata: {
       expiration_date: formatCalendarDay(asset.expiration),
       imported_at: asset.imported_at || null,
@@ -439,10 +440,18 @@ function evaluateAlertEligibility(
     };
   }
 
-  if (eligibleChannels.length === 0) {
+  // Set by the caller when no contact group of the asset can alert anybody.
+  // Quiet by choice only when the workspace switched email alerts off.
+  const unreachable = asset.unreachable_reason || null;
+  if (eligibleChannels.length === 0 || unreachable) {
+    const emailOff =
+      unreachable === "email_disabled" ||
+      (!unreachable &&
+        asset.ws_email_alerts_enabled === false &&
+        hasEmailContacts(resolvedGroup));
     return {
       ...reached,
-      status: "suppressed",
+      status: emailOff ? "suppressed" : "blocked",
       reason: "no_eligible_channels",
     };
   }

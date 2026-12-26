@@ -9,6 +9,7 @@ tests/integration/auth-invite-reset.integration.test.js
 tests/integration/auth-session-invalidation.integration.test.js
 tests/integration/account.test.js
 tests/integration/account-last-system-admin.test.js
+tests/integration/system-admin-access-removal.test.js
 tests/integration/account-workspace-ownership.test.js
 tests/integration/account-settings-display.test.js
 tests/integration/two-factor-disable.test.js
@@ -32,6 +33,7 @@ tests/integration/workspace-transfer-tokens.test.js
 tests/integration/workspace-invitations-list.integration.test.js
 tests/integration/workspace-invitations-cancel.integration.test.js
 tests/integration/workspace-invitation-replay.integration.test.js
+tests/integration/workspace-membership-admin-concurrency.integration.test.js
 tests/integration/control-center-stats-rbac.integration.test.js
 tests/integration/control-center-stats.integration.test.js
 tests/integration/workspace-notifications.test.js
@@ -47,6 +49,7 @@ tests/integration/alert-stats-whatsapp-channel.test.js
 tests/integration/backoff-and-cooldown.test.js
 tests/integration/cooldown-and-retry-ui.test.js
 tests/integration/contact-group-default-fallback.test.js
+tests/integration/contact-group-unreachable-fallback.test.js
 tests/integration/channel-selection.test.js
 tests/integration/no-eligible-channels.test.js
 tests/integration/concurrent-delivery-workers.test.js

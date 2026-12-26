@@ -4977,7 +4977,7 @@ paths:
       tags: [Account]
       summary: Grant or revoke system admin
       operationId: setSystemAdmin
-      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
+      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. Revoking also removes the Manager access that the role automatically gave this user since version 0.24.0. Older access may stay, and `manager_access_to_review` lists it. The access of other users does not change. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
       parameters:
         - $ref: "#/components/parameters/userIdParam"
       requestBody:
@@ -5002,6 +5002,18 @@ paths:
                     type: integer
                   is_admin:
                     type: boolean
+                  manager_access_to_review:
+                    type: array
+                    description: After a removal, the workspaces where this user is still Manager and no record shows who gave this access, usually because it is from before version 0.24.0. Empty when there is nothing to review.
+                    items:
+                      type: object
+                      required: [workspace_id, workspace_name]
+                      properties:
+                        workspace_id:
+                          type: string
+                          format: uuid
+                        workspace_name:
+                          type: string
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -6283,14 +6295,84 @@ paths:
                     type: integer
                   counts:
                     type: object
-                    required: [outside_threshold, due, suppressed]
+                    required: [outside_threshold, due, blocked, suppressed]
                     properties:
                       outside_threshold:
                         type: integer
                       due:
                         type: integer
+                      blocked:
+                        type: integer
+                        description: Threshold reached, but no contact group can alert anybody.
                       suppressed:
                         type: integer
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/contact-groups/removal-impact:
+    get:
+      tags: [Workspaces]
+      summary: Check contact groups before removing a contact or webhook
+      operationId: getContactGroupRemovalImpact
+      description: >-
+        Lists the contact groups that could no longer alert anybody without the
+        contact or webhook, with the assets, agents and certificate distributions
+        that have no other working group. Read-only. Requires workspace admin or manager role. Provide
+        exactly one of contact_id and webhook_name.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - name: contact_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: webhook_name
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Contact groups that lose their last way to alert
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, default_group]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, is_default, assets, agents, distributions]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        is_default:
+                          type: boolean
+                        assets:
+                          type: integer
+                        agents:
+                          type: integer
+                        distributions:
+                          type: integer
+                  default_group:
+                    type: object
+                    nullable: true
+                    description: Group that receives the alerts instead. Null when it cannot alert anybody.
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
@@ -7900,6 +7982,48 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/workspaces/{id}/certops/revocation-origins:
+    get:
+      tags: [CertOps]
+      operationId: listCertOpsRevocationOrigins
+      summary: List revocation responder origins advertised by observed certificates
+      description: >-
+        Requires workspace_manager or higher. For each agent that currently
+        observes a certificate, lists the HTTP(S) origins found in certificate
+        OCSP and CRL extensions and whether that agent's local configuration
+        approves them. The control plane never contacts these addresses and
+        cannot change an agent's approved origins; an operator does that in the
+        agent configuration file and then restarts the agent.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: query
+          name: fingerprintSha256
+          description: >-
+            Limit the result to agents that observe this certificate and add
+            its own addresses. Each agent still lists every origin it reports,
+            so a configuration can be prepared without dropping one.
+          schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200":
+          description: Responder origins by agent
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, truncated]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CertOpsAgentRevocationOrigins"
+                  truncated:
+                    type: boolean
+                    description: More agents or origins exist than this response lists.
+        "400": { description: Invalid certificate fingerprint }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/windows-renewal:
     get:
       tags: [CertOps]
@@ -16462,6 +16586,71 @@ components:
         code: VALIDATION_ERROR
         details:
           - email is required
+    CertOpsAgentRevocationOrigins:
+      type: object
+      additionalProperties: false
+      required: [agentId, name, hostname, platform, status, monitoring, reportsAddresses, approvedOriginCount, reportedAt, origins]
+      properties:
+        agentId: { type: string }
+        name: { type: string, nullable: true }
+        hostname: { type: string, nullable: true }
+        platform: { type: string, nullable: true, enum: [linux, darwin, win32, null] }
+        status: { type: string, enum: [active, offline] }
+        monitoring:
+          type: string
+          enum: [enabled, not_configured, disabled, unknown]
+          description: Revocation monitoring state in the agent's most recent observation.
+        reportsAddresses:
+          type: boolean
+          description: >-
+            Whether the agent could list the addresses in its certificates. False
+            for an older agent, which also reports no approved-origin count, and
+            when the verification helper of the agent does not list them.
+        approvedOriginCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Origins approved in the agent configuration, including any that no observed certificate advertises.
+        reportedAt: { type: string, format: date-time, nullable: true }
+        origins:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [origin, approval, kinds, certificateAuthorities, outcomes, certificateCount, lastSeenAt]
+            properties:
+              origin: { type: string }
+              approval: { type: string, enum: [approved, not_approved] }
+              kinds: { type: array, items: { type: string, enum: [ocsp, crl, delta_crl] } }
+              certificateAuthorities: { type: array, maxItems: 10, items: { type: string, maxLength: 128 } }
+              outcomes:
+                type: array
+                items: &revocationEndpointOutcome
+                  type: string
+                  enum: [answered, not_contacted, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed]
+              certificateCount: { type: integer, minimum: 1, description: Certificates in the agent's latest scan that advertise this origin. }
+              usedByCertificate: { type: boolean, description: Present only with the fingerprintSha256 filter. }
+              lastSeenAt: { type: string, format: date-time, nullable: true }
+        certificateEndpoints:
+          type: array
+          description: Addresses of the filtered certificate and its chain. Present only with the fingerprintSha256 filter.
+          items:
+            type: object
+            additionalProperties: false
+            required: [url, origin, kind, source, ca, approval, outcome]
+            properties:
+              url: { type: string, maxLength: 512, description: Untrusted text read from a certificate. Do not open it automatically. }
+              origin: { type: string, nullable: true }
+              kind: { type: string, enum: [ocsp, crl, delta_crl] }
+              source: { type: string, enum: [leaf, issuer, ocsp_responder] }
+              ca: { type: string, nullable: true, maxLength: 128 }
+              approval: { type: string, enum: [approved, not_approved, unsupported] }
+              outcome: *revocationEndpointOutcome
+        certificateEndpointCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Addresses found, including any beyond the reporting limit. Null when the agent could not list them.
     CertOpsManagedCertificate:
       type: object
       additionalProperties: false
@@ -16509,6 +16698,14 @@ components:
             revision: { type: integer, minimum: 1, maximum: 9007199254740991, description: Agent scan ordering revision. }
             validUntil: { type: string, format: date-time, nullable: true }
             detail: { type: string, nullable: true, maxLength: 256 }
+            reasonCode:
+              type: string
+              enum: [monitoring_disabled, origins_not_configured, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed, observation_invalid, reason_not_reported]
+              description: >-
+                Stable reason why there is no current verdict; never present with
+                good, revoked, or issuer_revoked. The meaning of each code is in
+                packages/contracts/certops/observed-revocation-reasons.json. Treat
+                an unknown code as not verified.
             revokedIssuerFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: 'Exact revoked intermediate certificate, when supplied by a qualified agent.' }
             derivedFromIssuerChain: { type: boolean, description: This CA status was derived from an observed certificate chain. }
             lastVerified:
@@ -19247,7 +19444,7 @@ components:
       properties:
         status:
           type: string
-          enum: [outside_threshold, due, suppressed]
+          enum: [outside_threshold, due, blocked, suppressed]
         reason:
           type: string
           enum: [threshold_not_reached, threshold_reached, post_expiry_threshold_not_configured, stale_import_threshold, retired_certificate, no_eligible_channels, invalid_expiration]
@@ -19287,6 +19484,23 @@ components:
         contact_group_name:
           type: string
           nullable: true
+        unreachable_contact_group:
+          type: object
+          nullable: true
+          description: >-
+            Contact group of the asset, or the workspace default, when it cannot
+            alert anybody. The alert uses the workspace default when that group
+            can. Otherwise status is blocked once a threshold is reached.
+          required: [id, name, reason]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+              nullable: true
+            reason:
+              type: string
+              enum: [no_recipient, whatsapp_unavailable, email_disabled, recipients_not_confirmed]
         metadata:
           type: object
           additionalProperties: true

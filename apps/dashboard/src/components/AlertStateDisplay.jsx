@@ -21,6 +21,7 @@ import { Link as RouterLink } from 'react-router';
 const ELIGIBILITY_META = {
   outside_threshold: { label: 'Outside threshold', scheme: 'gray' },
   due: { label: 'Due', scheme: 'orange' },
+  blocked: { label: 'Blocked', scheme: 'red' },
   suppressed: { label: 'Suppressed', scheme: 'purple' },
 };
 
@@ -137,6 +138,35 @@ export function getUpcomingThresholds(eligibility) {
   return [];
 }
 
+const UNREACHABLE_GROUP_TEXT = {
+  no_recipient: 'has no contact or webhook that can receive alerts',
+  whatsapp_unavailable:
+    'has only WhatsApp contacts, and WhatsApp is not configured',
+  email_disabled:
+    'has only email contacts, and email alerts are off for this workspace',
+  recipients_not_confirmed:
+    'has only contacts who have not confirmed their address or who declined alerts',
+};
+
+/** Why the asset's contact group cannot alert, and what happens instead. */
+export function contactGroupWarning(eligibility) {
+  if (!eligibility) return null;
+  const group = eligibility.unreachable_contact_group;
+  const blocked = eligibility.status === 'blocked';
+  if (!group) return blocked ? 'No contact group is set.' : null;
+  const problem = `Contact group ${group.name || group.id} ${
+    UNREACHABLE_GROUP_TEXT[group.reason] || 'cannot receive alerts'
+  }.`;
+  const replaced =
+    eligibility.contact_group_id && eligibility.contact_group_id !== group.id;
+  if (replaced) {
+    return `${problem} Alerts go to the default group, ${
+      eligibility.contact_group_name || eligibility.contact_group_id
+    }.`;
+  }
+  return `${problem} Nobody can be alerted.`;
+}
+
 export function eligibilityExplanation(eligibility) {
   if (!eligibility) return 'Eligibility is unavailable.';
   const threshold = formatAlertThreshold(eligibility.effective_threshold);
@@ -157,7 +187,10 @@ export function eligibilityExplanation(eligibility) {
     case 'retired_certificate':
       return 'Expiry alerts are suppressed for retired certificates.';
     case 'no_eligible_channels':
-      return 'The threshold is reached, but the assigned contact groups have no eligible recipients or channels.';
+      return (
+        contactGroupWarning(eligibility) ||
+        'The threshold is reached, but the assigned contact groups have no eligible recipients or channels.'
+      );
     case 'invalid_expiration':
       return 'No valid expiration date is available for evaluation.';
     default:
@@ -318,6 +351,7 @@ export default function AlertStateDisplay({
   const border = useColorModeValue('gray.200', 'dashboard.modal.border');
   const muted = useColorModeValue('gray.600', 'dashboard.modal.muted');
   const text = useColorModeValue('gray.800', 'dashboard.modal.text');
+  const warning = useColorModeValue('orange.700', 'orange.300');
   if (!alertState?.eligibility) return null;
 
   const { eligibility, delivery } = alertState;
@@ -411,6 +445,11 @@ export default function AlertStateDisplay({
               Channels: {channels}
             </Text>
           ) : null}
+          {contactGroupWarning(eligibility) ? (
+            <Text color={warning} fontSize='xs'>
+              {contactGroupWarning(eligibility)}
+            </Text>
+          ) : null}
         </VStack>
 
         <VStack
@@ -442,9 +481,10 @@ export default function AlertStateDisplay({
 }
 
 const ELIGIBILITY_STATUS_RANK = {
-  due: 0,
-  suppressed: 1,
-  outside_threshold: 2,
+  blocked: 0,
+  due: 1,
+  suppressed: 2,
+  outside_threshold: 3,
 };
 
 function compareNullable(a, b) {
@@ -549,6 +589,7 @@ function EligibilitySortHeader({ label, sortKey, sort, onSort }) {
 
 export function AlertEligibilityOverview({ tokens = [], workspaceId }) {
   const muted = useColorModeValue('gray.600', 'rgba(148, 163, 184, 0.92)');
+  const warning = useColorModeValue('orange.700', 'orange.300');
   const [sort, setSort] = useState({ key: 'eligibility', direction: 'asc' });
   const records = useMemo(() => {
     const filtered = tokens.filter(token => token.alert_state?.eligibility);
@@ -650,8 +691,13 @@ export function AlertEligibilityOverview({ tokens = [], workspaceId }) {
                       {token.name || `Asset #${token.id}`}
                     </Link>
                   </Td>
-                  <Td>
+                  <Td minW='160px'>
                     <AlertEligibilityBadge status={eligibility.status} />
+                    {contactGroupWarning(eligibility) ? (
+                      <Text color={warning} fontSize='xs' mt={1}>
+                        {contactGroupWarning(eligibility)}
+                      </Text>
+                    ) : null}
                   </Td>
                   <Td minW='180px'>
                     <Text fontSize='sm'>

@@ -42,17 +42,17 @@ func deltaURLs(extensions []pkix.Extension) ([]string, bool, error) {
 			}
 			rest, err := asn1.Unmarshal(point.Bytes, &field)
 			if err != nil || len(rest) != 0 || field.Class != 2 || field.Tag != 0 || !field.IsCompound {
-				return nil, true, fmt.Errorf("unsupported freshest scope")
+				return nil, true, because(ReasonUnsupportedFormat, "unsupported freshest scope")
 			}
 			rest, err = asn1.Unmarshal(field.Bytes, &name)
 			if err != nil || len(rest) != 0 || name.Class != 2 || name.Tag != 0 || !name.IsCompound {
-				return nil, true, fmt.Errorf("unsupported freshest name")
+				return nil, true, because(ReasonUnsupportedFormat, "unsupported freshest name")
 			}
 			for names := name.Bytes; len(names) > 0; {
 				var item asn1.RawValue
 				names, err = asn1.Unmarshal(names, &item)
 				if err != nil || item.Class != 2 || item.Tag != 6 || item.IsCompound {
-					return nil, true, fmt.Errorf("unsupported freshest location")
+					return nil, true, because(ReasonUnsupportedFormat, "unsupported freshest location")
 				}
 				u, err := url.Parse(string(item.Bytes))
 				if err != nil || u.Scheme == "" || ((u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "") {
@@ -65,7 +65,7 @@ func deltaURLs(extensions []pkix.Extension) ([]string, bool, error) {
 		}
 	}
 	if len(urls) > 8 {
-		return nil, true, fmt.Errorf("too many delta locations")
+		return nil, true, because(ReasonUnsupportedFormat, "too many delta locations")
 	}
 	return urls, found, nil
 }
@@ -78,8 +78,11 @@ func validatedList(der []byte, issuer *x509.Certificate, now time.Time, delta bo
 	if issuer == nil || !bytes.Equal(list.RawIssuer, issuer.RawSubject) || list.CheckSignatureFrom(issuer) != nil {
 		return nil, nil, fmt.Errorf("invalid CRL issuer or signature")
 	}
-	if list.NextUpdate.IsZero() || now.Before(list.ThisUpdate) || !now.Before(list.NextUpdate) || list.Number == nil || list.Number.Sign() < 0 {
+	if list.NextUpdate.IsZero() || list.Number == nil || list.Number.Sign() < 0 {
 		return nil, nil, fmt.Errorf("invalid CRL validity or number")
+	}
+	if now.Before(list.ThisUpdate) || !now.Before(list.NextUpdate) {
+		return nil, nil, because(ReasonResponseStale, "CRL is not fresh")
 	}
 	var baseNumber *big.Int
 	for _, ext := range list.Extensions {
@@ -97,7 +100,7 @@ func validatedList(der []byte, issuer *x509.Certificate, now time.Time, delta bo
 				return nil, nil, fmt.Errorf("invalid freshest extension")
 			}
 		case ext.Id.String() == "2.5.29.28" || ext.Critical:
-			return nil, nil, fmt.Errorf("unsupported CRL scope or critical extension")
+			return nil, nil, because(ReasonUnsupportedFormat, "unsupported CRL scope or critical extension")
 		}
 	}
 	if delta && baseNumber == nil {
@@ -111,7 +114,7 @@ func validatedList(der []byte, issuer *x509.Certificate, now time.Time, delta bo
 		seen[entry.SerialNumber.String()] = true
 		for _, ext := range entry.Extensions {
 			if ext.Critical {
-				return nil, nil, fmt.Errorf("unsupported critical entry extension")
+				return nil, nil, because(ReasonUnsupportedFormat, "unsupported critical entry extension")
 			}
 		}
 	}
@@ -120,7 +123,7 @@ func validatedList(der []byte, issuer *x509.Certificate, now time.Time, delta bo
 
 func checkBaseAndDelta(ctx context.Context, der []byte, cert, issuer *x509.Certificate, allowed []string, tlsRoots []*x509.Certificate, now time.Time, complete bool, fetch statusFetcher) (string, time.Time, error) {
 	if cert == nil || cert.SerialNumber == nil || !complete {
-		return "unknown", time.Time{}, fmt.Errorf("CRL coverage unavailable")
+		return "unknown", time.Time{}, because(ReasonUnsupportedFormat, "CRL coverage unavailable")
 	}
 	base, _, err := validatedList(der, issuer, now, false)
 	if err != nil {
@@ -150,15 +153,15 @@ func checkBaseAndDelta(ctx context.Context, der []byte, cert, issuer *x509.Certi
 		visited[endpoint] = true
 		data, err := fetch(ctx, endpoint, allowed, nil, tlsRoots)
 		if err != nil {
-			return "unknown", time.Time{}, err
+			return "unknown", time.Time{}, atEndpoint(endpoint, err)
 		}
 		delta, baseNumber, err := validatedList(data, issuer, now, true)
 		if err != nil {
-			return "unknown", time.Time{}, err
+			return "unknown", time.Time{}, atEndpoint(endpoint, err)
 		}
 		order := base.Number.Cmp(delta.Number)
 		if base.Number.Cmp(baseNumber) < 0 || order > 0 || delta.ThisUpdate.Before(base.ThisUpdate) || (order == 0 && !delta.ThisUpdate.Equal(base.ThisUpdate)) || len(base.AuthorityKeyId) == 0 || !bytes.Equal(base.AuthorityKeyId, delta.AuthorityKeyId) {
-			return "unknown", time.Time{}, fmt.Errorf("incompatible base and delta CRLs")
+			return "unknown", time.Time{}, atEndpoint(endpoint, fmt.Errorf("incompatible base and delta CRLs"))
 		}
 		verdict := "good"
 		baseReason := -1
@@ -207,7 +210,7 @@ func checkBaseAndDelta(ctx context.Context, der []byte, cert, issuer *x509.Certi
 		}
 	}
 	if selected == "" {
-		return "unknown", time.Time{}, fmt.Errorf("delta CRL unavailable")
+		return "unknown", time.Time{}, because(ReasonUnsupportedFormat, "delta CRL unavailable")
 	}
 	return selected, expiry, nil
 }

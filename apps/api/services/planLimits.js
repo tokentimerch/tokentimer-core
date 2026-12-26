@@ -270,7 +270,13 @@ function canCreateAnotherWorkspace(_userId, _userPlan) {
   return true;
 }
 
+// All self-hosted workspaces can use their configured webhooks.
+function planAllowsWebhooks(_plan) {
+  return true;
+}
+
 module.exports = {
+  planAllowsWebhooks,
   WORKSPACE_LIMITS,
   MEMBER_LIMITS,
   CONTACT_GROUP_LIMITS,

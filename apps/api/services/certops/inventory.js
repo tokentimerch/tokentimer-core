@@ -14,6 +14,7 @@ const {
   observedRevocationPrioritySql,
   retainObservedRevocationOnUnverifiedGoodSql,
 } = require("./certificateSecurity");
+const { publicObservedRevocation } = require("./observedRevocationDiagnostics");
 const {
   CERT_RENEWAL_FAILED_ALERT_PREFIX,
   RETIRED_CERT_UNSENT_ALERT_STATUSES,
@@ -388,7 +389,7 @@ function toInventoryRecord(row) {
     workspaceId: row.workspace_id,
     identityId: row.identity_id || null,
     lifecycleStatus: row.lifecycle_status || null,
-    observedRevocation: row.observed_revocation || null,
+    observedRevocation: publicObservedRevocation(row.observed_revocation),
     securityStatus: classifyCertificateSecurity({
       observedRevocation: row.observed_revocation,
       lifecycleStatus: row.lifecycle_status,
@@ -455,7 +456,7 @@ function toInstanceRecord(row) {
     observedNotAfter: dateToIso(row.observed_not_after),
     deploymentReference: row.deployment_reference,
     observedAt: dateToIso(row.observed_at),
-    observedRevocation: row.public_metadata?.observedRevocation || null,
+    observedRevocation: publicObservedRevocation(row.public_metadata?.observedRevocation),
     createdAt: dateToIso(row.created_at),
     updatedAt: dateToIso(row.updated_at),
     // Present only when the query joined certificate_targets (both list

@@ -46,10 +46,19 @@ function canonicalLegacyContactGroupId(ids) {
   return normalized.length > 0 ? normalized[0] : null;
 }
 
+/**
+ * Empty assigned set means workspace default.
+ *
+ * unreachableGroups (Map or Set of ids, see unreachableContactGroups) lists the
+ * groups that cannot alert anybody now. When every group of the asset is in it,
+ * the workspace default takes over, unless the default cannot either: then the
+ * asset keeps its own groups, so that the blocked alert names them.
+ */
 function resolveContactGroupsForAsset({
   contactGroups,
   assignedIds,
   defaultContactGroupId,
+  unreachableGroups,
 }) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
 
@@ -86,8 +95,26 @@ function resolveContactGroupsForAsset({
     return resolveDefault();
   }
 
+  const cannotAlert = (group) => unreachableGroups?.has(String(group.id));
+  if (resolved.every(cannotAlert)) {
+    const fallback = resolveDefault();
+    if (fallback.length > 0 && !fallback.some(cannotAlert)) return fallback;
+  }
+
   resolved.sort((a, b) => compareContactGroupIdsUtf8Bytes(a.id, b.id));
   return resolved;
+}
+
+/** Whether the workspace default stands in for groups that cannot alert anybody. */
+function defaultGroupTookOver({ contactGroups, assignedIds, resolvedGroups }) {
+  const groups = Array.isArray(contactGroups) ? contactGroups : [];
+  const own = normalizeAssignedGroupIds(assignedIds).filter((id) =>
+    groups.some((group) => String(group?.id) === id),
+  );
+  return (
+    own.length > 0 &&
+    !resolvedGroups.some((group) => own.includes(String(group.id)))
+  );
 }
 
 function validGroupThresholds(values) {
@@ -232,6 +259,7 @@ export {
   canonicalLegacyContactGroupId,
   normalizeAssignedGroupIds,
   resolveContactGroupsForAsset,
+  defaultGroupTookOver,
   effectiveThresholds,
   groupFiresForWindow,
   unionGroupsForThresholdWindow,

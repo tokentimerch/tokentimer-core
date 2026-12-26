@@ -40,7 +40,7 @@ Top level:
 | `policy` | object or null | null | Agent-local allowlists (below). Null means every allowlist is empty: default deny. |
 | `discovery` | object or null | null | Filesystem discovery is off until `discovery.directories` is configured. The default interval is 60 minutes. |
 | `windowsDiscovery` | object or null | enabled | Windows scans `LocalMachine\\My` every 30 minutes and also observes stores referenced by IIS or HTTP.sys bindings. For GPO-distributed CA certificates, use `stores: ["My", "Root", "CA"]`. |
-| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. Add approved HTTP(S) responder origins to `allowedOrigins` and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
+| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. [Review the addresses that certificates advertise](configuration/trust.md#approve-origins), add the approved HTTP(S) origins to `allowedOrigins`, and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
 | `execution` | object or null | null | Null is treated as `{ enabled: false }` (observe-only mode). |
 | `caBundlePath` | string or null | null | Path to a PEM CA bundle trusted for the agent-to-control-plane HTTPS channel (private-CA control planes). Env override: `TOKENTIMER_AGENT_CA_BUNDLE`. Fail-loud at startup: a missing/unreadable file, a file without a `BEGIN CERTIFICATE` block, or a file containing private key material aborts before any network call. When set, the bundle replaces the default trust store for control-plane requests (it does not extend it); plain `http` URLs are unaffected. When unset, Node's default CA trust applies. The [Windows installer](install-windows.md) keeps an explicit per-service trust policy and stops when machine `NODE_OPTIONS` contains CA settings. It does not turn on system CA trust by itself. `caBundlePath` configures API trust only. Configure private CA trust separately for the ACME client and DNS hook. |
 | `dnsProviders` | object or null | null | Native DNS-01 solver configuration (see "DNS-01 providers" in [DNS and ACME](dns-and-acme.md)). Maps provider id to `{ credentialsFile: <absolute path>, ...non-secret options }`, plus a reserved `zoneProviderMap` key (zone to provider id). Credentials never live in `config.json`, only the path to a 0600 credentials file does. Fail-loud validation: unknown provider ids, relative paths, and `zoneProviderMap` entries naming unconfigured providers abort startup. |
@@ -92,31 +92,11 @@ See [revocation checks](configuration/trust.md#check-revocation) for responder U
 
 ## Contact groups for discovered certificates
 
-A certificate that an agent adds to the inventory starts with the contact groups of that agent. This applies to certificate files and Windows discovery. The groups are set in TokenTimer, not in `config.json`.
+In **Certificate Management → Agents**, workspace managers and admins can choose **Contact groups** in **Deploy an agent** or **Edit alerting**, even with downtime alerts off. These groups apply to downtime alerts and newly discovered certificates.
 
-A workspace manager or admin chooses them:
-
-- For a new agent, under **Contact groups** in **Certificate Management → Agents → Deploy an agent**.
-- For a registered agent, in **Certificate Management → Agents → Edit alerting**. This works with downtime alerts on or off.
-
-The agent's downtime alerts use the same groups. Without a group, or when none of its groups has a contact or webhook left, new certificates use the workspace default. In all other cases, the default group no longer gets alerts for the certificates this agent adds. If its contacts still need them, add these contacts to the agent's groups.
-
-The settings of these groups then apply to the certificate:
-
-- **Thresholds:** a group's own thresholds replace those of the workspace. For example, a group with only a 3-day threshold gets no alert at 7 days, even when the workspace alerts at 7 days.
-- **Weekly digest:** the certificate appears only in the digest of these groups. If none of them receives a digest, it appears in none.
-- **Blocked alerts:** a group is used even when its alerts cannot be sent, for example when WhatsApp is not configured, or when [recipient verification](../../recipient-verification.md) is enforced and no contact has confirmed. The alert is then blocked with a warning, and the workspace default does not take over. Once the group can receive alerts again, use **Requeue blocked/failed** in **Control center**. This can also retry other alerts of the workspace. When email alerts are off for the workspace, a group with only email contacts gets no alert and no warning.
-
-The groups are copied once, when the certificate is added:
-
-- Changing the groups of an agent affects only certificates it adds later.
-- Certificates already in the inventory keep their groups when an agent finds them again, renews them or replaces the file.
-- When several agents find the same certificate, the groups of the first one stay.
-- If these groups later lose their last contact and webhook, the certificate alerts nobody. The workspace default does not take over. Before you remove the last contact of a group, add another one or give its certificates another group.
-
-To change a certificate already in the inventory, open it and edit its **Contact groups**.
-
-The agent's groups do not apply to manual imports, provider sync, endpoint monitors, cert-manager or certificates that TokenTimer issues through an agent. These use the groups chosen there, or the workspace default.
+- The first agent to discover a certificate sets its groups. Rediscovery, rotation and later agent changes preserve them. Edit the certificate to change its groups.
+- Without an assigned group that still has a contact or webhook, discovery uses the workspace default.
+- If no assigned group can receive alerts, [the default group takes over](../../CONFIGURATION_BASICS.md#unreachable-group) at its own thresholds, leaving assignments intact. Check its weekly digest settings too.
 
 ## Related
 

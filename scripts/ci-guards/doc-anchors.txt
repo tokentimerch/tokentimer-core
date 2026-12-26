@@ -333,6 +333,7 @@ docs/UPGRADE.md#kubernetes
 docs/UPGRADE.md#recover-a-failed-upgrade
 docs/UPGRADE.md#upgrade-core
 docs/UPGRADE.md#upgrading-to-0170-fingerprint-inventory
+docs/UPGRADE.md#upgrading-to-0240-system-admin-removal
 docs/UPGRADE.md#verify-the-result
 docs/UPGRADE.md#weekly-digest-schedules
 docs/adr/0001-certops-zero-custody-enforcement.md#adr-0001-certops-zero-private-key-custody-enforcement
@@ -535,6 +536,7 @@ docs/authentication/administration.md#account-deletion
 docs/authentication/administration.md#auth-tuning
 docs/authentication/administration.md#check-workspace-access
 docs/authentication/administration.md#first-startup
+docs/authentication/administration.md#former-system-administrators
 docs/authentication/administration.md#invitations
 docs/authentication/administration.md#password-recovery
 docs/authentication/administration.md#recover-a-workspace-without-an-owner
@@ -678,8 +680,14 @@ docs/certops/agent/configuration/state.md#agent-state-and-registration
 docs/certops/agent/configuration/state.md#encrypted-registration-recovery
 docs/certops/agent/configuration/state.md#first-run-registration
 docs/certops/agent/configuration/state.md#state-files
+docs/certops/agent/configuration/trust.md#ad-cs-delta-crls-on-iis
 docs/certops/agent/configuration/trust.md#agent-trust-and-revocation-settings
+docs/certops/agent/configuration/trust.md#approve-origins
 docs/certops/agent/configuration/trust.md#check-revocation
+docs/certops/agent/configuration/trust.md#network-and-trust-limits
+docs/certops/agent/configuration/trust.md#remove-an-origin-or-stop-checks
+docs/certops/agent/configuration/trust.md#the-agent-does-not-restart
+docs/certops/agent/configuration/trust.md#troubleshoot-a-check
 docs/certops/agent/configuration/trust.md#trust-store-commands
 docs/certops/agent/dns-and-acme.md#acme-gateway-in-front-of-ad-cs
 docs/certops/agent/dns-and-acme.md#check-an-acme-directory
@@ -831,6 +839,7 @@ docs/certops/certificate-details.md#observed-locations
 docs/certops/certificate-details.md#renewal-identities-and-the-linked-token
 docs/certops/certificate-details.md#retained-certificate-details
 docs/certops/certificate-details.md#retiring-a-certificate-from-a-shared-token
+docs/certops/certificate-details.md#revocation-check
 docs/certops/certificate-details.md#what-each-role-sees
 docs/certops/distribution-compatibility.md#distribution-migration-compatibility
 docs/certops/distribution-extensions-qualification.md#distribution-extension-qualification
