@@ -21,6 +21,8 @@ import {
   Alert,
   AlertIcon,
   AlertDescription,
+  AlertTitle,
+  CloseButton,
   AlertDialog,
   AlertDialogBody,
   AlertDialogCloseButton,
@@ -29,6 +31,7 @@ import {
   AlertDialogHeader,
   AlertDialogOverlay,
   Flex,
+  Link,
   SimpleGrid,
 } from '@chakra-ui/react';
 import { FiEdit2, FiCheck, FiX } from 'react-icons/fi';
@@ -56,6 +59,10 @@ import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { writeLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
 import { showWarning, showError } from '../utils/toast.js';
 import { isValidEmail } from '../utils/emailAddress.js';
+import {
+  FORMER_SYSTEM_ADMIN_DOCS,
+  SYSTEM_ADMIN_DOCS,
+} from '../utils/docsUrls.js';
 
 const MEMBER_ROLE_LABELS = {
   admin: 'Workspace owner',
@@ -120,6 +127,18 @@ function getMemberName(member) {
 }
 
 function getWorkspaceActionCopy(action) {
+  if (action?.type === 'remove-system-admin') {
+    return {
+      title: 'Remove System Admin',
+      description: 'Review what this person loses before removing the role.',
+      warning: `${getMemberName(action.member)} will no longer administer this installation, and will lose the Manager access this role gave them since version 0.24.0. Older access may stay: this page will show where.`,
+      kept: 'They keep access they were given another way. People they invited keep theirs.',
+      note: 'If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      guide: { label: 'Read the role guide', url: SYSTEM_ADMIN_DOCS },
+      confirmLabel: 'Remove role',
+      sectionTitle: 'Member Information',
+    };
+  }
   const isMemberRemoval = action?.type === 'remove-member';
   return {
     title: isMemberRemoval ? 'Remove Member' : 'Cancel Invite',
@@ -141,6 +160,7 @@ function WorkspaceActionConfirmModal({
   action,
   isLoading,
   onClose,
+  finalFocusRef,
   onConfirm,
 }) {
   const {
@@ -158,6 +178,7 @@ function WorkspaceActionConfirmModal({
   const copy = getWorkspaceActionCopy(action);
   const member = action?.member;
   const invitation = action?.invitation;
+  const affectsOneWorkspace = action?.type !== 'remove-system-admin';
   const role = member?.role || invitation?.role;
   const roleLabel = MEMBER_ROLE_LABELS[role] || role || '-';
 
@@ -166,6 +187,7 @@ function WorkspaceActionConfirmModal({
       isOpen={isOpen}
       leastDestructiveRef={cancelButtonRef}
       onClose={onClose}
+      finalFocusRef={finalFocusRef}
       isCentered
       scrollBehavior='inside'
     >
@@ -192,8 +214,27 @@ function WorkspaceActionConfirmModal({
               borderRadius='12px'
             >
               <AlertIcon />
-              <AlertDescription>{copy.warning}</AlertDescription>
+              <AlertDescription overflowWrap='anywhere'>
+                {copy.warning}
+                {copy.kept ? (
+                  <Text mt={2} color='inherit'>
+                    {copy.kept}
+                  </Text>
+                ) : null}
+              </AlertDescription>
             </Alert>
+            {copy.note ? (
+              <Text fontSize='sm' color={tokens.muted}>
+                {copy.note}{' '}
+                <Link
+                  href={copy.guide.url}
+                  isExternal
+                  textDecoration='underline'
+                >
+                  {copy.guide.label}
+                </Link>
+              </Text>
+            ) : null}
 
             {action ? (
               <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -213,19 +254,26 @@ function WorkspaceActionConfirmModal({
                     {member?.email || invitation?.email}
                   </WorkspaceConfirmValue>
                 </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard label='Workspace' tokens={tokens}>
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {action.workspaceName}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard
-                  label={member ? 'Workspace Role' : 'Invited Role'}
-                  tokens={tokens}
-                >
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {roleLabel}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
+                {affectsOneWorkspace ? (
+                  <>
+                    <WorkspaceConfirmFieldCard
+                      label='Workspace'
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {action.workspaceName}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                    <WorkspaceConfirmFieldCard
+                      label={member ? 'Workspace Role' : 'Invited Role'}
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {roleLabel}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                  </>
+                ) : null}
                 {!member && invitation?.created_at ? (
                   <WorkspaceConfirmFieldCard label='Sent' tokens={tokens}>
                     <WorkspaceConfirmValue tokens={tokens}>
@@ -265,6 +313,54 @@ function WorkspaceActionConfirmModal({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+// Stays until it is closed, so that the operator can open each workspace.
+function RemainingAccessAlert({ access, alertRef, onClose }) {
+  const { dashboard } = useDashboardTheme();
+  // An API older than this dashboard does not list the workspaces.
+  const names = access.workspaces?.map(item => item.workspace_name);
+  const shown = names?.slice(0, 5).join(', ');
+  const others = names ? names.length - 5 : 0;
+  return (
+    <Alert
+      ref={alertRef}
+      tabIndex={-1}
+      status='warning'
+      alignItems='flex-start'
+      bg={dashboard.callout.warningSurface}
+      border='1px solid'
+      borderColor={dashboard.callout.warningBorder}
+      borderRadius='12px'
+      fontSize='sm'
+      mb={4}
+    >
+      <AlertIcon />
+      <Box flex='1' minW={0} overflowWrap='anywhere'>
+        <AlertTitle>
+          {names
+            ? `${access.name} still has Manager access in ${names.length} ${names.length === 1 ? 'workspace' : 'workspaces'}`
+            : `${access.name} may still have Manager access`}
+        </AlertTitle>
+        <AlertDescription>
+          {names
+            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. If it is no longer needed, change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.`
+            : 'The API did not say where, usually because it runs an older version than this page.'}{' '}
+          <Link
+            href={FORMER_SYSTEM_ADMIN_DOCS}
+            isExternal
+            textDecoration='underline'
+          >
+            List all remaining access with a command
+          </Link>
+        </AlertDescription>
+      </Box>
+      <CloseButton
+        aria-label={`Close the message about ${access.name}`}
+        onClick={onClose}
+      />
+    </Alert>
   );
 }
 
@@ -322,6 +418,9 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     React.useState(null);
   const [workspaceActionSubmitting, setWorkspaceActionSubmitting] =
     React.useState(false);
+  const [remainingAccess, setRemainingAccess] = React.useState([]);
+  const remainingAccessRef = React.useRef(null);
+  const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
   // Fetch all tokens for a workspace by paging to avoid missing items (incl. duplicates by name)
   const fetchAllTokensForWorkspace = React.useCallback(async workspaceId => {
@@ -666,6 +765,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   }
 
   function openWorkspaceActionConfirm(type, payload) {
+    setFocusRemainingAccess(false);
     if (!currentWorkspace) return;
     setWorkspaceActionConfirm({
       type,
@@ -680,6 +780,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     setWorkspaceActionConfirm(null);
   }
 
+  async function changeSystemAdmin(member, isAdmin) {
+    if (!isAdmin) {
+      openWorkspaceActionConfirm('remove-system-admin', { member });
+      return;
+    }
+    try {
+      await adminAPI.setSystemAdmin(member.user_id, true);
+      await reloadMembers(currentWorkspace.id);
+    } catch (err) {
+      showError('Failed to update system admin', err.message);
+    }
+  }
+
   async function confirmWorkspaceAction() {
     if (!workspaceActionConfirm) return;
 
@@ -690,6 +803,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           workspaceActionConfirm.workspaceId,
           workspaceActionConfirm.member.user_id
         );
+        await reloadMembers(workspaceActionConfirm.workspaceId);
+      } else if (workspaceActionConfirm.type === 'remove-system-admin') {
+        const { member } = workspaceActionConfirm;
+        const result = await adminAPI.setSystemAdmin(member.user_id, false);
+        const workspaces = result?.manager_access_to_review;
+        const nothingRemains = workspaces?.length === 0;
+        const id = member.user_id;
+        const latest = { id, name: getMemberName(member), workspaces };
+        setRemainingAccess(current => [
+          ...(nothingRemains ? [] : [latest]),
+          ...current.filter(item => item.id !== id),
+        ]);
+        setFocusRemainingAccess(!nothingRemains);
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'cancel-invite') {
         await workspaceAPI.cancelInvitation(
@@ -1079,10 +1205,25 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               )}
 
               <Text fontSize='sm' color={muted} mb={3}>
-                Workspace roles are viewer or manager. System admins
-                (installation-wide, System Settings access) can be granted
-                below; that is separate from workspace manager.
+                Workspace roles are viewer or manager. System admins manage the
+                whole installation (System Settings) and automatically become
+                Manager of every workspace. When you remove that role below, the
+                person loses the automatic access given since version 0.24.0.
+                Older access may stay. People they invited keep theirs.
               </Text>
+
+              {remainingAccess.map((access, index) => (
+                <RemainingAccessAlert
+                  key={access.id}
+                  access={access}
+                  alertRef={index === 0 ? remainingAccessRef : undefined}
+                  onClose={() =>
+                    setRemainingAccess(current =>
+                      current.filter(item => item.id !== access.id)
+                    )
+                  }
+                />
+              ))}
 
               {manualInvitesDisabled && (
                 <Alert status='info' borderRadius='md' mb={4} fontSize='sm'>
@@ -1190,20 +1331,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               size='sm'
                               isChecked={m.is_admin === true}
                               isDisabled={m.user_id === session?.id}
-                              onChange={async e => {
-                                try {
-                                  await adminAPI.setSystemAdmin(
-                                    m.user_id,
-                                    e.target.checked
-                                  );
-                                  await reloadMembers(currentWorkspace.id);
-                                } catch (err) {
-                                  showError(
-                                    'Failed to update system admin',
-                                    err.message
-                                  );
-                                }
-                              }}
+                              aria-label={`System admin for ${m.display_name || m.email}`}
+                              onChange={e =>
+                                changeSystemAdmin(m, e.target.checked)
+                              }
                             />
                           </Td>
                         ) : null}
@@ -1295,20 +1426,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                             size='sm'
                             isChecked={m.is_admin === true}
                             isDisabled={m.user_id === session?.id}
-                            onChange={async e => {
-                              try {
-                                await adminAPI.setSystemAdmin(
-                                  m.user_id,
-                                  e.target.checked
-                                );
-                                await reloadMembers(currentWorkspace.id);
-                              } catch (err) {
-                                showError(
-                                  'Failed to update system admin',
-                                  err.message
-                                );
-                              }
-                            }}
+                            aria-label={`System admin for ${m.display_name || m.email}`}
+                            onChange={e =>
+                              changeSystemAdmin(m, e.target.checked)
+                            }
                           />
                         </HStack>
                       ) : null}
@@ -1446,6 +1567,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         action={workspaceActionConfirm}
         isLoading={workspaceActionSubmitting}
         onClose={closeWorkspaceActionConfirm}
+        // On a phone, the member list can be far below the message.
+        finalFocusRef={focusRemainingAccess ? remainingAccessRef : undefined}
         onConfirm={confirmWorkspaceAction}
       />
 

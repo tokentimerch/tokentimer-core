@@ -9,6 +9,16 @@ Use the target release notes to choose a supported transition. Keep the API, das
 3. Read migration and compatibility notes for the target release. For agents, follow [upgrade ordering](https://github.com/tokentimerch/tokentimer-core/blob/main/docs/certops/agent/operations.md).
 4. Plan downtime if the release requires it. Keep the recovery set available before starting.
 
+### Upgrading to 0.24.0 system admin removal
+
+System admins automatically become Manager of every workspace. From 0.24.0, when you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs.
+
+Automatic access from before the upgrade stays, even if you remove the role later, because TokenTimer cannot tell whether someone else also gave it. The exception is access managed by SSO: once the person has signed in on 0.24.0, removing the role lowers it to Viewer if their groups give only Viewer, and removes it if strict sync is on and no group gives it.
+
+**Operator action:** Do not remove the role until every API replica runs 0.24.0. Then [list former system administrators](authentication/administration.md#former-system-administrators) and remove the access they no longer need. An older replica can leave automatic access in place or lose the record of its origin. The list includes both cases.
+
+If no workspace is left, the person joins the [Default workspace](authentication/roles.md#default-workspace-on-join) as Manager at their next sign-in. To prevent this, first set their role to **Viewer** in one workspace.
+
 ### Upgrading to 0.17.0 fingerprint inventory
 
 Follow [fingerprint inventory upgrade guidance](CONFIGURATION.md#upgrading-to-fingerprint-inventory) before enabling the new CertOps actions. Back up the database and matching secrets, drain old automation, prevent lifecycle writes, and deploy matching API, workers and ingestion with migrations 62–66. Review ambiguous historical retirement evidence and verify grouping, rotation, endpoint removal/re-add, quota and decommission eligibility before resuming automation. Legacy retirement clients must supply the expected certificate identity. Reverting images does not reverse these migrations.

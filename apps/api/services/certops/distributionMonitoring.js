@@ -8,6 +8,9 @@ const {
   deliveryChannelsFromEligibleGroups,
 } = require("../../src/shared/contactGroups");
 const { writeAudit } = require("../audit");
+const {
+  unreachableGroupsForAsset,
+} = require("../../../../packages/recipient-verification/groupReach");
 const TITLES = Object.freeze({
   publication_failed: "Certificate publication failed",
   rollout_failed: "Certificate rollout failed",
@@ -187,6 +190,11 @@ async function queueIncident(
     contactGroups: settings.contact_groups,
     assignedIds: policy.alerts.contactGroupIds,
     defaultContactGroupId: settings.default_contact_group_id,
+    unreachableGroups: await unreachableGroupsForAsset(client, {
+      workspaceId,
+      settings,
+      assignedIds: policy.alerts.contactGroupIds,
+    }),
   });
   const channels = deliveryChannelsFromEligibleGroups(groups, {
     emailAlertsEnabled: settings.email_alerts_enabled,
