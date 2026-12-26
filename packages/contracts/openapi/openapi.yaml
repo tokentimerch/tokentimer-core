@@ -8518,12 +8518,12 @@ paths:
           description: Revocation request created
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocationJobResponse" }
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
         "200":
           description: Existing idempotent request returned
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocationJobResponse" }
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { description: Internal server error }
         "503": { description: Service unavailable }
@@ -8560,7 +8560,7 @@ paths:
           description: Request confirmed
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocationJobResponse" }
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { description: Internal server error }
         "503": { description: Service unavailable }
@@ -8585,7 +8585,7 @@ paths:
           description: Status check queued
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocationJobResponse" }
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { description: Internal server error }
         "503": { description: Service unavailable }
@@ -14828,6 +14828,11 @@ components:
                 description: Answer to the request. An accepted request is not yet a confirmed revocation.
                 properties:
                   state: { type: string, enum: [none, accepted, rejected, no_reply, not_sent] }
+                  reasonCode:
+                    type: string
+                    nullable: true
+                    description: Recognized refusal category when available. Never contains raw agent diagnostics.
+                    enum: [issuer_policy_unavailable, issuer_identity_mismatch, issuer_account_unavailable, issuer_origin_denied, issuer_ca_unreachable, issuer_pre_send_failure, issuer_ca_rejected, null]
                   at: { type: string, format: date-time, nullable: true }
               confirmation:
                 type: object
@@ -14838,6 +14843,7 @@ components:
                   deadlineAt: { type: string, format: date-time, nullable: true }
                   nextCheckAt: { type: string, format: date-time, nullable: true }
                   checkInProgress: { type: boolean }
+                  agentRetired: { type: boolean, description: The issuing agent can no longer perform a status check. }
                   confirmedAt: { type: string, format: date-time, nullable: true }
                   lastObservation:
                     type: object
@@ -17736,11 +17742,6 @@ components:
         expected_identity_unavailable has no intentId or job; transport_unavailable
         has an intentId and no job. queued has an active job and completed has
         a terminal job. Both include intentId.
-    CertOpsIssuerRevocationJobResponse:
-      type: object
-      required: [job]
-      properties:
-        job: { $ref: "#/components/schemas/CertOpsJob" }
     CertOpsJob:
       type: object
       additionalProperties: false
@@ -18278,6 +18279,19 @@ components:
         canCancel:
           type: boolean
           description: The job has an active agent dispatch path eligible for operator cancellation.
+        requestedByConnectionId: { type: string, format: uuid, nullable: true }
+        approvedByUserId: { type: integer, nullable: true }
+        approvedByDisplayName: { type: string, nullable: true }
+        approvedAt: { type: string, format: date-time, nullable: true }
+        assignedAgentId: { type: string, format: uuid, nullable: true }
+        needsOperatorReconciliation: { type: boolean }
+        reconciliationReason: { type: string, nullable: true }
+        pendingReason:
+          type: object
+          nullable: true
+          properties:
+            code: { type: string }
+            message: { type: string, nullable: true }
         id:
           type: string
           format: uuid
