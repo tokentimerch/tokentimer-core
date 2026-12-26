@@ -91,7 +91,29 @@ describe('followAutoSyncRun', () => {
     expect(waits[0]).toBe(1000);
     expect(waits.at(-1)).toBe(3000);
     expect(result).toEqual({ outcome: 'timeout', phase: 'starting' });
-    expect(autoSyncProgressText(progress.at(-1))).toMatch(/next check/);
+    expect(autoSyncProgressText(progress[firstDelayed], true)).toMatch(
+      /next check.*Check that the auto-sync worker is running/
+    );
+    expect(autoSyncProgressText(progress[firstDelayed], false)).toMatch(
+      /next check.*Ask your administrator to check the auto-sync worker/
+    );
+  });
+
+  it('does not advise checking the worker when the next scheduled check takes the request', async () => {
+    // 30 reads one second apart, then one every three seconds: a start after
+    // 72 seconds, which is a full minute and a slow worker process.
+    const waiting = Array.from({ length: 43 }, () => []);
+    const { result, progress, waits } = await follow([
+      ...waiting,
+      [run(8, 'running')],
+      [run(8, 'success')],
+    ]);
+    const started = progress.findIndex(value => value.phase === 'running');
+    expect(waits.slice(0, started).reduce((sum, ms) => sum + ms, 0)).toBe(
+      72 * 1000
+    );
+    expect(progress.some(value => value.delayed)).toBe(false);
+    expect(result.outcome).toBe('success');
   });
 
   it('survives a failed read and stops when the configuration is gone', async () => {

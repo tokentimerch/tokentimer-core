@@ -17,6 +17,7 @@ import apiClient, {
   integrationAPI,
   azureADAPI,
   showSuccessMessage,
+  workspaceAPI,
 } from '../../src/utils/apiClient';
 import { IMPORT_DOCS } from '../../src/utils/docsUrls.js';
 import { showWarning } from '../../src/utils/toast.js';
@@ -465,6 +466,63 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
     );
     expect(screen.queryByText('Starting sync…')).not.toBeInTheDocument();
   }, 15000);
+
+  it.each([
+    ['admin', 'Check that the auto-sync worker is running.'],
+    [
+      'workspace_manager',
+      'Ask your administrator to check the auto-sync worker.',
+    ],
+  ])(
+    'tells a %s what to do about the worker after 90 seconds without a start',
+    async (role, advice) => {
+      workspaceAPI.get.mockResolvedValue({ role });
+      apiGetMock.mockImplementation(url =>
+        Promise.resolve({
+          data: {
+            items: String(url).includes('/runs')
+              ? []
+              : [
+                  {
+                    id: 'as-gitlab-1',
+                    provider: 'gitlab',
+                    name: 'Production',
+                    enabled: true,
+                    scan_params: {},
+                    pending_manual_run: true,
+                    run_generation: '3',
+                  },
+                ],
+          },
+        })
+      );
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        render(
+          renderModal({
+            provider: 'gitlab',
+            integrationSubTab: 'manage',
+            autoSyncConfigId: 'as-gitlab-1',
+          })
+        );
+        expect(await screen.findByText('Starting sync…')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(80 * 1000));
+        expect(screen.getByText('Starting sync…')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(15 * 1000));
+        expect(screen.getByText(/has not started yet/)).toHaveTextContent(
+          `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${advice}`
+        );
+        await act(() => vi.advanceTimersByTimeAsync(9 * 60 * 1000));
+        expect(showWarning).toHaveBeenCalledWith(
+          `This sync has not started yet. Your request is saved. ${advice}`
+        );
+      } finally {
+        vi.useRealTimers();
+        workspaceAPI.get.mockResolvedValue({});
+      }
+    },
+    15000
+  );
 
   it.each([
     ['waits for the worker', { pending_manual_run: true, run_generation: '3' }],

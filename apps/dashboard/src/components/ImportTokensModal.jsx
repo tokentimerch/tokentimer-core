@@ -75,6 +75,7 @@ import AutoSyncGroupLine from './imports/AutoSyncGroupLine.jsx';
 import { formatNextSync } from './imports/syncGroupLine.js';
 import {
   autoSyncProgressText,
+  autoSyncWorkerAdvice,
   followAutoSyncRun,
   unfinishedAutoSyncRequest,
 } from '../utils/autoSyncRun';
@@ -994,6 +995,10 @@ function ImportTokensModalContent({
   // OpenBao uses the Vault provider for requests and inventory identity.
   const source = isOpenBao ? 'vault' : selectedSource;
   const [isViewer, setIsViewer] = React.useState(false);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  // A reopened window can follow a sync before the role is known.
+  const isAdminRef = React.useRef(false);
+  isAdminRef.current = isAdmin;
   // Integration quota state
   const [integrationQuota, setIntegrationQuota] = React.useState({
     used: 0,
@@ -2061,7 +2066,9 @@ function ImportTokensModalContent({
         showWarning(
           phase === 'running'
             ? 'This sync is still running. Recent runs shows the result when it finishes.'
-            : 'This sync has not started yet. Your request is saved. Ask your administrator to check the auto-sync worker.'
+            : phase === 'queued'
+              ? autoSyncProgressText({ phase })
+              : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isAdminRef.current)}`
         );
         return;
       }
@@ -2765,6 +2772,7 @@ function ImportTokensModalContent({
     logger.info('[ImportModal] Workspace ID:', workspaceId);
     if (!workspaceId) {
       setIsViewer(false);
+      setIsAdmin(false);
       setContactGroups([]);
       setIntegrationQuota({ used: 0, limit: null, remaining: null });
       return;
@@ -2782,6 +2790,7 @@ function ImportTokensModalContent({
         const role = String(ws?.role || '').toLowerCase();
         logger.info('[ImportModal] Plan:', plan, 'Role:', role);
         setIsViewer(role === 'viewer');
+        setIsAdmin(role === 'admin');
 
         // Set initial quota based on plan to avoid flash
         if (plan === 'pro' || plan === 'team') {
@@ -2844,6 +2853,7 @@ function ImportTokensModalContent({
       } catch (err) {
         logger.error('[ImportModal] Failed to fetch workspace info:', err);
         setIsViewer(false);
+        setIsAdmin(false);
         setContactGroups([]);
         // Try to get quota directly even if workspace fetch failed
         try {
@@ -4199,7 +4209,7 @@ function ImportTokensModalContent({
                   <AlertIcon />
                   <Box fontSize='sm'>
                     <Text fontWeight='semibold'>
-                      {autoSyncProgressText(shownAutoSyncProgress)}
+                      {autoSyncProgressText(shownAutoSyncProgress, isAdmin)}
                     </Text>
                     {shownAutoSyncProgress.run ? (
                       <Text mt={1} overflowWrap='anywhere'>

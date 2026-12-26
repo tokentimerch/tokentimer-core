@@ -2,7 +2,8 @@ const STARTING_POLL_MS = 1000;
 const RUNNING_POLL_MS = 3000;
 const FAST_POLL_FOR_MS = 30 * 1000;
 // Without a request listener, the worker takes requests at its scheduled check,
-// every minute by default. Waiting for that check is not a delay.
+// every minute by default. A new worker process then needs a few seconds to
+// start. Waiting for that check is not a delay.
 const DELAYED_AFTER_MS = 90 * 1000;
 const TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -96,11 +97,17 @@ export function unfinishedAutoSyncRequest(config, runs) {
     : null;
 }
 
-export function autoSyncProgressText({ phase, delayed }) {
+export function autoSyncWorkerAdvice(isAdmin) {
+  return isAdmin
+    ? 'Check that the auto-sync worker is running.'
+    : 'Ask your administrator to check the auto-sync worker.';
+}
+
+export function autoSyncProgressText({ phase, delayed }, isAdmin) {
   if (phase === 'running') return 'Sync running';
   if (phase === 'queued')
     return 'Sync queued. It starts when the current run finishes.';
   return delayed
-    ? "This sync has not started yet. Your request is saved and starts at the worker's next check."
+    ? `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${autoSyncWorkerAdvice(isAdmin)}`
     : 'Starting sync…';
 }

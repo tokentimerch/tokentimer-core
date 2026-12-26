@@ -52,7 +52,7 @@ Use **Manage auto-sync** to review or edit a saved connection. Disabled configur
 
 You can close the window. When you open it again, it shows the progress of your request.
 
-After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check. Check the worker for your installation:
+After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check, which takes up to 10 syncs. If the message remains after that check, an administrator should check the worker for the installation:
 
 - **Compose**: `worker-auto-sync` must be running.
 - **Helm**: the `auto-sync-requests` Deployment must be ready. It is not ready while it cannot connect to PostgreSQL, and its logs give the reason. If only this Deployment is down, the next `auto-sync` CronJob run takes the request.
