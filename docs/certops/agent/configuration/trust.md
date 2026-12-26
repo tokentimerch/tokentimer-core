@@ -110,6 +110,7 @@ certificate, and administrator access to the agent host.
 
 An origin is a scheme, a host, and a port, without a path. Allow the origins of
 both base and delta CRLs, and of every CA in the chain except the root.
+Approve the CRL for an intermediate CA even when it lists the root as its issuer.
 
 ### Remove an origin or stop checks
 
@@ -125,8 +126,9 @@ A revocation confirmed earlier stays visible until a later check replaces it.
 
 An error in `config.json` keeps the agent stopped, and its renewals with it. The
 check of step 6 then shows `activating` on Linux or `Stopped` on Windows, and
-the log names the error. `failed to parse` gives the line where reading stopped:
-look there, and on the line above, for a missing or extra comma or brace.
+the log names the error. If it gives a line number, check that line and the one
+above for a missing or extra comma or brace. Otherwise check the origin format
+and save the file as UTF-8 without a byte order mark.
 Correct the file or put the copy back, then repeat step 6.
 
 Linux:
