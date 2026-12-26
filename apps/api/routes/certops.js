@@ -1012,6 +1012,7 @@ function agentIdFromParams(req, res) {
 function jobListOptionsFromRequest(req) {
   return {
     workspaceId: req.workspace.id,
+    viewerUserId: req.user?.id,
     limit: req.query.limit,
     offset: req.query.offset,
     status: req.query.status,
@@ -1545,6 +1546,10 @@ function jobSummary(job) {
     cancelledAt: job.cancelledAt,
     requestedByUserId: job.requestedByUserId,
     requestedByConnectionId: job.requestedByConnectionId ?? null,
+    ...(job.requestedViaAutomationToken ? {
+      requestedViaAutomationToken: true,
+      isAutomationTokenCreator: job.isAutomationTokenCreator,
+    } : {}),
     requestedByApiTokenId: job.requestedByApiTokenId,
     approvedByUserId: job.approvedByUserId,
     approvedByDisplayName: job.approvedByDisplayName ?? null,
@@ -3121,6 +3126,7 @@ router.get(
     try {
       const job = await getCertificateJobById({
         workspaceId: req.workspace.id,
+        viewerUserId: req.user?.id,
         jobId,
       });
 

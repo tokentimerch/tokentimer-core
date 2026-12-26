@@ -58,10 +58,9 @@ TXT record late. Raise `timeoutMs` (default 120000) for slow providers.
 
 ## Check the ACME client
 
-Hook usage. The ACME adapter builds these flags automatically; operators
-debugging by hand can use the same contract. certbot manual hooks (the hook
-derives the TXT name `_acme-challenge.$CERTBOT_DOMAIN` and reads
-`CERTBOT_DOMAIN` + `CERTBOT_VALIDATION` from the environment certbot sets):
+To reproduce an agent request, use the same hook and working directory.
+The certbot hook sets `_acme-challenge.$CERTBOT_DOMAIN` to the value
+certbot supplies in `CERTBOT_VALIDATION`.
 
 ```
 certbot certonly --csr <csr.pem> --preferred-challenges dns --manual \
@@ -78,11 +77,12 @@ Install Git Bash and acme.sh separately, with explicit command-profile
 paths. Certbot no longer officially supports Windows; self-built Windows
 certbot installations remain operator-managed.
 
-For acme.sh, `--dns` takes the shipped dnsapi hook **name** (`dns_certops`),
-not an absolute path, acme.sh sources `dnsapi/dns_certops.sh` from its own
-config home and calls the `dns_certops_add` / `dns_certops_rm` shell
-functions it defines. The installer symlinks the shipped script into
-`<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh`:
+For acme.sh, pass the hook name `dns_certops` to `--dns`. Verify that
+`<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh` exists. If the state path
+contains spaces and you use acme.sh 3.1.2 or 3.1.3, run the command from
+`<stateDir>/acme/acme.sh` and use `.` for `LE_CONFIG_HOME`, `--home` and
+`--config-home`. Use absolute paths for the CSR and hook. For newer
+clients, check the [state path requirements](configuration.md).
 
 ```
 CERTOPS_DNS_HOOK=/path/to/certops-dns-hook.js \

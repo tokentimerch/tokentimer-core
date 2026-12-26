@@ -268,6 +268,18 @@ describe("createAcmeIssuer", () => {
     assert.deepEqual(scratchLeftovers(), []);
   });
 
+  it("reports a missing ACME executable without a null exit code or raw spawn errors", async () => {
+    const error = Object.assign(new Error("private-argument-needle"), { code: "ENOENT" });
+    const issuance = await makeIssuer({
+      execFileImpl: (_file, _args, _options, callback) => callback(error),
+    }).submit({ csrPem: CSR_PEM, domains: DOMAINS });
+    assert.equal(issuance.outcome, "failed");
+    assert.match(issuance.detail, /acme step failed: ACME executable not found/);
+    assert.doesNotMatch(JSON.stringify(issuance), /exit code null|private-argument-needle/);
+    assert.match(metadataValue(issuance.evidence[0], "stderrExcerpt"), /command profile/);
+    assert.deepEqual(scratchLeftovers(), []);
+  });
+
   it("explains a failure from stdout when the tool wrote nothing to stderr", async () => {
     const issuance = await makeIssuer({
       acmeKind: "acme.sh",

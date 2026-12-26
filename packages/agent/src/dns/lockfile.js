@@ -134,12 +134,10 @@ function inspectLock(file, { staleMs, now }) {
 }
 
 /**
- * Removes the abandoned lock `id`, never a newer one. Every waiter sees the
- * same abandoned lock at once, so checking it and then removing it by path
- * could remove the lock that a faster waiter has just taken. A waiter must
- * first create a claim named after that exact lock. Only the claim holder can
- * remove it, so it cannot change between the check and the removal.
- * @returns {boolean} true when this waiter removed it.
+ * A claim lets only one waiter remove a particular abandoned lock. A dead
+ * holder cannot change that lock, but a live holder past the expiry can
+ * still release it between the final identity check and the unlink.
+ * @returns {boolean} true when the waiter should retry immediately.
  */
 function removeAbandonedLock(file, id, options) {
   const claim = `${file}.${id}`;
@@ -152,7 +150,11 @@ function removeAbandonedLock(file, id, options) {
   }
   try {
     if (inspectLock(file, options)?.id !== id) return false;
-    fs.unlinkSync(file);
+    try {
+      fs.unlinkSync(file);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
     return true;
   } finally {
     fs.closeSync(handle);

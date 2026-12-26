@@ -655,6 +655,23 @@ describe('CertificateDetailsModal', () => {
     expect(screen.queryByText('Technical details')).not.toBeInTheDocument();
   });
 
+  it('shows the identity UUID separately from the managed certificate ID', () => {
+    const identityId = '88888888-3333-4444-8111-000099991111';
+    renderModal({ identityId });
+    const diagnostics = screen.getByTestId('certificate-diagnostics');
+    const row = within(diagnostics)
+      .getByText('Certificate identity UUID')
+      .closest('[data-detail-row]');
+    expect(within(row).getByTitle(identityId)).toBeInTheDocument();
+    expect(
+      within(row).getByRole('button', {
+        name: 'Copy to clipboard',
+        hidden: true,
+      })
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(certificate.id)).not.toBeInTheDocument();
+  });
+
   it('places the advanced certificate diagnostics inside Certificate operations', () => {
     renderModal();
 
