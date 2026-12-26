@@ -33,7 +33,7 @@ Confirm migrations exited successfully and every long-running service is healthy
 
 ## Kubernetes
 
-Review the target chart's values and release notes. Keep your deployment settings and secrets in the values file. Update or remove custom image tags and digests for the API, dashboard, and workers so they match the target release. Helm can report a successful upgrade with old images when you use `--reuse-values`.
+Review the target chart's values and release notes. Keep your deployment settings and secrets in the values file. Update or remove custom image tags and digests for the API, dashboard, and workers so they match the target release. Helm can report a successful upgrade with old images when you use `--reuse-values`. This option also leaves out settings that are new in the target chart. For example, an upgrade from 0.23.0 has no `auto-sync-requests` Deployment, so **Sync now** requests wait for the next auto-sync CronJob run. Use `--reset-then-reuse-values` instead to load the new defaults and keep your own settings.
 
 ```bash
 read -r -p 'Target Core chart version: ' CORE_CHART_VERSION
@@ -44,7 +44,7 @@ kubectl rollout status deployment/tokentimer-dashboard -n tokentimer
 kubectl get jobs,cronjobs -n tokentimer
 ```
 
-Check that the API, dashboard, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
+Check that the API, dashboard, `auto-sync-requests` Deployment, and six worker CronJobs reference the target images. The API runs migrations at startup. Check its logs if the rollout fails. CronJob changes apply to subsequent Jobs.
 
 ## Verify the result
 

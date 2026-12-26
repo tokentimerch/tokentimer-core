@@ -169,7 +169,7 @@ worker:
     digest: ""
     pullPolicy: IfNotPresent
 
-  # Extra env/volumes for all CronJobs.
+  # Extra env/volumes for all CronJobs and the autoSyncRequests Deployment.
   # Precedence: workspace DB settings > env vars here > code defaults.
   # Recipient verification stays off until RECIPIENT_VERIFICATION_MODE=enforce
   # or shadow. Set the same value on the API.
@@ -192,6 +192,17 @@ worker:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+  # Starts "Sync now" requests at once instead of at the next autoSync CronJob.
+  # Needs cronjobs.autoSync.enabled. When disabled, the CronJob runs requests.
+  autoSyncRequests:
+    enabled: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
 
   cronjobs:
     # Alert Discovery -- scans tokens and queues expiry alerts
@@ -546,7 +557,7 @@ config:
   # credentials (http://user:pass@proxy:3128), so there is intentionally no
   # plaintext proxy URL value in this chart. Required when useEnvProxy=true
   # (the chart fails the render otherwise); mounted via envFrom on the API
-  # Deployment and all worker CronJobs.
+  # Deployment, all worker CronJobs and the autoSyncRequests Deployment.
   proxyExistingSecret: ""
   # Comma-separated NO_PROXY overrides. Always combined with localhost,
   # 127.0.0.1, ::1, the in-cluster API service hostname, and .svc/.cluster.local,

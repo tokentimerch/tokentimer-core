@@ -134,7 +134,7 @@ helm install tokentimer "$chart" -n tokentimer --version "$CORE_CHART_VERSION" -
 kubectl get pods -n tokentimer -w
 ```
 
-Wait for the bundled PostgreSQL pods, API and dashboard to show `Running` with all containers ready, then press Ctrl+C to stop watching. The API connects to PostgreSQL and runs migrations during startup. If it stays unready, check database availability, the API logs and the configured Secret keys before continuing. If migrations fail, preserve the volumes and keys. Record the chart version and redacted error before seeking help.
+Wait for the bundled PostgreSQL, API, dashboard and `auto-sync-requests` pods to show `Running` with all containers ready, then press Ctrl+C to stop watching. The API connects to PostgreSQL and runs migrations during startup. If it stays unready, check database availability, the API logs and the configured Secret keys before continuing. If migrations fail, preserve the volumes and keys. Record the chart version and redacted error before seeking help.
 
 ```bash
 kubectl get cronjobs -n tokentimer

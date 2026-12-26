@@ -103,12 +103,14 @@ describe("worker entrypoints", () => {
     // Helm's CronJobs run these six scripts directly (see
     // deploy/helm/templates/cronjob-*.yaml `command:`), never through
     // runner.js, so the warning must be wired into each one individually
-    // rather than relying on a single check inside runner.js.
+    // rather than relying on a single check inside runner.js. The auto-sync
+    // request listener has its own Helm Deployment.
     const entrypoints = [
       "queue-manager.js",
       "delivery-worker.js",
       "weekly-digest-runner.js",
       "auto-sync-worker.js",
+      "auto-sync-requests.js",
       "endpoint-check-worker.js",
       "certops-worker.js",
     ];
@@ -132,17 +134,18 @@ describe("worker entrypoints", () => {
     assert.match(runner, /warnIfNodeUseEnvProxyUnsupported\(\)/);
   });
 
-  it("keeps every Helm worker CronJob command pointed at one of the six standalone entrypoints", () => {
-    const cronjobFiles = {
+  it("keeps every Helm worker command pointed at one of the seven standalone entrypoints", () => {
+    const workloadFiles = {
       "cronjob-discovery.yaml": "queue-manager.js",
       "cronjob-delivery.yaml": "delivery-worker.js",
       "cronjob-weekly-digest.yaml": "weekly-digest-runner.js",
       "cronjob-auto-sync.yaml": "auto-sync-worker.js",
       "cronjob-endpoint-check.yaml": "endpoint-check-worker.js",
       "cronjob-certops.yaml": "certops-worker.js",
+      "auto-sync-requests-deployment.yaml": "auto-sync-requests.js",
     };
 
-    for (const [template, entrypoint] of Object.entries(cronjobFiles)) {
+    for (const [template, entrypoint] of Object.entries(workloadFiles)) {
       const source = readRepoFile(
         "deploy",
         "helm",
@@ -158,13 +161,13 @@ describe("worker entrypoints", () => {
       );
     }
 
-    const expected = Object.values(cronjobFiles).map(
+    const expected = Object.values(workloadFiles).map(
       (file) => `apps/worker/src/${file}`,
     );
     assert.deepStrictEqual(
       [...WORKER_IMAGE_ENTRYPOINTS].sort(),
       [...expected].sort(),
-      "image boot probe must cover every Helm CronJob entrypoint",
+      "image boot probe must cover every Helm worker entrypoint",
     );
   });
 });

@@ -55,6 +55,7 @@ import apiClient, {
 import { showWarning } from '../utils/toast.js';
 import { showAutoSyncEnableError } from '../utils/autoSyncActivation.jsx';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
+import { useIsSystemAdmin } from '../utils/SessionContext.js';
 import { FiDownload, FiShield, FiAlertTriangle } from 'react-icons/fi';
 import IntegrationImportTable from './IntegrationImportTable';
 import BulkIntegrationAssignment from './BulkIntegrationAssignment';
@@ -73,6 +74,12 @@ import {
 } from '../utils/contactGroupAssignment.js';
 import AutoSyncGroupLine from './imports/AutoSyncGroupLine.jsx';
 import { formatNextSync } from './imports/syncGroupLine.js';
+import {
+  autoSyncProgressText,
+  autoSyncWorkerAdvice,
+  followAutoSyncRun,
+  unfinishedAutoSyncRequest,
+} from '../utils/autoSyncRun';
 import CopyableCodeBlock from './CopyableCodeBlock';
 import ImportVaultForm from './imports/ImportVaultForm';
 import ImportGitLabForm from './imports/ImportGitLabForm';
@@ -891,43 +898,6 @@ function dispatchNotificationsRefresh() {
   }
 }
 
-const AUTO_SYNC_POLL_INTERVAL_MS = 3000;
-const AUTO_SYNC_POLL_TIMEOUT_MS = 5 * 60 * 1000;
-
-async function pollAutoSyncAfterRun({
-  workspaceId,
-  provider,
-  configId,
-  baselineLastSyncAt,
-  onUpdate,
-  isCancelled,
-}) {
-  const deadline = Date.now() + AUTO_SYNC_POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (isCancelled()) return 'cancelled';
-    await new Promise(resolve =>
-      setTimeout(resolve, AUTO_SYNC_POLL_INTERVAL_MS)
-    );
-    if (isCancelled()) return 'cancelled';
-    const res = await apiClient.get(
-      `/api/v1/workspaces/${workspaceId}/auto-sync`
-    );
-    const configs = res.data?.items || [];
-    const cfg = configId
-      ? configs.find(c => c.id === configId && c.provider === provider)
-      : configs.find(c => c.provider === provider);
-    onUpdate(cfg);
-    if (!cfg || !cfg.id) return 'missing';
-    const completed =
-      cfg.last_sync_at &&
-      String(cfg.last_sync_at) !== String(baselineLastSyncAt ?? '');
-    if (completed) {
-      return cfg.last_sync_status || 'unknown';
-    }
-  }
-  return 'timeout';
-}
-
 function ImportTokensModalContent({
   isOpen,
   onClose,
@@ -1026,6 +996,7 @@ function ImportTokensModalContent({
   // OpenBao uses the Vault provider for requests and inventory identity.
   const source = isOpenBao ? 'vault' : selectedSource;
   const [isViewer, setIsViewer] = React.useState(false);
+  const isSystemAdmin = useIsSystemAdmin();
   // Integration quota state
   const [integrationQuota, setIntegrationQuota] = React.useState({
     used: 0,
@@ -1291,6 +1262,30 @@ function ImportTokensModalContent({
     React.useState(null);
   const [savingAutoSync, setSavingAutoSync] = React.useState(false);
   const [runningAutoSyncNow, setRunningAutoSyncNow] = React.useState(false);
+  const [autoSyncProgress, setAutoSyncProgress] = React.useState(null);
+  const shownAutoSyncProgress =
+    autoSyncConfig?.id && autoSyncProgress?.configId === autoSyncConfig.id
+      ? autoSyncProgress
+      : null;
+  const autoSyncMessageRef = React.useRef(null);
+  const autoSyncActionsRef = React.useRef(null);
+  const autoSyncMessageHeightRef = React.useRef(0);
+  // The message grows above the buttons: scroll by the same height so that they
+  // stay under the pointer.
+  React.useLayoutEffect(() => {
+    const message = autoSyncMessageRef.current;
+    const actions = autoSyncActionsRef.current;
+    const height =
+      message && actions ? actions.offsetTop - message.offsetTop : 0;
+    const added = height - autoSyncMessageHeightRef.current;
+    autoSyncMessageHeightRef.current = height;
+    const body = actions?.closest('.chakra-modal__body');
+    if (added <= 0 || !body) return;
+    const actionsTop = actions.getBoundingClientRect().top - added;
+    if (actionsTop < body.getBoundingClientRect().bottom) {
+      body.scrollTop += added;
+    }
+  }, [shownAutoSyncProgress]);
   const autoSyncPollCancelRef = React.useRef(false);
   const autoSyncPollTargetRef = React.useRef(null);
   const autoSyncPollTokenRef = React.useRef(null);
@@ -1339,6 +1334,7 @@ function ImportTokensModalContent({
     autoSyncPollTokenRef.current = null;
     setRequestedAutoSyncConfig(null);
     setRunningAutoSyncNow(false);
+    setAutoSyncProgress(null);
     return undefined;
   }, [isOpen]);
 
@@ -1360,6 +1356,7 @@ function ImportTokensModalContent({
     autoSyncPollTargetRef.current = null;
     autoSyncPollTokenRef.current = null;
     setRunningAutoSyncNow(false);
+    setAutoSyncProgress(null);
     return undefined;
   }, [source, requestedAutoSyncConfig]);
 
@@ -1998,83 +1995,125 @@ function ImportTokensModalContent({
     }
   };
 
-  const handleRunAutoSyncNow = async () => {
+  // `unfinished` is an earlier request that a reopened window follows again.
+  const followAutoSync = async unfinished => {
     if (!workspaceId || !autoSyncConfig?.id) return;
-    const baselineLastSyncAt = autoSyncConfig.last_sync_at || null;
     const runProvider = source;
     const runConfigId = autoSyncConfig.id;
     const runToken = {};
     autoSyncPollTokenRef.current = runToken;
     autoSyncPollTargetRef.current = { provider: runProvider, id: runConfigId };
     autoSyncPollCancelRef.current = false;
-    setRunningAutoSyncNow(true);
-    try {
-      await apiClient.post(
-        `/api/v1/workspaces/${workspaceId}/auto-sync/${runConfigId}/run`
+    setAutoSyncProgress(null);
+    setRunningAutoSyncNow(!unfinished);
+    const isCancelled = () =>
+      autoSyncPollCancelRef.current ||
+      autoSyncPollTokenRef.current !== runToken;
+    // The user may have switched to another provider or configuration.
+    const isRunConfigShown = () => {
+      if (isCancelled() || sourceRef.current !== runProvider) return false;
+      const requested = requestedAutoSyncConfigRef.current;
+      if (!requested?.provider) return true;
+      return (
+        requested.provider === runProvider &&
+        !requested.create &&
+        (!requested.id || requested.id === runConfigId)
       );
-      const outcome = await pollAutoSyncAfterRun({
-        workspaceId,
-        provider: runProvider,
-        configId: runConfigId,
-        baselineLastSyncAt,
-        onUpdate: cfg => {
-          if (autoSyncPollTokenRef.current !== runToken) return;
-          if (sourceRef.current !== runProvider) return;
-          const requested = requestedAutoSyncConfigRef.current;
-          if (requested?.provider && requested.provider !== runProvider) return;
-          if (requested?.provider === runProvider && requested.create) return;
-          if (
-            requested?.provider === runProvider &&
-            requested.id &&
-            requested.id !== runConfigId
-          ) {
-            return;
-          }
-          setAutoSyncConfig(cfg);
+    };
+    const autoSyncUrl = `/api/v1/workspaces/${workspaceId}/auto-sync`;
+    try {
+      const fetchRuns = async () => {
+        const res = await apiClient.get(
+          `${autoSyncUrl}/${runConfigId}/runs?limit=5`
+        );
+        return res.data?.items || [];
+      };
+      let runRequest =
+        unfinished ||
+        (await apiClient.post(`${autoSyncUrl}/${runConfigId}/run`)).data;
+      if (!runRequest.run_generation) {
+        // During an upgrade, an older API does not say which run it requested.
+        const [configs, runs] = await Promise.all([
+          apiClient.get(autoSyncUrl),
+          fetchRuns(),
+        ]);
+        const cfg =
+          (configs.data?.items || []).find(c => c.id === runConfigId) || {};
+        runRequest = unfinishedAutoSyncRequest(cfg, runs) || {
+          run_generation: cfg.run_generation,
+        };
+      }
+      const { outcome, run, phase } = await followAutoSyncRun({
+        request: runRequest,
+        fetchRuns,
+        onProgress: progress => {
+          if (!isRunConfigShown()) return;
+          setAutoSyncProgress({ ...progress, configId: runConfigId });
+          if (!progress.run) return;
+          setAutoSyncRuns(previous => [
+            ...progress.runs,
+            ...previous.filter(
+              item => !progress.runs.some(r => r.run_id === item.run_id)
+            ),
+          ]);
         },
-        isCancelled: () =>
-          autoSyncPollCancelRef.current ||
-          autoSyncPollTokenRef.current !== runToken,
+        isCancelled,
       });
       if (outcome === 'cancelled') return;
+      if (outcome === 'timeout') {
+        showWarning(
+          phase === 'running'
+            ? 'This sync is still running. Recent runs shows the result when it finishes.'
+            : phase === 'queued'
+              ? autoSyncProgressText({ phase })
+              : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isSystemAdmin)}`
+        );
+        return;
+      }
+      if (outcome === 'missing') {
+        showWarning('Auto-sync config is no longer available');
+        return;
+      }
+      try {
+        const res = await apiClient.get(autoSyncUrl);
+        const cfg = (res.data?.items || []).find(c => c.id === runConfigId);
+        if (cfg && isRunConfigShown()) setAutoSyncConfig(cfg);
+        if (isRunConfigShown()) setAutoSyncRunsRetry(value => value + 1);
+      } catch (_) {
+        // The run result below is already known.
+      }
+      if (isCancelled()) return;
       if (outcome === 'success') {
         showSuccess(`Auto-sync completed (${outcome})`);
-        dispatchNotificationsRefresh();
-        return;
-      }
-      if (outcome === 'partial' || outcome === 'failed') {
-        const res = await apiClient.get(
-          `/api/v1/workspaces/${workspaceId}/auto-sync`
+      } else if (outcome === 'partial') {
+        showWarning(run.error || 'Auto-sync completed with issues');
+      } else if (outcome === 'superseded') {
+        showWarning(
+          'This sync did not finish: its settings changed or the worker stopped. Its replacement appears in Recent runs when it starts.'
         );
-        const cfg =
-          (res.data?.items || []).find(c => c.id === autoSyncConfig.id) || null;
-        if (outcome === 'partial') {
-          showWarning(
-            cfg?.last_sync_error || 'Auto-sync completed with issues'
-          );
-        } else {
-          showWarning(cfg?.last_sync_error || 'Auto-sync failed again');
-        }
-        dispatchNotificationsRefresh();
-        return;
+      } else {
+        showWarning(run.error || 'Auto-sync failed');
       }
-      if (outcome === 'timeout') {
-        showSuccess(
-          'Sync queued. Status will update when the worker finishes.'
-        );
-        return;
-      }
-      showWarning('Auto-sync config is no longer available');
+      dispatchNotificationsRefresh();
     } catch (e) {
-      showWarning(e?.response?.data?.error || 'Failed to queue sync');
+      showWarning(e?.response?.data?.error || 'Failed to request sync');
     } finally {
       if (autoSyncPollTokenRef.current === runToken) {
         autoSyncPollTokenRef.current = null;
         autoSyncPollTargetRef.current = null;
         setRunningAutoSyncNow(false);
+        setAutoSyncProgress(null);
       }
     }
   };
+  const handleRunAutoSyncNow = () => followAutoSync();
+
+  React.useEffect(() => {
+    if (!autoSyncManageMode || isViewer || autoSyncPollTokenRef.current) return;
+    if (autoSyncRunsFor !== autoSyncHistoryKey) return;
+    const unfinished = unfinishedAutoSyncRequest(autoSyncConfig, autoSyncRuns);
+    if (unfinished) followAutoSync(unfinished);
+  }, [autoSyncManageMode, isViewer, autoSyncRunsFor, autoSyncHistoryKey]);
 
   const confirmEnableAutoSync = async () => {
     if (!scanVerified) return;
@@ -3348,8 +3387,9 @@ function ImportTokensModalContent({
                         maxLength={255}
                       />
                     </FormControl>
-                    {autoSyncConfig.last_sync_status === 'failed' ||
-                    autoSyncConfig.last_sync_status === 'partial' ? (
+                    {!shownAutoSyncProgress &&
+                    (autoSyncConfig.last_sync_status === 'failed' ||
+                      autoSyncConfig.last_sync_status === 'partial') ? (
                       <Alert
                         status={
                           autoSyncConfig.last_sync_status === 'failed'
@@ -4153,8 +4193,33 @@ function ImportTokensModalContent({
                 </Box>
               ) : null}
 
+              {/* Next to the button: the status above is out of view from here. */}
+              {autoSyncManageMode && !isViewer && shownAutoSyncProgress ? (
+                <Alert
+                  ref={autoSyncMessageRef}
+                  status={shownAutoSyncProgress.delayed ? 'warning' : 'info'}
+                  role='status'
+                  borderRadius='md'
+                >
+                  <AlertIcon />
+                  <Box fontSize='sm'>
+                    <Text fontWeight='semibold'>
+                      {autoSyncProgressText(
+                        shownAutoSyncProgress,
+                        isSystemAdmin
+                      )}
+                    </Text>
+                    {shownAutoSyncProgress.run ? (
+                      <Text mt={1} overflowWrap='anywhere'>
+                        Run ID: {shownAutoSyncProgress.run.run_id}
+                      </Text>
+                    ) : null}
+                  </Box>
+                </Alert>
+              ) : null}
               {autoSyncManageMode && !isViewer ? (
                 <Flex
+                  ref={autoSyncActionsRef}
                   direction={{ base: 'column', md: 'row' }}
                   gap={3}
                   pt={2}
@@ -4162,6 +4227,16 @@ function ImportTokensModalContent({
                   align={{ base: 'stretch', md: 'center' }}
                   flexWrap='wrap'
                 >
+                  {/* The request carries no form values. */}
+                  <Text
+                    id='auto-sync-now-hint'
+                    flex={{ md: 1 }}
+                    minW={{ md: '200px' }}
+                    fontSize='sm'
+                    color={muted}
+                  >
+                    Sync now uses the saved settings. Save your changes first.
+                  </Text>
                   <Button
                     {...dashboardModalInlineActionButtonProps}
                     {...outlineButtonProps}
@@ -4175,6 +4250,7 @@ function ImportTokensModalContent({
                   <Button
                     {...dashboardModalInlineActionButtonProps}
                     {...outlineButtonProps}
+                    aria-describedby='auto-sync-now-hint'
                     onClick={handleRunAutoSyncNow}
                     isLoading={runningAutoSyncNow}
                     loadingText='Syncing...'

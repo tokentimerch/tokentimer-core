@@ -1,0 +1,113 @@
+const STARTING_POLL_MS = 1000;
+const RUNNING_POLL_MS = 3000;
+const FAST_POLL_FOR_MS = 30 * 1000;
+// Without a request listener, the worker takes requests at its scheduled check,
+// every minute by default. A new worker process then needs a few seconds to
+// start. Waiting for that check is not a delay.
+const DELAYED_AFTER_MS = 90 * 1000;
+const TIMEOUT_MS = 10 * 60 * 1000;
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Follow the run that answers one "Sync now" request until it finishes.
+ *
+ * The API returns the generation of that run before the worker creates it, so
+ * an older or a later run can never be mistaken for the requested one.
+ *
+ * onProgress receives { phase, delayed, run, runs }. The phase is `queued`
+ * while an earlier run is active, `starting` until the worker takes the
+ * request, then `running`. `delayed` means that the request has waited longer
+ * than a scheduled check normally takes.
+ */
+export async function followAutoSyncRun({
+  request,
+  fetchRuns,
+  onProgress,
+  isCancelled,
+  wait = sleep,
+  now = Date.now,
+}) {
+  const generation = String(request.run_generation);
+  const activeRunId = request.active_run?.run_id;
+  const deadline = now() + TIMEOUT_MS;
+  let startingSince = activeRunId ? null : now();
+  let phase = activeRunId ? 'queued' : 'starting';
+  onProgress({ phase, delayed: false, run: null, runs: [] });
+
+  while (now() < deadline) {
+    const waitingSince = startingSince ?? now();
+    await wait(
+      phase === 'starting' && now() - waitingSince < FAST_POLL_FOR_MS
+        ? STARTING_POLL_MS
+        : RUNNING_POLL_MS
+    );
+    if (isCancelled()) return { outcome: 'cancelled' };
+    let runs;
+    try {
+      runs = await fetchRuns();
+    } catch (error) {
+      if (error?.response?.status === 404) return { outcome: 'missing' };
+      // A failed read says nothing about the run, so keep following it.
+      continue;
+    }
+    if (isCancelled()) return { outcome: 'cancelled' };
+
+    const run = runs.find(item => String(item.generation) === generation);
+    if (run && run.status !== 'running') {
+      return { outcome: run.status, run };
+    }
+    if (run) {
+      phase = 'running';
+    } else if (
+      !runs.some(item => item.run_id === activeRunId) ||
+      runs.some(
+        item => item.run_id === activeRunId && item.status !== 'running'
+      )
+    ) {
+      phase = 'starting';
+      startingSince ??= now();
+    }
+    onProgress({
+      phase,
+      delayed:
+        phase === 'starting' && now() - startingSince >= DELAYED_AFTER_MS,
+      run: run || null,
+      runs,
+    });
+  }
+  return { outcome: 'timeout', phase };
+}
+
+/**
+ * The "Sync now" request that is still waiting or running, or null. It has the
+ * same shape as the answer to a new request. The next run always takes the
+ * saved request and increments the generation by one.
+ */
+export function unfinishedAutoSyncRequest(config, runs) {
+  const active = runs.find(run => run.status === 'running');
+  if (config.pending_manual_run) {
+    return {
+      run_generation: Number(config.run_generation) + 1,
+      active_run: active || null,
+    };
+  }
+  return active?.trigger === 'manual'
+    ? { run_generation: active.generation, active_run: null }
+    : null;
+}
+
+export function autoSyncWorkerAdvice(isSystemAdmin) {
+  return isSystemAdmin
+    ? 'Check that the auto-sync worker is running.'
+    : 'Ask your administrator to check the auto-sync worker.';
+}
+
+export function autoSyncProgressText({ phase, delayed }, isSystemAdmin) {
+  if (phase === 'running') return 'Sync running';
+  if (phase === 'queued')
+    return 'Sync queued. It starts when the current run finishes.';
+  return delayed
+    ? `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${autoSyncWorkerAdvice(isSystemAdmin)}`
+    : 'Starting sync…';
+}

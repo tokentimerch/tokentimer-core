@@ -2,6 +2,9 @@ import crypto from "crypto";
 import { computeNextSync } from "./autoSyncSchedule.js";
 import { pool } from "../db.js";
 
+// The API notifies this channel when a user requests a run.
+export const AUTO_SYNC_REQUEST_CHANNEL = "auto_sync_manual_run";
+
 export function settingsSnapshot(config) {
   const params = config.scan_params || {};
   const snapshot = { cleanup_obsolete: config.cleanup_obsolete === true };
@@ -21,7 +24,8 @@ export function settingsSnapshot(config) {
   return snapshot;
 }
 
-export async function claimDueAutoSyncRuns(limit = 10) {
+// manualOnly restricts the claim to runs that a user requested.
+export async function claimDueAutoSyncRuns(limit = 10, { manualOnly = false } = {}) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -31,8 +35,9 @@ export async function claimDueAutoSyncRuns(limit = 10) {
           AND (lease_until IS NULL OR lease_until <= NOW())
           AND (next_sync_at <= NOW()
             OR (active_run_id IS NOT NULL AND lease_until <= NOW()))
+          AND (pending_manual_run OR NOT $2::boolean)
         ORDER BY next_sync_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`,
-      [limit],
+      [limit, manualOnly],
     );
     const claimed = [];
     // Claim batches retain their due-time selection, but acquire durable
@@ -134,11 +139,16 @@ export async function finishAutoSyncRun(client, config, result) {
   const current = await client.query("SELECT frequency, schedule_time, schedule_tz FROM auto_sync_configs WHERE id = $1 FOR UPDATE", [config.id]);
   const schedule = current.rows[0];
   const nextSync = computeNextSync(schedule.frequency, schedule.schedule_time, schedule.schedule_tz);
-  await client.query(
+  const released = await client.query(
     `UPDATE auto_sync_configs SET active_run_id = NULL, lease_owner = NULL,
        lease_until = NULL, next_sync_at = CASE
          WHEN pending_manual_run OR pending_replacement_run THEN NOW()
-         ELSE $2 END, updated_at = NOW() WHERE id = $1`,
+         ELSE $2 END, updated_at = NOW() WHERE id = $1
+     RETURNING pending_manual_run`,
     [config.id, nextSync],
   );
+  // Delivered on commit, so a run requested during this one starts right away.
+  if (released.rows[0]?.pending_manual_run) {
+    await client.query("SELECT pg_notify($1, '')", [AUTO_SYNC_REQUEST_CHANNEL]);
+  }
 }

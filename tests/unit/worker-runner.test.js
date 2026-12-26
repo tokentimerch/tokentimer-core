@@ -422,6 +422,53 @@ describe("worker runner helpers", () => {
     assert.strictEqual(controller.activeRuns.size, 0);
   });
 
+  it("starts a worker's listener beside its schedule and stops it before the pool closes", async () => {
+    const runner = await import(runnerUrl);
+    const events = [];
+    const errors = [];
+    const worker = {
+      name: "test",
+      cronEnv: "TEST_CRON",
+      defaultCron: "*/5 * * * *",
+      runOnStartEnv: "TEST_RUN_ON_START",
+      run: async () => events.push("run"),
+      startListener: async () => {
+        events.push("listen");
+        return { stop: async () => events.push("stop") };
+      },
+    };
+    const start = (startListener) =>
+      runner.startRunner(["test"], {
+        definitions: { test: { ...worker, startListener } },
+        env: {},
+        log: { ...silentLogger, error: (...args) => errors.push(args) },
+        setTimeoutFn: () => ({}),
+        clearTimeoutFn: () => {},
+        closePool: async () => events.push("close"),
+        exitProcess: (exitCode) => events.push(exitCode),
+      });
+
+    await start(worker.startListener).stop(0, "test");
+    assert.deepStrictEqual(events, ["listen", "stop", "close", 0]);
+
+    // A listener that cannot start must not take the schedule down with it.
+    events.length = 0;
+    await start(async () => {
+      throw Object.assign(new Error("https://example.test/private-path"), {
+        code: "ERR_MODULE_NOT_FOUND",
+      });
+    }).stop(0, "test");
+    assert.deepStrictEqual(events, ["close", 0]);
+    assert.deepStrictEqual(errors, [
+      ["worker-runner-listener-failure", { worker: "test", errorCode: "ERR_MODULE_NOT_FOUND" }],
+    ]);
+
+    const listening = Object.values(runner.workerDefinitions).filter(
+      (definition) => definition.startListener,
+    );
+    assert.deepStrictEqual(listening.map(({ name }) => name), ["auto-sync"]);
+  });
+
   it("schedules cron workers with timeouts and without startup runs by default", async () => {
     const runner = await import(runnerUrl);
     let runCount = 0;

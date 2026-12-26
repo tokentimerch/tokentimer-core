@@ -4,6 +4,7 @@
  * Processes scheduled integration scans from auto_sync_configs.
  * Picks up configs where next_sync_at <= NOW() and enabled = TRUE,
  * runs the corresponding scan, imports results, and updates status.
+ * auto-sync-requests.js runs user-requested syncs through the same executor.
  *
  * Core supports github and gitlab only. Downstream compositions may replace
  * this worker to schedule additional supported integration providers.
@@ -13,6 +14,7 @@ import { pool, withClient } from "./db.js";
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import { logger } from "./logger.js";
+import { workerErrorCode } from "./worker-error-code.js";
 import {
   cAutoSync,
   cAutoSyncItems,
@@ -217,7 +219,35 @@ async function runAutoSync() {
     return;
   }
   logger.info(`Processing ${configs.length} auto-sync configs`);
-  await Promise.allSettled(configs.map(async (config) => {
+  const results = await executeAutoSyncRuns(configs);
+
+  await pushMetrics("auto-sync").catch((e) =>
+    logger.warn("Failed to push metrics", { errorCode: workerErrorCode(e) }),
+  );
+
+  // A provider failure or a replaced run ends normally. A rejection means that
+  // PostgreSQL failed while the worker recorded the result, or just before it
+  // sent the incident email. The scheduled job must report both.
+  let stopped = 0;
+  for (const [index, { status, reason }] of results.entries()) {
+    if (status !== "rejected") continue;
+    stopped += 1;
+    logger.error("Auto-sync run stopped unexpectedly", {
+      runId: configs[index].runId,
+      workspace_id: configs[index].workspace_id,
+      provider: configs[index].provider,
+      errorCode: workerErrorCode(reason),
+    });
+  }
+  if (stopped > 0) {
+    throw new Error(`${stopped} auto-sync run(s) stopped unexpectedly`);
+  }
+  logger.info("Auto-sync worker finished");
+}
+
+// Executes configurations that are already claimed, whatever triggered them.
+function executeAutoSyncRuns(configs) {
+  return Promise.allSettled(configs.map(async (config) => {
     const pendingIncidentEmails = [];
     const deferIncidentEmail = (incident) =>
       pendingIncidentEmails.push(incident);
@@ -574,11 +604,6 @@ async function runAutoSync() {
       await withClient((client) => sendOperationalIncidentEmail(client, incident));
     }
   }));
-
-  logger.info("Auto-sync worker finished");
-  await pushMetrics("auto-sync").catch((e) =>
-    logger.warn("Failed to push metrics", { error: e.message }),
-  );
 }
 
 // Entry point
@@ -604,4 +629,4 @@ if (isNodeEntrypoint(import.meta.url)) {
   })();
 }
 
-export { runAutoSync, buildAutoSyncImportBody };
+export { runAutoSync, executeAutoSyncRuns, buildAutoSyncImportBody };

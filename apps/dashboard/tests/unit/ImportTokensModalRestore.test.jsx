@@ -16,8 +16,12 @@ import apiClient, {
   tokenAPI,
   integrationAPI,
   azureADAPI,
+  showSuccessMessage,
+  workspaceAPI,
 } from '../../src/utils/apiClient';
 import { IMPORT_DOCS } from '../../src/utils/docsUrls.js';
+import { showWarning } from '../../src/utils/toast.js';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
 const { apiGetMock, apiDeleteMock, gitlabFormProps, githubFormProps, wsCtx } =
   vi.hoisted(() => ({
@@ -332,6 +336,257 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
           screen.getByRole('button', { name: 'Enable auto-sync', exact: true })
         ).toBeVisible();
       }
+    },
+    15000
+  );
+
+  it('follows the requested run from start to failure with its Run ID', async () => {
+    let runs = [];
+    let config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: true,
+      scan_params: {},
+      last_sync_status: 'success',
+      last_sync_at: '2026-12-24T08:00:00.000Z',
+    };
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: {
+          items: String(url).includes('/runs')
+            ? runs
+            : String(url).endsWith('/auto-sync')
+              ? [config]
+              : [],
+        },
+      })
+    );
+    apiClient.post.mockResolvedValueOnce({
+      data: { state: 'starting', run_generation: '4', active_run: null },
+    });
+    render(
+      renderModal({
+        provider: 'gitlab',
+        integrationSubTab: 'manage',
+        autoSyncConfigId: config.id,
+      })
+    );
+    const syncNow = await screen.findByRole('button', { name: 'Sync now' });
+    // The request below carries no form values, so the button must say it.
+    expect(syncNow).toHaveAccessibleDescription(
+      'Sync now uses the saved settings. Save your changes first.'
+    );
+    const layout = vi
+      .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+      .mockImplementation(function offsetTop() {
+        return this.getAttribute('role') === 'status' ? 100 : 170;
+      });
+    fireEvent.click(syncNow);
+    expect(await screen.findByText('Starting sync…')).toBeVisible();
+    // The message must not push the buttons away from the pointer.
+    expect(syncNow.closest('.chakra-modal__body').scrollTop).toBe(70);
+    layout.mockRestore();
+    // The form is long: the state must be next to the button just clicked.
+    expect(
+      screen.getByText('Starting sync…').closest('[role="status"]')
+        .nextElementSibling
+    ).toContainElement(screen.getByRole('button', { name: /Syncing/ }));
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/api/v1/workspaces/ws-1/auto-sync/as-gitlab-1/run'
+    );
+
+    const run = {
+      run_id: 'run-4',
+      generation: '4',
+      trigger: 'manual',
+      status: 'running',
+      started_at: '2026-12-24T09:00:00.000Z',
+    };
+    runs = [run];
+    expect(
+      await screen.findByText('Sync running', {}, { timeout: 5000 })
+    ).toBeVisible();
+    expect(screen.getByText('Run ID: run-4')).toBeVisible();
+
+    config = {
+      ...config,
+      last_sync_status: 'failed',
+      last_sync_error: 'Provider denied access',
+      last_sync_at: '2026-12-24T09:00:01.000Z',
+    };
+    runs = [{ ...run, status: 'failed', error: 'Provider denied access' }];
+    expect(
+      await screen.findByText('Last auto-sync failed', {}, { timeout: 5000 })
+    ).toBeVisible();
+    expect(showWarning).toHaveBeenCalledWith('Provider denied access');
+    expect(screen.queryByText('Sync running')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+  }, 15000);
+
+  it('shows a saved request again when the window is reopened', async () => {
+    const config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: true,
+      scan_params: {},
+      pending_manual_run: true,
+      run_generation: '3',
+    };
+    let runs = [];
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: { items: String(url).includes('/runs') ? runs : [config] },
+      })
+    );
+    render(
+      renderModal({
+        provider: 'gitlab',
+        integrationSubTab: 'manage',
+        autoSyncConfigId: config.id,
+      })
+    );
+    expect(await screen.findByText('Starting sync…')).toBeVisible();
+    // The request is not sent again, and a new one stays possible.
+    expect(apiClient.post).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+
+    config.pending_manual_run = false;
+    config.run_generation = '4';
+    runs = [
+      {
+        run_id: 'run-4',
+        generation: '4',
+        trigger: 'manual',
+        status: 'success',
+      },
+    ];
+    await waitFor(
+      () =>
+        expect(showSuccessMessage).toHaveBeenCalledWith(
+          'Auto-sync completed (success)'
+        ),
+      { timeout: 5000 }
+    );
+    expect(screen.queryByText('Starting sync…')).not.toBeInTheDocument();
+  }, 15000);
+
+  it.each([
+    [
+      'a workspace manager',
+      'workspace_manager',
+      false,
+      'Ask your administrator to check the auto-sync worker.',
+    ],
+    [
+      'a workspace admin',
+      'admin',
+      false,
+      'Ask your administrator to check the auto-sync worker.',
+    ],
+    [
+      'a System admin who is a workspace manager',
+      'workspace_manager',
+      true,
+      'Check that the auto-sync worker is running.',
+    ],
+  ])(
+    'tells %s what to do about the worker after 90 seconds without a start',
+    async (_name, role, isSystemAdmin, advice) => {
+      workspaceAPI.get.mockResolvedValue({ role });
+      apiGetMock.mockImplementation(url =>
+        Promise.resolve({
+          data: {
+            items: String(url).includes('/runs')
+              ? []
+              : [
+                  {
+                    id: 'as-gitlab-1',
+                    provider: 'gitlab',
+                    name: 'Production',
+                    enabled: true,
+                    scan_params: {},
+                    pending_manual_run: true,
+                    run_generation: '3',
+                  },
+                ],
+          },
+        })
+      );
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        render(
+          <SessionContext.Provider value={{ isAdmin: isSystemAdmin }}>
+            {renderModal({
+              provider: 'gitlab',
+              integrationSubTab: 'manage',
+              autoSyncConfigId: 'as-gitlab-1',
+            })}
+          </SessionContext.Provider>
+        );
+        expect(await screen.findByText('Starting sync…')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(80 * 1000));
+        expect(screen.getByText('Starting sync…')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(15 * 1000));
+        expect(screen.getByText(/has not started yet/)).toHaveTextContent(
+          `This sync has not started yet. Your request is saved and starts at the worker's next check. Still waiting after that? ${advice}`
+        );
+        await act(() => vi.advanceTimersByTimeAsync(9 * 60 * 1000));
+        expect(showWarning).toHaveBeenCalledWith(
+          `This sync has not started yet. Your request is saved. ${advice}`
+        );
+      } finally {
+        vi.useRealTimers();
+        workspaceAPI.get.mockResolvedValue({});
+      }
+    },
+    15000
+  );
+
+  it.each([
+    ['waits for the worker', { pending_manual_run: true, run_generation: '3' }],
+    ['already ran', { pending_manual_run: false, run_generation: '4' }],
+  ])(
+    'follows a request that %s when an older API does not name its run',
+    async (_state, saved) => {
+      const config = {
+        id: 'as-gitlab-1',
+        provider: 'gitlab',
+        name: 'Production',
+        enabled: true,
+        scan_params: {},
+        pending_manual_run: false,
+        run_generation: '3',
+      };
+      const run = { run_id: 'run-3', generation: '3', status: 'success' };
+      let runs = [run];
+      apiGetMock.mockImplementation(url =>
+        Promise.resolve({
+          data: { items: String(url).includes('/runs') ? runs : [config] },
+        })
+      );
+      apiClient.post.mockImplementationOnce(async () => {
+        Object.assign(config, saved);
+        return { data: { success: true, message: 'Sync queued' } };
+      });
+      render(
+        renderModal({
+          provider: 'gitlab',
+          integrationSubTab: 'manage',
+          autoSyncConfigId: config.id,
+        })
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+      expect(await screen.findByText('Starting sync…')).toBeVisible();
+      runs = [{ ...run, run_id: 'run-4', generation: '4' }, run];
+      await waitFor(
+        () =>
+          expect(showSuccessMessage).toHaveBeenCalledWith(
+            'Auto-sync completed (success)'
+          ),
+        { timeout: 5000 }
+      );
     },
     15000
   );
@@ -713,8 +968,7 @@ describe('Entra identity selection and saved filters', () => {
           .getByText(
             integrationSubTab === 'manage' ? 'Sync filters' : 'Scan Filters'
           )
-          .compareDocumentPosition(filters) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(
         screen.getByRole('checkbox', { name: 'Scan App Registrations' })

@@ -537,6 +537,8 @@ services:
       dockerfile: deploy/compose/Dockerfile.worker
     container_name: tokentimer-worker-auto-sync
     restart: unless-stopped
+    # Leaves the worker its 30 seconds to finish active syncs.
+    stop_grace_period: 45s
     depends_on:
       postgres:
         condition: service_healthy

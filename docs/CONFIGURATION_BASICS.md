@@ -31,7 +31,7 @@ After changing Compose `.env`, recreate the affected API and worker containers. 
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
 ```
 
-For Helm, update your values or Secret and run [`helm upgrade`](UPGRADE.md#kubernetes) with the same pinned chart version. Changing an external Secret or ConfigMap alone does not restart pods. Roll out the affected Deployments and check that the next worker Jobs use the new values.
+For Helm, update your values or Secret and run [`helm upgrade`](UPGRADE.md#kubernetes) with the same pinned chart version. Changing an external Secret or ConfigMap alone does not restart pods. [Restart the affected Deployments](../deploy/helm/README.md#rotate-an-existing-secret) and check that the next worker Jobs use the new values.
 
 ## Preserve recovery keys
 

@@ -292,6 +292,14 @@
     "worker": {
       "type": "object",
       "properties": {
+        "autoSyncRequests": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "operationalNotifications": {
           "type": "object",
           "properties": {

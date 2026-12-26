@@ -6030,7 +6030,7 @@ paths:
       tags: [Workspaces]
       summary: Trigger auto-sync run
       operationId: triggerAutoSyncRun
-      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Queues an immediate run for an enabled auto-sync configuration. TokenTimer Cloud does not offer auto-sync (this route returns 404).
+      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Requests a run of an enabled auto-sync configuration. The worker starts it at once, without waiting for the schedule, or after the run already in progress. Requests made before the worker starts one share the same run. To follow the result, find `run_generation` in the run history. TokenTimer Cloud does not offer auto-sync (this route returns 404).
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -6040,12 +6040,32 @@ paths:
             type: string
       responses:
         "200":
-          description: Sync queued
+          description: Request saved. The run itself appears in the run history once the worker claims it.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: true
+                required: [success, message, state, run_generation, requested_at, active_run, config]
+                properties:
+                  success: { type: boolean }
+                  message: { type: string }
+                  state:
+                    type: string
+                    enum: [starting, queued]
+                    description: "`starting` when no run is in progress, `queued` when the run starts after `active_run`"
+                  run_generation: { type: string, description: Generation of the run that answers this request }
+                  requested_at: { type: string, format: date-time, description: Compare with the run's started_at to measure the start delay }
+                  active_run:
+                    type: object
+                    nullable: true
+                    description: Run in progress when the request was saved
+                    properties:
+                      run_id: { type: string, format: uuid }
+                      generation: { type: string }
+                  config:
+                    type: object
+                    additionalProperties: true
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
