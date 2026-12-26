@@ -56,6 +56,7 @@ const {
   readdManagingSource,
   replaceManagingSource,
 } = require("../services/certops/certificateIdentity");
+const { listRevocationOrigins } = require("../services/certops/revocationOrigins");
 const { CERTOPS_CERTIFICATE_TOO_LARGE } = require("../services/certops/parser");
 const {
   acknowledgeCsrNames,
@@ -1632,6 +1633,7 @@ function observationHistoryItem(item, includeTopology) {
     "fingerprintSha256",
     "observedRevocationVerdict",
     "observedRevocationState",
+    "observedRevocationReason",
     "observedRevocationCheckedAt",
     "observedRevocationValidUntil",
   ];
@@ -3708,6 +3710,27 @@ router.get(
     } catch (err) {
       return handleCertOpsError(res, err) || res.status(500).json({
         error: "Failed to load certificate identity", code: "INTERNAL_ERROR" });
+    }
+  },
+);
+
+router.get(
+  "/api/v1/workspaces/:id/certops/revocation-origins",
+  getApiLimiter(),
+  requireCertOpsEnabled,
+  // Responder addresses describe internal PKI, so this follows the agent list
+  // and stays manager-only.
+  requireCertOpsWriteRole,
+  async (req, res) => {
+    try {
+      const fingerprint = req.query.fingerprintSha256;
+      if (fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(String(fingerprint))) {
+        return res.status(400).json({ error: "Invalid certificate fingerprint", code: "VALIDATION_ERROR" });
+      }
+      return res.json(await listRevocationOrigins({ workspaceId: req.workspace.id, fingerprintSha256: fingerprint }));
+    } catch (err) {
+      return handleCertOpsError(res, err) || res.status(500).json({
+        error: "Failed to list revocation origins", code: "INTERNAL_ERROR" });
     }
   },
 );

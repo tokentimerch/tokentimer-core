@@ -1315,6 +1315,22 @@ jobs:
       - name: Run complete release collector inventory
         if: runner.os == 'Linux'
         run: pnpm run test:certops:release-collector
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
+          cache: false
+      - name: Test the observed revocation helper
+        if: runner.os == 'Linux'
+        working-directory: packages/agent/reference/observed-revocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The helper refuses loopback, so its network tests need a private address.
+          CERTOPS_REVOCATION_TEST_IP=$(hostname -I | tr ' ' '\n' | awk '!ip && /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ { ip = $0 } END { if (!ip) exit 1; print ip }')
+          export CERTOPS_REVOCATION_TEST_IP
+          go vet ./...
+          go test -count=1 ./...
 
   windows_agent_quality:
     name: Windows Agent Quality Checks

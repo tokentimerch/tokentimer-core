@@ -117,4 +117,12 @@ async function loadTrustMaterial(config, { io = fs, systemRoots = freshSystemRoo
   return { roots, intermediates: uniqueIntermediates, systemRoots: uniqueSystemRoots, systemIntermediates: uniqueSystemIntermediates, deniedFingerprints: [...denied.keys()] };
 }
 
-module.exports = { validateObservedRevocation, readCertificateBundle, freshSystemRoots, freshWindowsIntermediates, loadTrustMaterial };
+// Configured issuers only help list their own addresses here, so an unreadable
+// file is skipped. loadTrustMaterial still fails closed before any check.
+function readConfiguredIntermediates(config, io = fs) {
+  return (config?.intermediateFiles || []).flatMap((file) => {
+    try { return readCertificateBundle(file, io); } catch (_) { return []; }
+  });
+}
+
+module.exports = { validateObservedRevocation, readCertificateBundle, readConfiguredIntermediates, freshSystemRoots, freshWindowsIntermediates, loadTrustMaterial };
