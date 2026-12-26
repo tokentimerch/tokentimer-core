@@ -708,7 +708,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit tests/postgres/certops-viewer-visibility.test.js
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/certops-viewer-visibility.test.js tests/postgres/certops-personal-audit.test.js
       - name: Prove automatic ACME renewal retries on isolated PostgreSQL
         env:
           DB_NAME: acme_renewal_retry_ci_test
