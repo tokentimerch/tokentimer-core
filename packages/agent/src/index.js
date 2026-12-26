@@ -7239,7 +7239,9 @@ async function registerIfNeeded({
     deleteBootstrapEnvFile(configDir);
     if (platformModule.isWindows()) {
       const result = platformModule.clearWindowsServiceBootstrapToken({ configDir, serviceName: env.TOKENTIMER_AGENT_SERVICE_NAME });
-      if (!result.cleared && (result.attempted || result.reason === "invalid Windows service name")) {
+      // Every restart after the first cleanup finds the token already absent.
+      const confirmed = result.cleared || result.tokenAbsent === true;
+      if (!confirmed && (result.attempted || result.reason === "invalid Windows service name")) {
         log(
           `tokentimer-agent: could not confirm the Windows service registry ` +
             `Environment value no longer holds the bootstrap token (${result.reason}); ` +
