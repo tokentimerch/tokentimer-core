@@ -216,7 +216,9 @@ function certificateDomainsFor(certificate) {
   }
   const commonName =
     typeof certificate.commonName === "string" ? certificate.commonName.trim() : "";
-  if (commonName) domains.push(commonName);
+  // Discovery may use an organization or fingerprint label when the certificate
+  // has no name. That label can be displayed but never identifies a domain.
+  if (commonName && certificate.commonNameIsDisplayLabel !== true) domains.push(commonName);
   return Array.from(new Set(domains));
 }
 
@@ -738,8 +740,7 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
   return result.rows[0] || null;
 }
 
-// Ordinary discovery already refreshes certificate facts and asset domains.
-// Replace the old generated label only on a confirmed repeat observation.
+// Repair generated metadata on a confirmed repeat observation of an unnamed certificate.
 async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
   await client.query(
     `UPDATE certops_certificate_identities SET common_name = $4
@@ -748,16 +749,18 @@ async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
     [record.workspaceId, record.fingerprintSha256, host, record.commonName],
   );
   await client.query(
-    `UPDATE tokens t SET name = $5, location = $6, notes = $7
+    `UPDATE tokens t SET name = $5, location = NULL, notes = $6,
+                        domains = CASE WHEN t.domains = ARRAY[$3::text]
+                                       THEN ARRAY[]::text[] ELSE t.domains END
       WHERE t.workspace_id = $1 AND t.id = $2 AND t.type = 'ssl_cert'
         AND t.user_id IS NULL AND t.created_by IS NULL
         AND t.name = $3 AND t.location = $3 AND t.notes = $4
         AND NOT EXISTS (
           SELECT 1 FROM managed_certificates other
-           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $8
+           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $7
         )`,
     [record.workspaceId, record.tokenId, host, certOpsTokenNotes(record, [host], sourceLabel),
-      tokenNameFor(record), record.commonName, certOpsTokenNotes(record, [record.commonName], sourceLabel), record.id],
+      tokenNameFor(record), certOpsTokenNotes(record, [], sourceLabel), record.id],
   );
 }
 
@@ -978,7 +981,7 @@ async function ensureManagedCertificateToken(
   return tokenId;
 }
 
-async function syncAcceptedCertificateToken(client, row) {
+async function syncAcceptedCertificateToken(client, row, submittedCertificate) {
   const record = toInventoryRecord(row);
   if (record?.tokenId && record.fingerprintSha256 && record.notAfter &&
       !isRetiredCertificateStatus(record.status)) {
@@ -988,7 +991,12 @@ async function syncAcceptedCertificateToken(client, row) {
       client,
       workspaceId: record.workspaceId,
       tokenId: record.tokenId,
-      certificate: { ...record, subject: row.subject },
+      certificate: {
+        ...record,
+        subject: row.subject,
+        commonNameIsDisplayLabel: submittedCertificate.commonNameIsDisplayLabel === true &&
+          fingerprintSha256For(submittedCertificate) === record.fingerprintSha256,
+      },
     });
   }
   return record;
@@ -1101,7 +1109,7 @@ async function upsertManagedCertificate(client, certificate, options, chainIndex
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1192,7 +1200,7 @@ async function refreshManagedCertificateById(
       CERTOPS_CERTIFICATE_NOT_FOUND,
     );
   }
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1333,7 +1341,7 @@ async function upsertManagedCertificateByMonitorSource(
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 // Only these two sources are ever produced by the agent-observation pipeline

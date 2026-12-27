@@ -740,6 +740,29 @@ describe("Vault KV scan behavior", () => {
       }
     }
 
+    it("reads the exact listed KV names and folders as path segments", async () => {
+      const result = await scan({
+        "LIST /v1/secret/metadata/": { status: 200, body: { data: { keys: ["release#2", "notes?", "label ", "team#2/"] } } },
+        "LIST /v1/secret/metadata/team%232/": { status: 200, body: { data: { keys: ["service"] } } },
+        "GET /v1/secret/data/release%232": { status: 200, body: live },
+        "GET /v1/secret/data/notes%3F": { status: 200, body: live },
+        "GET /v1/secret/data/label%20": { status: 200, body: live },
+        "GET /v1/secret/data/team%232/service": { status: 200, body: live },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.sourceObjectId)).to.deep.equal([
+        "secret/release#2", "secret/notes?", "secret/label ", "secret/team#2/service",
+      ]);
+    });
+
+    it("skips a listed key whose metadata confirms it has no written versions", async () => {
+      const result = await scan({
+        "GET /v1/secret/metadata/other": { status: 200, body: { data: { current_version: 0 } } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+    });
+
     it("continues after a confirmed deletion or destruction without extra read privileges", async () => {
       for (const metadata of [
         { version: 1, destroyed: false, deletion_time: "2020-01-01T01:02:03Z" },

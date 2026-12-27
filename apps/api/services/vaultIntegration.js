@@ -327,9 +327,7 @@ async function listKvV2KeysRecursive({
       truncated = true;
       return;
     }
-    const listPath = metadataOnly
-      ? `/v1/${encodeVaultMetadataPath(mountPath)}metadata/${encodeVaultMetadataPath(pathPrefix)}`
-      : `/v1/${mountPath}metadata/${pathPrefix}`;
+    const listPath = `/v1/${encodeVaultMetadataPath(mountPath)}metadata/${encodeVaultMetadataPath(pathPrefix)}`;
     let data;
     try {
       data = await vaultRequest({
@@ -375,7 +373,7 @@ async function readKvV2Secret({ address, session, mountPath, secretPath }) {
     session,
     address,
     method: "GET",
-    path: `/v1/${mountPath}data/${secretPath}`,
+    path: `/v1/${encodeVaultMetadataPath(mountPath)}data/${encodeVaultMetadataPath(secretPath)}`,
   });
   // v2 shape: { data: { data: {...}, metadata: {...} } }
   const payload = data?.data;
@@ -664,7 +662,7 @@ async function scanKvV2({
             if (deletedKvVersionResponse(e.body)) return [];
             try {
               const metadata = await readKvV2Metadata({ address, session, mountPath, secretPath: key });
-              if (metadata === null) return [];
+              if (metadata === null || metadata === false) return [];
             } catch (metadataError) {
               recordVaultItemReadFailure(metadataError, readState);
               return null;
