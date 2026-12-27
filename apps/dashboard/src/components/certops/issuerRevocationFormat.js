@@ -30,11 +30,10 @@ const APPROVAL_STATE_TEXT = {
 
 const CA_RESPONSE_TEXT = {
   none: 'No response yet',
-  accepted:
-    'The CA accepted the request. This is not a revocation yet: TokenTimer is verifying the published status.',
+  accepted: 'The CA accepted the request.',
   rejected: 'The CA rejected the request. A new request can be made.',
   no_reply:
-    'No reply was recorded. The request may have reached the CA. TokenTimer never sends it again by itself; it checks the published status.',
+    'No reply was recorded. The request may have reached the CA. TokenTimer never resends it automatically.',
   not_sent: 'The request was not sent. A new request can be made.',
 };
 
@@ -48,7 +47,7 @@ const CONFIRMATION_TEXT = {
 
 const VERDICT_TEXT = {
   revoked: 'Published status: revoked',
-  good: 'Published status: not revoked yet. Checking continues.',
+  good: 'Published status: not revoked at the last check.',
   issuer_revoked:
     'The issuer is revoked. This concerns the issuer, not this certificate.',
   unknown: 'The status could not be determined.',
@@ -94,7 +93,8 @@ export function revocationPollMs(requests) {
   if (
     items.some(
       item =>
-        item?.request?.state === 'waiting' ||
+        (item?.request?.state === 'waiting' &&
+          !item?.confirmation?.agentRetired) ||
         item?.request?.state === 'in_progress' ||
         item?.confirmation?.checkInProgress === true
     )
@@ -102,7 +102,8 @@ export function revocationPollMs(requests) {
     return 15000;
   return items.some(
     item =>
-      item?.confirmation?.state === 'checking' ||
+      (item?.confirmation?.state === 'checking' &&
+        !item?.confirmation?.agentRetired) ||
       (item?.confirmation?.state === 'not_started' &&
         item?.caResponse?.state === 'no_reply')
   )
