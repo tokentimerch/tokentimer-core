@@ -35,6 +35,31 @@ function isMaterialBundlePath(value) {
   }
 }
 
+// KV v2 can still list a deleted key. A generic 404, including one from
+// a proxy, is not enough evidence to make the mount eligible for cleanup.
+function versionIsDeleted(version) {
+  if (typeof version?.destroyed !== "boolean" || typeof version.deletion_time !== "string") {
+    throw new Error("Invalid Vault KV metadata response");
+  }
+  if (!version.deletion_time) return version.destroyed;
+  const timestamp = version.deletion_time;
+  const when = Date.parse(timestamp);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp) ||
+      !Number.isFinite(when)) throw new Error("Invalid Vault KV deletion time");
+  return version.destroyed || when <= Date.now();
+}
+
+function deletedKvVersionResponse(body) {
+  try {
+    const data = JSON.parse(body)?.data;
+    const metadata = data?.metadata;
+    return data?.data === null && Number.isSafeInteger(metadata?.version) &&
+      metadata.version > 0 && versionIsDeleted(metadata);
+  } catch {
+    return false;
+  }
+}
+
 function recordVaultItemReadFailure(err, state) {
   if (isVaultAuthError(err)) throw err;
   state.hasReadErrors = true;
@@ -524,13 +549,10 @@ async function readKvV2Metadata({ address, session, mountPath, secretPath }) {
   })) || {};
   if (data?.current_version === 0) return false;
   const version = data?.versions?.[data.current_version];
-  if (!Number.isSafeInteger(data?.current_version) || !version ||
-    typeof version.destroyed !== "boolean" || typeof version.deletion_time !== "string") {
+  if (!Number.isSafeInteger(data?.current_version) || data.current_version < 1) {
     throw new Error("Invalid Vault KV metadata response");
   }
-  const deletionTime = version.deletion_time ? Date.parse(version.deletion_time) : Infinity;
-  if (Number.isNaN(deletionTime)) throw new Error("Invalid Vault KV deletion time");
-  return !version.destroyed && deletionTime > Date.now() ? data : null;
+  return versionIsDeleted(version) ? null : data;
 }
 
 function buildKvMetadataItem(mount, path, metadata, rotationRules) {
@@ -638,10 +660,16 @@ async function scanKvV2({
             secretPath: key,
           });
         } catch (e) {
-          // A secret we know exists (it was LIST-ed) but cannot read means
-          // its continued existence is unconfirmed, not confirmed-absent --
-          // the mount's KV sub-scope must be reported incomplete so cleanup
-          // never treats "we skipped it" as "it's gone". Auth failures abort.
+          if (!metadataOnly && e.status === 404) {
+            if (deletedKvVersionResponse(e.body)) return [];
+            try {
+              const metadata = await readKvV2Metadata({ address, session, mountPath, secretPath: key });
+              if (metadata === null) return [];
+            } catch (metadataError) {
+              recordVaultItemReadFailure(metadataError, readState);
+              return null;
+            }
+          }
           recordVaultItemReadFailure(e, readState);
           return null;
         }
@@ -953,6 +981,7 @@ async function scanVault({
           type: m.type,
           sourceKind: "vault-kv",
           error: e.message,
+          permissionDenied: e.status === 403,
           complete: false,
           ...(metadataOnly ? { kvMetadataOnly: true } : {}),
         });
@@ -1006,6 +1035,7 @@ async function scanVault({
           type: m.type,
           sourceKind: "vault-pki",
           error: e.message,
+          permissionDenied: e.status === 403,
           complete: false,
         });
       }

@@ -13,7 +13,7 @@
  * names, email addresses, credentials or connection settings.
  *
  * Usage, inside the API container:
- * node /app/apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
+ * node apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
  */
 
 const { pool } = require("../db/database");
@@ -275,7 +275,10 @@ async function findConnectionsUsingCreatorAccess(client) {
     `SELECT c.id AS connection_id, c.workspace_id, c.user_id, c.role_ceiling
        FROM operator_connections c
        JOIN workspaces w ON w.id = c.workspace_id AND w.created_by = c.user_id
+       JOIN users u ON u.id = c.user_id
       WHERE c.status = 'active'
+        AND u.email NOT LIKE '%@example.invalid'
+        AND u.display_name IS DISTINCT FROM 'Deleted Account'
         AND (c.expires_at IS NULL OR c.expires_at > NOW())
         AND NOT EXISTS (
           SELECT 1 FROM workspace_memberships m
@@ -352,6 +355,8 @@ async function collectReport(client, { inactiveDays = DEFAULT_INACTIVE_DAYS } = 
 async function runReport(database, options) {
   const client = await database.connect();
   let releaseError;
+  const onError = (error) => { releaseError = error; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '60s'");
@@ -363,6 +368,7 @@ async function runReport(database, options) {
     } catch (error) {
       releaseError = error;
     }
+    client.off("error", onError);
     client.release(releaseError);
   }
 }

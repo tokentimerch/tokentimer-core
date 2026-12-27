@@ -6,7 +6,7 @@ const { redactGenericSecrets, redactPrivateKeyMaterial } = require("../../utils/
 const { appendCertificateJobLog, createCertificateJob, getCertificateJobById } = require("./jobs");
 const { createManualCertificateJob } = require("./workspaceKillSwitch");
 const { clearedReason, clearReview, failure, loadLiveReview, loadPolicy } = require("./issuerRevocationReviews");
-const { inTransaction, isCoreIssuerRevocationDeployment, OPERATION: REQUEST_OPERATION } = require("./issuerRevocationJobs");
+const { inTransaction, isCoreIssuerRevocationDeployment, OPERATION: REQUEST_OPERATION, settleUnauthorizedRequest } = require("./issuerRevocationJobs");
 
 // This service only reads OCSP and CRL status through the issuing agent. It must
 // never create, retry or resend a revocation request.
@@ -121,7 +121,7 @@ async function loadStatusCheck(client, job, agent, env = process.env) {
 async function createStatusCheck({ client, workspaceId, requestJobId, registrationId = null, userId = null, skipLocked = false }) {
   const skip = skipLocked ? " SKIP LOCKED" : "";
   const { rows: [target] } = await client.query(
-    `SELECT v.state, a.id AS agent_id, a.status AS agent_status
+    `SELECT v.job_id, a.id AS agent_id, a.status AS agent_status
        FROM certops_issuer_revocation_verifications v
        JOIN certificate_jobs j ON j.workspace_id = v.workspace_id AND j.id = v.job_id
        JOIN certops_acme_file_issuance_receipts r ON r.workspace_id = v.workspace_id AND r.job_id = v.issuance_job_id
@@ -145,14 +145,15 @@ async function createStatusCheck({ client, workspaceId, requestJobId, registrati
     throw failure("The agent that issued this certificate is retired, so TokenTimer cannot check its status.",
       "CERTOPS_ISSUER_REVOCATION_CHECK_UNAVAILABLE");
   }
+  // PostgreSQL accepts either UUID case. The job subject is text, so use the database spelling.
   const { rows: [live] } = await client.query(
     `SELECT id FROM certificate_jobs WHERE workspace_id = $1 AND subject_id = $2 AND operation = $3
-        AND status IN ('pending', 'claimed', 'running')`, [workspaceId, requestJobId, OPERATION],
+        AND status IN ('pending', 'claimed', 'running')`, [workspaceId, target.job_id, OPERATION],
   );
   if (live) return { job: await getCertificateJobById({ client, workspaceId, jobId: live.id }), created: false };
   return createCertificateJob({
     client, workspaceId, returnOutcome: true, allowIssuerRevocationCheck: true, operation: OPERATION, mode: "real",
-    source: "control-plane", executorKind: "agent", subjectType: "external", subjectId: String(requestJobId),
+    source: "control-plane", executorKind: "agent", subjectType: "external", subjectId: target.job_id,
     assignedAgentId: target.agent_id, requestedByUserId: userId, idempotencyKey: randomUUID(), payload: {},
   });
 }
@@ -169,13 +170,38 @@ async function requestStatusCheck({ workspaceId, registrationId, jobId, userId, 
   });
 }
 
+// An unapproved request never reaches dispatch, and a retired agent never polls.
+// A check reads the original receipt and remains valid across certificate replacement.
+async function closeUnavailableJobs(client, batchSize) {
+  const { rows } = await client.query(
+    `SELECT j.id, j.workspace_id, j.operation
+       FROM certificate_jobs j
+       JOIN certops_agents a ON a.workspace_id = j.workspace_id AND a.id = j.assigned_agent_id
+      WHERE j.operation IN ($1, $2) AND j.status IN ('pending', 'pending_approval')
+        AND j.issuer_revocation_started_at IS NULL
+        AND (a.status = 'retired' OR (j.operation = $1 AND NOT EXISTS (
+          SELECT 1 FROM certops_acme_file_issuance_receipts r
+            JOIN managed_certificates mc ON mc.workspace_id = r.workspace_id AND mc.id = r.managed_certificate_id
+            JOIN certops_management_periods p ON p.workspace_id = mc.workspace_id
+             AND p.managed_certificate_id = mc.id AND p.ended_at IS NULL
+           WHERE r.workspace_id = j.workspace_id AND r.job_id::text = j.payload->>'issuerRevocationReceiptJobId'
+             AND mc.status = 'active' AND mc.fingerprint_sha256 = r.fingerprint_sha256
+             AND p.current_identity_id = j.certificate_identity_id
+        )))
+      ORDER BY j.id LIMIT $3 FOR UPDATE OF j SKIP LOCKED`,
+    [REQUEST_OPERATION, OPERATION, batchSize],
+  );
+  for (const job of rows) await settleUnauthorizedRequest(client, job, { state: "target_changed" });
+  return rows.length;
+}
+
 /**
  * Maintenance: start a verification for a request that ended without a usable
  * reply, clear reviews that a policy change made obsolete, create due status
  * checks and close verifications at their deadline.
  */
 async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 100 } = {}) {
-  const summary = { adopted: 0, cleared: 0, checks: 0, deadlines: 0 };
+  const summary = { adopted: 0, closed: 0, cleared: 0, checks: 0, deadlines: 0 };
   if (!isCoreIssuerRevocationDeployment(env)) return summary;
 
   const adopted = await dbPool.query(`${START_SQL}
@@ -186,6 +212,7 @@ async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 1
    LIMIT ${Number(batchSize)}
     ON CONFLICT (workspace_id, job_id) DO NOTHING`);
   summary.adopted = adopted.rowCount;
+  summary.closed = await inTransaction(dbPool, client => closeUnavailableJobs(client, batchSize));
 
   const waiting = await dbPool.query(
     `SELECT j.id, j.workspace_id FROM certificate_jobs j
@@ -195,7 +222,7 @@ async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 1
         AND v.policy_revision <> w.certops_manual_rollout_revision LIMIT $2`, [REQUEST_OPERATION, batchSize]);
   for (const row of waiting.rows) {
     summary.cleared += await inTransaction(dbPool, async client => {
-      const policy = await loadPolicy(client, row.workspace_id, env, { lock: "skip" });
+      const policy = await loadPolicy(client, row.workspace_id, { lock: "skip" });
       const { rows: [job] } = await client.query(
         `SELECT id, workspace_id, payload, approved_payload_hash FROM certificate_jobs
           WHERE workspace_id = $1 AND id = $2 AND status IN ('pending', 'pending_approval') FOR UPDATE SKIP LOCKED`,
@@ -215,6 +242,8 @@ async function sweepIssuerRevocations({ dbPool, env = process.env, batchSize = 1
 
   const due = await dbPool.query(
     `SELECT v.workspace_id, v.job_id FROM certops_issuer_revocation_verifications v
+       JOIN certops_acme_file_issuance_receipts r ON r.workspace_id = v.workspace_id AND r.job_id = v.issuance_job_id
+       JOIN certops_agents a ON a.workspace_id = r.workspace_id AND a.id = r.agent_id AND a.status <> 'retired'
        JOIN workspaces w ON w.id = v.workspace_id AND w.certops_paused = FALSE
       WHERE v.state = 'checking' AND v.next_check_at <= NOW() ORDER BY v.next_check_at LIMIT $1`, [batchSize]);
   let failed = null;
