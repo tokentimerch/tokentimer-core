@@ -42,6 +42,7 @@ test("workspace tokens scan and import without a user and survive creator remova
     users[label] = user.id;
   }
   t.after(async () => {
+    await pool.query("DELETE FROM audit_events WHERE actor_user_id = $1 AND action = 'INTEGRATION_SCAN'", [users.manager]);
     await pool.query("DELETE FROM workspaces WHERE id = ANY($1::uuid[])", [[workspace, other]]);
     await pool.query("DELETE FROM users WHERE id = ANY($1::int[])", [Object.values(users)]);
   });
@@ -123,6 +124,22 @@ test("workspace tokens scan and import without a user and survive creator remova
   await once(provider, "listening");
   const auth = `Bearer ${plaintextToken}`;
   const address = `http://127.0.0.1:${provider.address().port}`;
+  const { body: sessionScan } = await request(app).post(`${vault}/scan`)
+    .query({ workspace_id: workspace }).set("x-test-user", "manager")
+    .send({ address, token: "fixture-vault-secret" }).expect(200);
+  assert.ok(sessionScan.scan_id);
+  // The scan response precedes the audit write.
+  const sessionAudit = () => pool.query(
+    "SELECT workspace_id, actor_user_id FROM audit_events WHERE action = 'INTEGRATION_SCAN' AND actor_user_id = $1",
+    [users.manager],
+  );
+  let recorded = await sessionAudit();
+  for (let retry = 0; retry < 20 && !recorded.rowCount; retry++) {
+    await delay(50);
+    recorded = await sessionAudit();
+  }
+  assert.deepEqual(recorded.rows, [{ workspace_id: workspace, actor_user_id: users.manager }]);
+
   const { body: scan } = await request(app).post(`${vault}/scan`).set("Authorization", auth)
     .send({ address, token: "fixture-vault-secret" }).expect(200);
   assert.equal(scan.summary[0].complete, true);
