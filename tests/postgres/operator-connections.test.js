@@ -148,6 +148,45 @@ describe("operator connections on PostgreSQL", { concurrency: false }, () => {
     assert.equal((await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid, false);
     assert.equal((await connections.authenticateConnectionId({ connectionId: connection.id })).valid, false);
     await assert.rejects(create(options), { code: connections.CONNECTION_FORBIDDEN });
+    const report = await require("../../apps/api/scripts/workspace-access-report").collectReport(pool);
+    assert.equal(report.connections_using_creator_access.some(row => row.connection_id === connection.id), false);
+    const listed = await connections.listConnections({ workspaceId });
+    assert.equal(listed[0].status, "revoked");
+    assert.equal((await connections.getConnection({ workspaceId, connectionId: connection.id })).status, "revoked");
+  });
+
+  it("checks for account deletion before inserting a pending creation", async () => {
+    const userId = await createUser("departing");
+    const workspaceId = await createWorkspace(owner);
+    await member(userId, workspaceId, "workspace_manager");
+    const deletion = await pool.connect();
+    try {
+      await deletion.query("BEGIN");
+      await deletion.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      await deletion.query(
+        "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+        [userId, `deleted+${userId}@example.invalid`],
+      );
+      await deletion.query("DELETE FROM workspace_memberships WHERE user_id = $1", [userId]);
+      const pending = create({ userId, workspaceId });
+      const rejected = assert.rejects(pending, { code: connections.CONNECTION_FORBIDDEN });
+      const pid = (await deletion.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const blockers = await pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid],
+        );
+        if (blockers.rowCount) break;
+        if (attempt === 99) assert.fail("connection creation did not wait for the account");
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await deletion.query("COMMIT");
+      await rejected;
+    } finally {
+      await deletion.query("ROLLBACK");
+      deletion.release();
+    }
+    const count = await pool.query("SELECT 1 FROM operator_connections WHERE user_id = $1", [userId]);
+    assert.equal(count.rowCount, 0);
   });
 
   it("honors the implicit workspace-owner rule and nothing broader", async () => {

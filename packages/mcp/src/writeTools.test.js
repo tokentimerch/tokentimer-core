@@ -178,13 +178,17 @@ describe("write requests", () => {
     [409, "OPERATOR_PLAN_USED", "MCP_CONFLICT"],
     [409, "CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED", "MCP_CONFLICT"],
     [409, "CERTOPS_WORKSPACE_PAUSED", "MCP_CONFLICT"],
+    [400, "CERTOPS_ACME_STORE_INVALID", "MCP_VALIDATION_ERROR", /original agent/],
+    [409, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN", "MCP_CONFLICT", /existing Windows store enrollment/],
+    [409, "CERTOPS_PUBLICATION_UNRESOLVED", "MCP_CONFLICT", /previous publication/],
+    [409, "CERTOPS_WINDOWS_CONSENT_REFUSED", "MCP_CONFLICT", /IIS binding/],
     [422, "OPERATOR_UNSAFE_METADATA", "MCP_VALIDATION_ERROR"],
     [402, "PLAN_CONTACT_GROUP_LIMIT", "MCP_CONFLICT"],
     [402, "PLAN_MEMBER_LIMIT", "MCP_CONFLICT"],
     [402, "CERTOPS_MANAGED_CERT_LIMIT", "MCP_CONFLICT"],
     [409, "CERTOPS_CERTIFICATE_PATH_IN_USE", "MCP_CONFLICT"],
   ];
-  for (const [status, apiCode, expected] of refusals) {
+  for (const [status, apiCode, expected, guidance] of refusals) {
     it(`turns ${apiCode} into ${expected} in our own words, never the server's`, async () => {
       const fetchImpl = recordingFetch(status, { error: "SERVER_TEXT_SENTINEL cap=5 inFlight=5 /srv/path", code: apiCode, reason: "capacity" });
       const handler = createToolHandler(tool("tt_request_renew"), createApiClient(config, { fetchImpl }));
@@ -192,6 +196,10 @@ describe("write requests", () => {
       assert.equal(result.isError, true);
       const shaped = JSON.parse(result.content[0].text);
       assert.equal(shaped.code, expected);
+      if (guidance) {
+        assert.match(shaped.message, guidance);
+        assert.equal(shaped.retryable, false);
+      }
       const text = JSON.stringify(result);
       assert.ok(!text.includes("SERVER_TEXT_SENTINEL") && !text.includes("/srv/path") && !/cap=|inFlight/.test(text));
     });

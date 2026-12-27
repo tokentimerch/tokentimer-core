@@ -100,6 +100,16 @@ async function listAutomationTokens(workspaceId) {
 
 async function revokeAutomationToken({ workspaceId, tokenId, userId }) {
   return transaction(async (client) => {
+    // Deleting the inventory row locks it first, then clears the reference
+    // via ON DELETE SET NULL. Take locks in the same order and re-read the
+    // credential after any concurrent deletion or revocation has finished.
+    await client.query(
+      `SELECT t.id FROM tokens t
+       JOIN workspace_automation_tokens a ON a.inventory_token_id = t.id AND a.workspace_id = t.workspace_id
+       WHERE a.workspace_id = $1 AND a.id = $2 AND a.revoked_at IS NULL
+       FOR UPDATE OF t`,
+      [workspaceId, tokenId],
+    );
     const { rows: [token] } = await client.query(
       `SELECT ${SAFE_FIELDS} FROM workspace_automation_tokens WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
       [workspaceId, tokenId],

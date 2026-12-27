@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { X509Certificate, createHash } = require("node:crypto");
 const path = require("node:path");
-const { admitAcmeFileIssuanceReceipt } = require("./acmeFileIssuanceReceipts");
-const fixtures = path.resolve(__dirname, "../../../../packages/agent/src/verify/fixtures");
+const { admitAcmeFileIssuanceReceipt } = require("../../apps/api/services/certops/acmeFileIssuanceReceipts");
+const fixtures = path.resolve(__dirname, "../../packages/agent/src/verify/fixtures");
 // The form that the agent sends.
 const pem = name => new X509Certificate(fs.readFileSync(path.join(fixtures, name))).toString();
 const receipt = { operationId: "job", accountId: "account-1", directoryUrl: "https://ca.example/directory", accountUri: "https://ca.example/account/1", certificatePem: pem("selfsigned.crt.pem"), issuerPem: pem("selfsigned.crt.pem") };

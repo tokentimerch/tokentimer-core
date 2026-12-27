@@ -30,7 +30,7 @@ const { pool } = require("../../db/database");
 const {
   RENEWAL_ALERTING_OPERATIONS,
 } = require("./renewalAlertPolicy");
-const { isFollowedByRetry } = require("./renewalRetry");
+const { renewalRetryStage } = require("./renewalRetry");
 const {
   shouldSkipRetiredCertificateAlert,
   loadRenewalAlertCertificate,
@@ -147,7 +147,8 @@ async function queueCertRenewalFailedAlert({
     return { queued: false, reason: "already_queued", alertKey };
   }
 
-  if (await isFollowedByRetry({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId })) {
+  const retryStage = await renewalRetryStage({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId });
+  if (retryStage === "intermediate") {
     return { queued: false, reason: "automatic_retry_scheduled", alertKey };
   }
 
@@ -234,7 +235,7 @@ async function queueCertRenewalFailedAlert({
       JSON.stringify(channels),
       resolvedWorkspaceId,
       resolvedJobId,
-      JSON.stringify({ renewalAlert: "queued", groups, channels }),
+      JSON.stringify({ renewalAlert: "queued", groups, channels, ...(retryStage ? { retryStage } : {}) }),
     ],
   );
 

@@ -106,12 +106,19 @@ export function createTokenUpdatePayload(editData, token) {
     }
   });
 
-  // Always send the plural list, including []. Omitting it on PUT means
-  // "leave the current assignment unchanged".
-  Object.assign(
-    payload,
-    canonicalContactGroupFields(payload.contact_group_ids)
-  );
+  // Discovery can assign multiple groups even when manual plural writes are
+  // disabled. Only submit an assignment for a change, including an explicit [].
+  const original = hydrateContactGroupIds(token);
+  const next = canonicalContactGroupFields(payload.contact_group_ids);
+  if (
+    original.length === next.contact_group_ids.length &&
+    original.every((id, index) => id === next.contact_group_ids[index])
+  ) {
+    delete payload.contact_group_ids;
+    delete payload.contact_group_id;
+  } else {
+    Object.assign(payload, next);
+  }
 
   return payload;
 }

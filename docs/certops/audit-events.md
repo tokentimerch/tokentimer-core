@@ -2,9 +2,10 @@
 
 UUID subjects are stored in metadata because the audit target ID is an
 integer. Human actions identify their actor. Machine events can identify an
-agent or API token in metadata. These details are available in the Audit feed
-and CSV/JSON export. See [Audit event catalog](../audit-events.md) for other
-TokenTimer actions.
+agent or API token in metadata. Workspace viewers see the action and public
+details. Agent locations and machine token names, prefixes and scopes require
+Manager or Owner access. See [Audit event catalog](../audit-events.md) for
+personal history and exports.
 
 - `CERTOPS_ISSUER_CREATED`: `{ issuerId, issuerName, kind }` records issuer creation.
 - `CERTOPS_ISSUER_PREFLIGHT_DISPATCHED`: `{ issuerId, issuerName, caConfig, template, jobId, agentId }` records a CA preflight requested manually or by the renewal scheduler. Older events may contain only IDs.

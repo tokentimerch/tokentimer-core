@@ -739,6 +739,8 @@ const WRITE_STATUS = Object.freeze({
   // too many renewals in flight. Waiting, or approving/clearing others, resolves it.
   CERTOPS_ACME_STORE_INVALID: 400,
   CERTOPS_ACME_STORE_ORDER_UNCERTAIN: 409,
+  CERTOPS_PUBLICATION_UNRESOLVED: 409,
+  CERTOPS_WINDOWS_CONSENT_REFUSED: 409,
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: 409,
   CERTOPS_CERTIFICATE_RETIRED: 409,
   CERTOPS_RENEWAL_PROFILE_INCOMPLETE: 409,
@@ -753,6 +755,8 @@ const REFUSAL_WORDING = Object.freeze({
   CERTOPS_RENEWAL_QUOTA_EXCEEDED: "This workspace has reached its monthly renewal-job limit.",
   CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, its renewal profile and the original agent's capabilities.",
   CERTOPS_ACME_STORE_ORDER_UNCERTAIN: "Resolve the existing Windows store enrollment before requesting another renewal.",
+  CERTOPS_PUBLICATION_UNRESOLVED: "Resolve the previous publication before requesting another renewal.",
+  CERTOPS_WINDOWS_CONSENT_REFUSED: "Review the Windows IIS binding and consent before requesting another renewal.",
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: "The certificate authority has too many renewals in progress right now. Try again later.",
   CERTOPS_WORKSPACE_PAUSED: "Certificate operations are paused for this workspace.",
   CERTOPS_CERTIFICATE_RETIRED: "The certificate is retired, so it cannot be renewed.",

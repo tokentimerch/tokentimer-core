@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ChakraProvider } from '@chakra-ui/react';
 
-import { JobExecutionSummary } from '../../src/components/certops/JobDetailsButton.jsx';
+import {
+  JobDetailsButton,
+  JobExecutionSummary,
+} from '../../src/components/certops/JobDetailsButton.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
 const {
@@ -43,6 +46,7 @@ function renderSummary(job) {
       <DashboardThemeProvider>
         <MemoryRouter>
           <JobExecutionSummary job={job} agentsById={new Map()} />
+          <JobDetailsButton job={job} agentsById={new Map()} />
         </MemoryRouter>
       </DashboardThemeProvider>
     </ChakraProvider>
@@ -57,6 +61,29 @@ beforeEach(() => {
   useCertOpsIsWorkspaceAdminMock.mockReturnValue(false);
   useCertOpsCanManageMock.mockReturnValue(true);
   listTrustAnchorsMock.mockResolvedValue({ items: [] });
+});
+
+describe('Job detail navigation', () => {
+  for (const canManage of [true, false]) {
+    it(`respects the workspace role for certificate and audit links (manager: ${canManage})`, async () => {
+      useCertOpsCanManageMock.mockReturnValue(canManage);
+      getCertificateMock.mockResolvedValue({
+        certificate: { commonName: 'app.example.com' },
+      });
+      renderSummary({
+        id: 'job-1',
+        subjectType: 'managed_certificate',
+        subjectId: ANCHOR_ID,
+      });
+      if (!canManage)
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
+      const subject = await screen.findByText('app.example.com');
+      expect(Boolean(subject.closest('a'))).toBe(canManage);
+      fireEvent.click(screen.getByRole('button', { name: 'Job details' }));
+      expect(screen.getByText('Job ID')).toBeInTheDocument();
+      expect(Boolean(screen.queryByText('View audit log'))).toBe(canManage);
+    });
+  }
 });
 
 describe('JobExecutionSummary trust-anchor links', () => {

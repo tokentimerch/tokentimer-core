@@ -341,6 +341,20 @@ describe(
       await pool.end();
     });
 
+    for (const [dateSource, label] of [
+      ["updated_time", "KV version created"],
+      ["custom_metadata.last_rotated_at", "Last recorded rotation"],
+    ]) {
+      it("labels the rotation source in PagerDuty as " + label, async () => {
+        await pool.query("UPDATE tokens SET source_dimensions=$2 WHERE id=$1", [
+          tokenId, { kvDeadline: "rotation_policy", kvRotation: { dateSource } },
+        ]);
+        await trigger();
+        assert.ok(events.at(-1).body.payload.summary.includes(label));
+        assert.ok(!events.at(-1).body.payload.summary.includes(dateSource));
+      });
+    }
+
     it("renames a webhook atomically without losing group routing or incident correlation", async () => {
       const { incident } = await trigger();
       await request(app).post(`/api/v1/workspaces/${workspaceId}/webhooks/rename`)

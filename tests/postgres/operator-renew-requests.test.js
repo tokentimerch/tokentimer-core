@@ -345,6 +345,21 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     }
   });
 
+  const run = async (fn) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+
   it("binds Windows ACME store renewals to the original agent for tokens and assistants", async () => {
     const { createAutomationToken } = require("../../apps/api/services/automationTokens");
     const token = await createAutomationToken({
@@ -364,9 +379,10 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
     };
     try {
+      const assistant = await newConnection(manager);
       for (const [source, base, secret] of [
         ["token", `/api/v1/workspaces/${workspaceId}/automation-renewals`, token.plaintextToken],
-        ["assistant", "/api/v1/operator/renewals", credential],
+        ["assistant", "/api/v1/operator/renewals", assistant.credential],
       ]) {
         const cert = await seedRenewable(workspaceId, `store-${source}`);
         await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
@@ -400,6 +416,45 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         assert.equal(open.status, 409, JSON.stringify(open.body));
         assert.equal(open.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
         assert.equal(await countJobs(cert.managedId), 1);
+        const enrollmentState = async id => (await pool.query(
+          "SELECT state FROM certops_acme_store_enrollments WHERE workspace_id=$1 AND original_job_id=$2",
+          [workspaceId, id],
+        )).rows[0].state;
+        if (source === "token") {
+          await pool.query("UPDATE operator_action_requests SET approval_expires_at=NOW()-INTERVAL '1 minute' WHERE job_id=$1", [job.id]);
+          const maintenance = require("../../apps/api/services/operator/requestMaintenance");
+          assert.equal(await run(client => maintenance.endLapsedWindows(client, workspaceId)), 1);
+        } else {
+          const withdrawn = await post(`/api/v1/operator/requests/${result.body.requestRecordId}/cancel`, {}, secret);
+          assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
+        }
+        assert.equal((await jobRow(job.id)).status, "cancelled");
+        assert.equal(await enrollmentState(job.id), "cancelled_no_effect");
+        const next = await send(await plan());
+        assert.equal(next.status, 201, JSON.stringify(next.body));
+        assert.equal(await enrollmentState(next.body.jobId), "keygen_intent");
+        if (source === "token") {
+          const rejected = await request(app).post(`/api/v1/workspaces/${workspaceId}/certops/jobs/${next.body.jobId}/reject`)
+            .set(as(manager)).send({ reason: "Superseded renewal" });
+          assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+          assert.equal(await enrollmentState(next.body.jobId), "cancelled_no_effect");
+          // Earlier versions could leave a cancelled job holding its order.
+          const legacy = await send(await plan());
+          assert.equal(legacy.status, 201, JSON.stringify(legacy.body));
+          await pool.query("UPDATE certificate_jobs SET status='cancelled',canceled_at=NOW() WHERE id=$1", [legacy.body.jobId]);
+          const recovered = await send(await plan());
+          assert.equal(recovered.status, 201, JSON.stringify(recovered.body));
+          assert.equal(await enrollmentState(legacy.body.jobId), "cancelled_no_effect");
+          await pool.query("UPDATE certificate_jobs SET status='cancelled',canceled_at=NOW(),attempt_count=1 WHERE id=$1", [recovered.body.jobId]);
+          const blocked = await send(await plan());
+          assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+          assert.equal(blocked.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
+          assert.equal(await enrollmentState(recovered.body.jobId), "keygen_intent");
+        } else {
+          await connections.revokeConnection({ workspaceId, connectionId: assistant.id, revokedBy: manager });
+          assert.equal((await jobRow(next.body.jobId)).status, "cancelled");
+          assert.equal(await enrollmentState(next.body.jobId), "cancelled_no_effect");
+        }
         await clearInFlight();
       }
     } finally {
@@ -1673,18 +1728,6 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     });
     const lapse = (requestRecordId) =>
       pool.query("UPDATE operator_action_requests SET approval_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1", [requestRecordId]);
-    const run = async (fn) => {
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const result = await fn(client);
-        await client.query("COMMIT");
-        return result;
-      } finally {
-        client.release();
-      }
-    };
-
     it("ends a request whose approval window closed, so it stops holding a slot, and says why", async () => {
       const request = await mustFile();
       await lapse(request.requestRecordId);
@@ -1762,6 +1805,31 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         const read = await pool.query("SELECT state_override, state_reason FROM operator_action_requests WHERE job_id = $1", [r.jobId]);
         assert.equal(read.rows[0].state_override, "cancelled");
         assert.equal(read.rows[0].state_reason, "connection_expired");
+      }
+    });
+
+    it("releases the renewal of an anonymized creator even when its connection has no expiry", async () => {
+      const request = await mustFile();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("UPDATE workspaces SET created_by = $1 WHERE id = $2", [manager, workspaceId]);
+        await client.query("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2", [workspaceId, manager]);
+        await client.query("UPDATE operator_connections SET expires_at = NULL WHERE workspace_id = $1", [workspaceId]);
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 0);
+        await client.query(
+          "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+          [manager, `deleted+${manager}@example.invalid`],
+        );
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 1);
+        const result = await client.query(
+          `SELECT j.status, r.state_reason FROM certificate_jobs j
+             JOIN operator_action_requests r ON r.job_id = j.id WHERE j.id = $1`, [request.jobId],
+        );
+        assert.deepEqual(result.rows, [{ status: "cancelled", state_reason: "requester_lost_access" }]);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
       }
     });
 

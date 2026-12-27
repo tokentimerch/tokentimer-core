@@ -16,6 +16,7 @@ import {
 import { BadgeCheck, FileText, Info, KeyRound, List } from 'lucide-react';
 import { getExpiryStatus } from '../styles/colors.js';
 import { formatDate, tokenAPI } from '../utils/apiClient';
+import { ROTATION_DATE_LABELS } from '../utils/vaultRotation.js';
 import {
   DashboardDetailsModalFrame,
   useDashboardModalProps,
@@ -516,7 +517,9 @@ function TokenDetailModal({
                 token.source_dimensions.kvRotation
                   ? renderField(
                       'Rotation date source',
-                      token.source_dimensions.kvRotation.dateSource
+                      ROTATION_DATE_LABELS[
+                        token.source_dimensions.kvRotation.dateSource
+                      ] || 'Source date'
                     )
                   : null}
                 {renderDateField('Created', token.created_at)}
