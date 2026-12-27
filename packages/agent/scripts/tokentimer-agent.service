@@ -48,6 +48,24 @@ RestartSec=5
 RestartPreventExitStatus=86
 SuccessExitStatus=86
 
+# Memory ceiling for the agent and everything it starts (certbot, acme.sh, DNS
+# hooks), so that neither a long control-plane outage nor a leak can starve
+# the applications on this host. To change it, re-run install-agent.sh with the
+# original options and `--memory-max SIZE`, which writes memory.conf in the
+# drop-in directory; edits to this file and to override.conf are lost on upgrade.
+#
+# No MemoryHigh: it slows a growing process almost to a halt instead of
+# stopping it, and the agent would miss heartbeats without ever restarting.
+# No swap: MemoryMax does not count it, so a leak would fill the host's swap.
+MemoryAccounting=true
+MemoryMax=512M
+MemorySwapMax=0
+# When the kernel kills only a child such as certbot, keep the agent running
+# so that it reports the failed job.
+OOMPolicy=continue
+# Says in the journal when a stop was caused by memory, and what to do.
+ExecStopPost=-/bin/sh /opt/tokentimer-agent/app/bin/explain-memory-stop.sh
+
 # Core dumps disabled (ADR-0012 decision 19): both the soft AND hard
 # RLIMIT_CORE must be 0 before the Node process starts handling key
 # material, authoritatively, regardless of this distribution's

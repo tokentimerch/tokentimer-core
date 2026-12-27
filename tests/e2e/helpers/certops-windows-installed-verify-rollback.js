@@ -617,8 +617,10 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
       ? row
       : null;
   });
+  if (typeof c.mark === "function") c.mark("rollback-failure-claim");
   validateClaim(failed, c);
   const claim = failed.claim_id;
+  if (typeof c.mark === "function") c.mark("rollback-failure-dispatch");
   const dispatches = (
     await pool.query(
       "SELECT nonce FROM certops_consumed_nonces WHERE workspace_id=$1 AND job_id=$2 AND issued_to_agent_id=$3",
@@ -630,7 +632,9 @@ async function qualifyInternal(c, rollbackFailure, bindFailure = false) {
     1,
     "Exactly one actual signed failure dispatch required",
   );
+  if (typeof c.mark === "function") c.mark("rollback-failure-status");
   assert.equal(failed.status, "failed");
+  if (typeof c.mark === "function") c.mark("rollback-failure-message");
   assert.match(
     failed.error_message,
     rollbackFailure

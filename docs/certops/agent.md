@@ -28,6 +28,7 @@ In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry ru
 - [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.
 - [Verify the live certificate](verify-live-service.md): compare the actual served identity after installation or renewal.
 - [Windows configuration maintenance](windows-maintenance.md): preserve enrolled identity, protected state and private-CA trust.
+- [Check revocation](agent/configuration/trust.md#check-revocation) and approve OCSP and CRL addresses.
 - [Trust and signing-key rotation](agent/trust-and-key-rotation.md): CA distribution/revocation and signing-key changes.
 - [Operations](agent/operations.md): upgrades, troubleshooting, compatibility, and retirement.
 
@@ -52,7 +53,7 @@ For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/
 <a id="encrypted-registration-recovery"></a>
 <a id="config-reference-configjson"></a>
 
-[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson)
+[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson) · [Contact groups](agent/configuration.md#contact-groups-for-discovered-certificates)
 
 <a id="3-protocol"></a>
 <a id="protocol-validation-parity"></a>

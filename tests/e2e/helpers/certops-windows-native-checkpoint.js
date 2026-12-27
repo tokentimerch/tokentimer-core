@@ -19,16 +19,18 @@ const stages = [
 ];
 const journeySteps = new Set([
   "installer-swap", "installer-pe", "first-rename", "second-rename", "installer-upgrade",
+  "upgrade-service", "upgrade-state", "upgrade-heartbeat", "upgrade-token-file",
   "encoding-service", "encoding-input", "encoding-custody", "encoding-inventory",
   "encoding-backup", "encoding-utf8-bom", "encoding-utf16le-bom", "encoding-utf16be-bom",
   "encoding-restore", "encoding-restart", "encoding-heartbeat", "encoding-proof",
-  "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
+  "wrong-key", "adaptive-window", "first-renewal", "second-renewal", "streamed-logs",
   "interrupted-renewal", "capture-agent", "interrupt-agent", "release-dns", "reconcile-lease", "reconcile-key",
   "verified-rollback", "rollback-original", "rollback-original-native", "rollback-original-sni",
   "rollback-original-iis", "rollback-original-binding",
   "rollback-original-shadow", "rollback-original-profile", "rollback-original-agent",
   "rollback-original-port", "rollback-original-sibling", "rollback-sibling", "rollback-shadow",
-  "rollback-failure", "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
+  "rollback-failure", "rollback-failure-claim", "rollback-failure-dispatch", "rollback-failure-status", "rollback-failure-message",
+  "rollback-evidence", "rollback-retry", "rollback-final", "public-retirement", "reregistration",
   "installed-handoff", "output-privacy",
 ]);
 const publicErrorClasses = [
@@ -42,6 +44,7 @@ const publicErrorClasses = [
 const publicErrorCodes = new Set([
   "ERR_ASSERTION",
   "ERR_WINDOWS_INSTALL_FAILED",
+  "ERR_WINDOWS_INSTALL_TIMEOUT",
   "ERR_WINDOWS_INSTALL_SOURCE_PREFLIGHT",
   "ERR_WINDOWS_INSTALL_RUNTIME_PREFLIGHT",
   "ERR_WINDOWS_INSTALL_ROOT_PREFLIGHT",
@@ -69,12 +72,47 @@ async function runNamedScenario(testContext, name, work) {
   return result;
 }
 
+/**
+ * Last installer message for the public report: the text after the last
+ * `install-agent: ERROR:`, or the start of stderr when PowerShell stopped the
+ * script itself. Tokens, addresses, paths, account names and long values are
+ * replaced before the text is shortened.
+ */
+function publicInstallerMessage(stderr) {
+  const text = String(stderr ?? "").replace(/\s+/g, " ").trim(), marker = "install-agent: ERROR: ";
+  const start = text.lastIndexOf(marker);
+  return (start < 0 ? text : text.slice(start + marker.length))
+    .replace(/tt[a-z]*_[^\s'"()]*/gi, "[token]")
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s'"()]*/gi, "[url]")
+    .replace(/[a-z]+:\\[^:;()'"<>|]*/gi, "[path]")
+    .replace(/[^\s'"()]*\\[^\s'"()]*/g, "[path]")
+    .replace(/[A-Za-z0-9+/=_.-]{32,}/g, "[data]")
+    .replace(/[^\x20-\x7e]/g, "?")
+    .slice(0, 400);
+}
+
+const installerFacts = new WeakMap();
+/** Error of a failed installer run, with the facts that explain it later. */
+function installerFailure(message, result, durationMs, failureCode) {
+  const error = new Error(message), timedOut = result.error?.code === "ETIMEDOUT";
+  error.code = timedOut ? "ERR_WINDOWS_INSTALL_TIMEOUT" : failureCode(result.stderr);
+  installerFacts.set(error, {
+    exitCode: Number.isInteger(result.status) ? result.status : null,
+    durationMs: Math.round(durationMs),
+    timedOut,
+    message: publicInstallerMessage(result.stderr),
+  });
+  return error;
+}
+
 function describeFailure(error) {
   const errorClass = publicErrorClasses.find(([kind]) => error instanceof kind)?.[1] ?? "Other";
   const code = error instanceof Error
     ? Object.getOwnPropertyDescriptor(error, "code")?.value
     : undefined;
-  return { errorClass, errorCode: publicErrorCodes.has(code) ? code : null };
+  const failure = { errorClass, errorCode: publicErrorCodes.has(code) ? code : null };
+  if (installerFacts.has(error)) failure.installer = installerFacts.get(error);
+  return failure;
 }
 
 function createNativeCheckpoint(repoRoot) {
@@ -129,14 +167,16 @@ function createNativeCheckpoint(repoRoot) {
       write(index, "passed");
       status = "passed";
     },
-    fail(error) {
+    /** `facts` must already be public: fixed values and numbers only. */
+    fail(error, facts = null) {
       if (status !== "running") return;
       const failure = describeFailure(error);
       if (step !== null) failure.step = step;
+      if (facts !== null) Object.assign(failure, facts);
       write(index, "failed", failure);
       status = "failed";
     },
   };
 }
 
-module.exports = { createNativeCheckpoint, runNamedScenario };
+module.exports = { createNativeCheckpoint, installerFailure, runNamedScenario };

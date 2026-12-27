@@ -346,6 +346,7 @@ jobs:
       archive-sha256: ${{ steps.checksum.outputs.sha256 }}
       inventory-sha256: ${{ steps.receipt.outputs.inventory-sha256 }}
       inventory-signature-sha256: ${{ steps.receipt.outputs.inventory-signature-sha256 }}
+      verify-script-sha256: ${{ steps.receipt.outputs.verify-script-sha256 }}
       bundle-present: ${{ steps.bundle.outputs.present }}
       bundle-candidate-run-id: ${{ steps.bundle.outputs.candidate-run-id }}
       bundle-candidate-artifact-id: ${{ steps.bundle.outputs.candidate-artifact-id }}
@@ -507,6 +508,7 @@ jobs:
             agent-dist/*.inventory.json
             agent-dist/*.inventory.json.p7
             agent-dist/windows-authenticode.json
+            agent-dist/verify-agent.ps1
           if-no-files-found: error
 
   # Stage 2: verify all artifacts before Helm OCI publish.
@@ -604,6 +606,7 @@ jobs:
           test -s windows-authenticode.json
           test -s "${archive[0]%.tgz}.inventory.json"
           test -s "${archive[0]%.tgz}.inventory.json.p7"
+          test -s verify-agent.ps1
 
   # Stage 3a: publish Helm to OCI only after verification (chart refs versioned images).
   publish-helm-chart:
@@ -767,6 +770,7 @@ jobs:
           EXPECTED_ARCHIVE_SHA256: ${{ needs.verify-release.outputs.agent-archive-sha256 }}
           EXPECTED_INVENTORY_SHA256: ${{ needs.pack-agent.outputs.inventory-sha256 }}
           EXPECTED_INVENTORY_SIGNATURE_SHA256: ${{ needs.pack-agent.outputs.inventory-signature-sha256 }}
+          EXPECTED_VERIFY_SCRIPT_SHA256: ${{ needs.pack-agent.outputs.verify-script-sha256 }}
           WINDOWS_BUNDLE_PUBLICATION: ${{ env.WINDOWS_BUNDLE_PUBLICATION }}
           BUNDLE_PRESENT: ${{ needs.pack-agent.outputs.bundle-present }}
           BUNDLE_ARCHIVE_SHA256: ${{ needs.pack-agent.outputs.bundle-archive-sha256 }}
@@ -824,7 +828,8 @@ jobs:
           esac
           printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$AGENT_ARCHIVE" | sha256sum -c -
           printf '%s  %s\n' "$EXPECTED_INVENTORY_SHA256" "$AGENT_INVENTORY" \
-            "$EXPECTED_INVENTORY_SIGNATURE_SHA256" "${AGENT_INVENTORY}.p7" | sha256sum -c -
+            "$EXPECTED_INVENTORY_SIGNATURE_SHA256" "${AGENT_INVENTORY}.p7" \
+            "$EXPECTED_VERIFY_SCRIPT_SHA256" agent-dist/verify-agent.ps1 | sha256sum --strict -c -
           (cd agent-dist && sha256sum -c "tokentimer-agent-${AGENT_VERSION}.tgz.sha256")
           node scripts/check-release-provenance.cjs --verify-tag
           gh release create "$TAG_NAME" \
@@ -832,4 +837,4 @@ jobs:
             --verify-tag \
             --title "${TAG_NAME}" \
             --notes "$NOTES" \
-            "$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json "${bundle_attach[@]}"
+            "$AGENT_ARCHIVE" "${AGENT_ARCHIVE}.sha256" "$AGENT_INVENTORY" "${AGENT_INVENTORY}.p7" agent-dist/windows-authenticode.json agent-dist/verify-agent.ps1 "${bundle_attach[@]}"

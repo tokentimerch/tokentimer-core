@@ -38,7 +38,6 @@ import {
   buildInstallCommand,
   buildPackageCommand,
   buildWindowsPackageSteps,
-  buildWindowsInstallCommands,
   agentConfigPathFor,
   agentRestartCommandFor,
   installerOptionsFor,
@@ -59,9 +58,9 @@ import { JobTimelineList } from './JobActivity.jsx';
 import { Callout, DetailsSection, StatusPanel, StatusTag } from './panels.jsx';
 import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
 import {
-  WindowsArchiveCheck,
+  WINDOWS_DOWNLOAD_NOTE,
   WindowsPackageDownloads,
-  WindowsSignatureCheck,
+  windowsPackageChecks,
 } from './WindowsPackagePreparation.jsx';
 
 // Folds the install commands away when the operator reuses an agent.
@@ -566,8 +565,6 @@ export function AgentStep({ ctx }) {
     commandError = e.message;
   }
   const windowsPackages = os === 'windows' ? buildWindowsPackageSteps() : null;
-  const { dryRun: windowsDryRun, install: windowsInstall } =
-    buildWindowsInstallCommands(command);
   const gap = target
     ? capabilityGap(
         saved.objective,
@@ -756,11 +753,7 @@ export function AgentStep({ ctx }) {
           <VStack align='stretch' spacing={3} data-testid='install-steps'>
             <InstallStep
               n={1}
-              text={
-                os === 'windows'
-                  ? `Use an empty folder owned by Administrators or SYSTEM, writable only by them, with no linked paths. Install machine-wide Node.js 22 or 24 from a protected location. Download all the TokenTimer ${AGENT_PACKAGE_VERSION} files below into that folder, then open elevated Windows PowerShell there.`
-                  : notes[0]
-              }
+              text={os === 'windows' ? WINDOWS_DOWNLOAD_NOTE : notes[0]}
             >
               {os === 'windows' ? (
                 <WindowsPackageDownloads steps={windowsPackages} />
@@ -782,18 +775,11 @@ export function AgentStep({ ctx }) {
             </InstallStep>
             {os === 'windows' ? (
               <>
-                <InstallStep
-                  n={2}
-                  text='Verify the archive and receipt before extraction. Stop if a check or extraction fails; use the same PowerShell session throughout.'
-                >
-                  <WindowsArchiveCheck steps={windowsPackages} />
-                </InstallStep>
-                <InstallStep
-                  n={3}
-                  text='Check every Windows program and script against the receipt, including its file digest, signer and Authenticode timestamp. Stop if any check fails.'
-                >
-                  <WindowsSignatureCheck steps={windowsPackages} />
-                </InstallStep>
+                {windowsPackageChecks(windowsPackages).map((check, i) => (
+                  <InstallStep key={check.label} n={i + 2} text={check.text}>
+                    <CopyBlock label={check.label} text={check.command} />
+                  </InstallStep>
+                ))}
                 <InstallStep
                   n={4}
                   text='Run the installer dry run and review its result. It does not use a bootstrap token.'
@@ -803,7 +789,7 @@ export function AgentStep({ ctx }) {
                   ) : (
                     <CopyBlock
                       label='Dry-run command (run as administrator)'
-                      text={windowsDryRun}
+                      text={`${command} --dry-run`}
                     />
                   )}
                 </InstallStep>
@@ -867,7 +853,7 @@ export function AgentStep({ ctx }) {
               ) : (
                 <CopyBlock
                   label='Install command (run as administrator)'
-                  text={os === 'windows' ? windowsInstall : command}
+                  text={command}
                 />
               )}
             </InstallStep>

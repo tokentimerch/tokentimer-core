@@ -6,16 +6,39 @@
 "use strict";
 
 const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const OUTPUT_LIMIT = 10 * 1024 * 1024;
+
+const KILLED_OUTSIDE = "the command was killed (SIGKILL) before it finished, usually because the agent service reached its memory limit; see the agent journal";
 
 /**
- * acme.sh 3.1.2 leaves its home folder unquoted in the curl command it builds, so a
- * space in that path (as in "C:\Program Files") breaks every request. Start it in
- * that folder and name it "." instead: same files, same permissions, no space.
+ * acme.sh 3.1.2 and 3.1.3 pass an unquoted home path to curl. Run in
+ * that directory with "." as the home. From 3.1.4 the client checks
+ * the absolute path itself and rejects spaces before making a request.
  */
 function withoutSpacesInAcmeHome(argv, env) {
   const home = env?.LE_CONFIG_HOME;
   if (!home || !/\s/.test(home) || !argv.includes(home)) return {argv, env};
   return {argv: argv.map(value => value === home ? "." : value), env: {...env, LE_CONFIG_HOME: "."}, cwd: home};
+}
+
+// A missing cwd and a missing executable both yield ENOENT. A raw spawn
+// error can include the whole command line, including account credentials.
+function launchDiagnostic(error, cwd) {
+  if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+    if (cwd) {
+      try {
+        if (!fs.statSync(cwd).isDirectory()) return "The acme.sh home under the agent state directory is not a directory.";
+      } catch {
+        return "Cannot open the acme.sh home. Check acme/acme.sh under the agent state directory.";
+      }
+    }
+    return "ACME executable not found. Check the command profile and its interpreter.";
+  }
+  if (error?.code === "EPERM" || error?.code === "EACCES") {
+    return "Access denied starting the ACME client. Check the service account's permissions.";
+  }
+  return "";
 }
 
 /** Run one allowlisted command without a shell or inherited agent secrets.
@@ -38,6 +61,7 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
     const native = execFileImpl === childProcess.execFile;
     const group = native && process.platform !== "win32";
     const windowsJob = native && process.platform === "win32";
+    const outChunks = [], errChunks = [];
 
     function terminate(force) {
       if (!child?.pid) return;
@@ -66,12 +90,22 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
       // A quick leader exit may finish before the escalation timer. Reap its
       // owned group immediately rather than allowing detached hook children.
       if (group && (error || signal?.aborted)) {
-        try { terminate(true); } catch (killError) { error = killError; }
+        try { terminate(true); } catch {
+          // A refused signal can leave the client alive with both pipes open.
+          // Report the original stop reason without waiting for close or
+          // exposing the system error, which may contain command arguments.
+          const reason = stoppedError?.message || "ACME command failed";
+          error = new Error(reason + ". The agent could not stop the ACME client. It may still be running.");
+          const detail = Buffer.concat([Buffer.from(error.message + "\n"), ...errChunks]).subarray(0, OUTPUT_LIMIT);
+          stderr = detail.toString("utf8");
+          stdout = Buffer.concat(outChunks).subarray(0, OUTPUT_LIMIT - detail.length).toString("utf8");
+        }
       }
       settled = true;
       clearTimeout(killTimer);
       clearTimeout(deadlineTimer);
       signal?.removeEventListener("abort", abort);
+      if (error && !child?.pid && !stdout && !stderr) stderr = launchDiagnostic(error, cwd);
       resolve({exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr, execError: error || null});
     }
 
@@ -96,25 +130,29 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
           // One framed request avoids waiting for Windows pipe EOF before startup.
           child.stdin.end(JSON.stringify({executable: argv[0], arguments: argv.slice(1)}) + "\n");
         }
-        const stdout = [], stderr = [];
         let bytes = 0;
         const collect = target => chunk => {
+          if (settled) return;
           bytes += chunk.length;
-          if (bytes > 10 * 1024 * 1024) { stoppedError ||= new Error("ACME command output exceeded its bound"); abort(); }
+          if (bytes > OUTPUT_LIMIT) { stoppedError ||= new Error("ACME command output exceeded its bound"); abort(); }
           else target.push(chunk);
         };
-        child.stdout.on("data", collect(stdout));
-        child.stderr.on("data", collect(stderr));
+        child.stdout.on("data", collect(outChunks));
+        child.stderr.on("data", collect(errChunks));
         child.once("error", error => finish(error));
         child.once("close", (code, killedSignal) => {
           const error = code === 0 ? null : Object.assign(new Error("ACME command exited unsuccessfully"), {code, signal: killedSignal});
-          finish(error, Buffer.concat(stdout).toString("utf8"), Buffer.concat(stderr).toString("utf8"));
+          // Callers report only the exit code and this output, and a client the
+          // kernel kills for memory leaves neither.
+          const killed = killedSignal === "SIGKILL" && !stoppedError ? KILLED_OUTSIDE : "";
+          const diagnostic = [killed, Buffer.concat(errChunks).toString("utf8")].filter(Boolean).join("\n");
+          finish(error, Buffer.concat(outChunks).toString("utf8"), diagnostic);
         });
       } else {
         child = execFileImpl(argv[0], argv.slice(1), {
           timeout: native ? 0 : timeoutMs,
           windowsHide: true,
-          maxBuffer: 10 * 1024 * 1024,
+          maxBuffer: OUTPUT_LIMIT,
           env,
           cwd,
         }, finish);

@@ -18,6 +18,8 @@ const digestPattern = /^[a-f0-9]{64}$/;
 const transportPattern = /^sha256:[a-f0-9]{64}$/;
 const architectures = ["amd64", "arm64"];
 const inventoryName = archive => archive.replace(/\.tgz$/, ".inventory.json");
+const verifyScript = "verify-agent.ps1";
+const signatureBlock = /^\r\n# SIG # Begin signature block\r\n(?:# [A-Za-z0-9+/=]+\r\n)+# SIG # End signature block\r\n$/;
 
 function parseAnnotation(message) {
   const lines = message.split(/\r?\n/).filter(line => line.startsWith("Windows-Agent-Artifact:"));
@@ -86,11 +88,25 @@ function assertInventory(directory, receipt, { archive, archiveSha256, sourceSha
     "The signed inventory differs from the archive");
 }
 
+// Administrators run this script before they trust the package. It must be the
+// reviewed script of this commit, signed with the certificate of the package.
+function assertVerifyScript(directory, receipt) {
+  const file = path.join(directory, verifyScript);
+  assert.ok(fs.existsSync(file), `The release requires ${verifyScript}`);
+  assert.deepEqual(receipt.verifyScript,
+    { name: verifyScript, sha256: sha256File(file), publisherSha256: receipt.inventoryPublisherSha256 },
+    `${verifyScript} differs from the verification receipt`);
+  const source = fs.readFileSync(path.join(__dirname, verifyScript));
+  const signed = fs.readFileSync(file);
+  assert.ok(signed.subarray(0, source.length).equals(source) && signatureBlock.test(signed.toString("latin1", source.length)),
+    `${verifyScript} differs from the reviewed script`);
+}
+
 // The qualification archive has the same name, version and publisher as a release.
 // A signed inventory would let it pass the published check.
 function assertNoInventory(directory, receipt, { archive }) {
   const name = inventoryName(archive);
-  assert.ok([name, `${name}.p7`].every(file => !fs.existsSync(path.join(directory, file))) &&
+  assert.ok([name, `${name}.p7`, verifyScript].every(file => !fs.existsSync(path.join(directory, file))) &&
     !Object.keys(receipt).some(field => field.startsWith("inventory")),
   "A qualification archive must not have a release inventory");
 }
@@ -155,9 +171,13 @@ function main([operation, directory]) {
     assertReceipt(receipt, identity);
     const profile = env.TT_PACKAGE_PROFILE || "release";
     assert.ok(["release", "windows-material-iis-qualification"].includes(profile), "Unknown Windows agent package profile");
-    (profile === "release" ? assertInventory : assertNoInventory)(directory, receipt, identity);
+    if (profile === "release") {
+      assertInventory(directory, receipt, identity);
+      assertVerifyScript(directory, receipt);
+    } else assertNoInventory(directory, receipt, identity);
     output({ "archive-sha256": archiveSha256, ...(profile === "release" ? {
       "inventory-sha256": receipt.inventory.sha256, "inventory-signature-sha256": receipt.inventorySignature.sha256,
+      "verify-script-sha256": receipt.verifyScript.sha256,
     } : {}) });
   } else {
     throw new Error("Expected resolve, resolve-qualification, transfer or receipt");
@@ -173,4 +193,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertNoInventory };
+module.exports = { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertVerifyScript, assertNoInventory };

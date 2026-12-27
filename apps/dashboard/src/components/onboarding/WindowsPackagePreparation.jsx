@@ -3,6 +3,7 @@ import { DocsLink } from './StepFrame.jsx';
 import { CopyBlock } from './blocks.jsx';
 import { DetailsSection } from './panels.jsx';
 import { buildWindowsPackageLinks } from './certopsConfig.js';
+import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
 
 export function WindowsPackageDownloads({ steps }) {
   return (
@@ -21,21 +22,18 @@ export function WindowsPackageDownloads({ steps }) {
   );
 }
 
-export function WindowsArchiveCheck({ steps }) {
-  return (
-    <DetailsSection summary='Show archive verification command'>
-      <CopyBlock
-        label='Verify the archive and extract'
-        text={steps.verifyAndExtract}
-      />
-    </DetailsSection>
-  );
-}
+export const WINDOWS_DOWNLOAD_NOTE = `Install machine-wide Node.js 22 or 24 from a protected location. Download all the TokenTimer ${AGENT_PACKAGE_VERSION} files below into a new folder that other users cannot change, then open PowerShell as administrator in that folder.`;
 
-export function WindowsSignatureCheck({ steps }) {
-  return (
-    <DetailsSection summary='Show signature verification command'>
-      <CopyBlock label='Verify Windows signatures' text={steps.authenticode} />
-    </DetailsSection>
-  );
-}
+/** The checks before installation, in order, for both Windows entry points. */
+export const windowsPackageChecks = steps => [
+  {
+    text: 'Check who signed the verification script. Continue only if the status is Valid and the signer is Tokentimer Sàrl.',
+    label: 'Check the script signature',
+    command: steps.checkSigner,
+  },
+  {
+    text: 'Check the package. Continue only if the script ends with "Ready to install". If it stops, do what it says.',
+    label: 'Check the package',
+    command: steps.checkPackage,
+  },
+];

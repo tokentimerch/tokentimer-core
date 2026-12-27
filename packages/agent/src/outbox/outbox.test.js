@@ -583,6 +583,33 @@ describe("outbox", () => {
     assert.equal(readdirCalls, 1);
   });
 
+  it("skips an entry removed or damaged between the listing and its delivery", async () => {
+    for (const [index, id] of ["outbox-first", "outbox-removed", "outbox-damaged"].entries()) {
+      enqueueOutboxEntry(outboxDir, {
+        id,
+        createdAt: `2026-08-27T00:00:0${index}.000Z`,
+        result: { jobId: id, attemptId: "a1", status: "succeeded" },
+        evidence: [],
+      });
+    }
+    const damaged = path.join(outboxDir, "outbox-damaged.json");
+    const sent = [];
+    const errors = [];
+    const drain = await drainOutbox(outboxDir, {
+      reportEvidence: async () => {},
+      reportResult: async ({ jobId }) => {
+        sent.push(jobId);
+        fs.rmSync(path.join(outboxDir, "outbox-removed.json"));
+        fs.writeFileSync(damaged, "{");
+      },
+    }, { onError: (error) => errors.push(error) });
+
+    assert.deepEqual(sent, ["outbox-first"]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(drain, { transmitted: 1, deferred: 0, quarantined: 0, remaining: 0 });
+    assert.ok(fs.existsSync(damaged), "a damaged entry stays available for inspection");
+  });
+
   it("pruneDeadLetterEntries deletes dead-letter entries older than MAX_DEAD_LETTER_AGE_MS", async () => {
     const deadLetterDir = resolveDeadLetterDir(outboxDir);
     fs.mkdirSync(deadLetterDir, { recursive: true });

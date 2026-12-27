@@ -255,7 +255,12 @@ describe("Alert Queue Retry and Requeue", function () {
           [transferredAlertId],
         );
         expect(moved.rows[0].workspace_id).to.equal(destination);
-        expect(Number(moved.rows[0].user_id)).to.equal(Number(formerOwner.id));
+        expect(Number(moved.rows[0].user_id)).to.equal(Number(destinationAdmin.id));
+        // Older transfers left this owner stale. Current membership must still govern retries.
+        await TestUtils.execQuery(
+          "UPDATE alert_queue SET user_id = $1 WHERE id = $2",
+          [formerOwner.id, transferredAlertId],
+        );
         const sourceState = await TestUtils.execQuery(
           "SELECT resolved_at FROM operational_notifications WHERE id = $1",
           [sourceIncident.rows[0].id],

@@ -46,7 +46,7 @@ const row = (extra = {}) => ({
   observed_at: new Date().toISOString(),
   freshness_seconds: 3600,
   verification_method: 'served',
-  observed_valid_to: '2027-01-01',
+  observed_valid_to: '2099-01-01',
   converged: true,
   latest_deployment: { stage: 'served_verified', jobId: 'job-a' },
   ...extra,

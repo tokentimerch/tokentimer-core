@@ -31,7 +31,7 @@ const protectedPath = `bundles/${version}`;
 const publicPath = `${protectedPath}-public`;
 const address = "https://vault.cleanup.fixture.invalid";
 const hits = [];
-let keys, materialPresent, lastRotatedAt, userId, workspaceId, app, runs, workerPool;
+let keys, materialPresent, lastRotatedAt, updatedTime, userId, workspaceId, app, runs, workerPool;
 
 async function inventory() {
   return (
@@ -46,6 +46,7 @@ async function scan(
   run = null,
   workspace = workspaceId,
   include = { kv: true, pki: false },
+  { categories, filterRules } = {},
 ) {
   const response = await request(app)
     .post("/api/v1/integrations/vault/scan")
@@ -56,6 +57,8 @@ async function scan(
       token: "synthetic-vault-token",
       include,
       pathPrefix,
+      categories,
+      filterRules,
       ...(run ? { auto_sync_run: runs.runContext(run) } : {}),
     });
   assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -176,7 +179,8 @@ describe(
           body = {
             data: {
               current_version: 1,
-              versions: { 1: { destroyed: false, deletion_time: "" } },
+              versions: { 1: { destroyed: false, deletion_time: "", created_time: "2025-02-01T00:00:00Z" } },
+              updated_time: updatedTime,
               custom_metadata: { last_rotated_at: lastRotatedAt },
             },
           };
@@ -201,6 +205,7 @@ describe(
       keys = [publicPath, "bundles/legacy-public"];
       materialPresent = false;
       lastRotatedAt = null;
+      updatedTime = "2025-02-01T00:00:00Z";
       hits.length = 0;
       workspaceId = crypto.randomUUID();
       await pool.query(
@@ -225,6 +230,65 @@ describe(
       // Keep the dedicated database as reproducible evidence; never shared data.
     });
 
+    it("keeps the deadline on a metadata-only edit and shows it when switching to manual mode", async () => {
+      keys = [publicPath];
+      const include = {
+        kv: false,
+        pki: false,
+        kvMetadata: {
+          mode: "rotation",
+          rules: [{ prefix: "secret/bundles", months: 3, dateSource: "updated_time" }],
+        },
+      };
+      const first = await scan("", null, workspaceId, include);
+      assert.equal(first.items[0].expiration, "2025-05-01");
+      const { created: [token] } = await importScan(first);
+      updatedTime = "2025-04-12T10:00:00Z";
+      const rescan = await scan("", null, workspaceId, include);
+      assert.equal(rescan.items[0].expiration, "2025-05-01");
+      await importScan(rescan);
+      const manual = await scan("", null, workspaceId, { ...include, kvMetadata: { mode: "manual" } });
+      assert.equal(manual.items[0].kvRetainedDeadline.date, "2025-05-01");
+      await importScan(manual);
+      const result = await pool.query("SELECT expiration::text FROM tokens WHERE id=$1", [token.id]);
+      assert.equal(result.rows[0].expiration, "2025-05-01");
+      assert.ok(hits.every((hit) => !hit.pathname.includes("/data/")));
+    });
+
+    it("preserves operator details on reimport and accepts explicitly supplied values", async () => {
+      keys = [publicPath];
+      const include = { kv: false, pki: false, kvMetadata: { mode: "manual" } };
+      const { created: [token] } = await importScan(await scan("", null, workspaceId, include));
+      const details = ["operator description", "ops team", "billing", 12, "https://example.test/r"];
+      await pool.query(
+        "UPDATE tokens SET description=$2,contacts=$3,used_by=$4,cost=$5,renewal_url=$6 WHERE id=$1",
+        [token.id, ...details],
+      );
+      const stored = async () => (await pool.query({
+        text: "SELECT description, contacts, used_by, cost::int, renewal_url FROM tokens WHERE id=$1",
+        values: [token.id],
+        rowMode: "array",
+      })).rows[0];
+      await importScan(await scan("", null, workspaceId, include));
+      assert.deepEqual(await stored(), details);
+      const rescan = await scan("", null, workspaceId, include);
+      Object.assign(rescan.items[0], { cost: 0, description: "new description", contacts: "" });
+      await importScan(rescan);
+      assert.deepEqual(await stored(), ["new description", details[1], details[2], 0, details[4]]);
+    });
+
+    it("reports the incomplete rule without suggesting an address change", async () => {
+      const response = await request(app)
+        .post("/api/v1/integrations/vault/scan")
+        .send({
+          workspace_id: workspaceId, address, token: "synthetic-vault-token",
+          include: { kv: false, pki: false, kvMetadata: { mode: "rotation", rules: [{ prefix: "secret" }] } },
+        });
+      assert.equal(response.status, 400);
+      assert.match(response.body.error, /Rotation rule 1 needs a whole duration/);
+      assert.doesNotMatch(response.body.error, /address|\.\./i);
+    });
+
     it("keeps a manually entered expiry across metadata and content imports", async () => {
       const Token = require("../../apps/api/db/models/Token");
       const include = { kv: false, pki: false, kvMetadata: { mode: "manual" } };
@@ -239,7 +303,10 @@ describe(
       assert.equal(token.source_dimensions.kvDeadline, "needed");
 
       await Token.update(token.id, { expiration: "2032-01-31" }, { manualExpirationSnapshot: null });
-      await importScan(await scan("", null, workspaceId, include), { cleanup: true });
+      const dated = await scan("", null, workspaceId, include);
+      const known = dated.items.find(item => item.sourceObjectId === token.source_object_id);
+      assert.deepEqual(known.kvRetainedDeadline, { date: "2032-01-31", reason: "manual" });
+      await importScan(dated, { cleanup: true });
       await importScan(await scan("", null, workspaceId, include), { cleanup: true });
       await importScan(await scan());
       const result = await pool.query("SELECT expiration::text, source_dimensions FROM tokens WHERE id=$1", [token.id]);
@@ -355,12 +422,17 @@ describe(
       );
       assert.equal((await inventory()).length, 2);
       materialPresent = false;
-      const complete = await scan();
+      const complete = await scan("", null, workspaceId, undefined, {
+        categories: ["cert", "key_secret"],
+      });
       assert.equal(complete.summary[0].complete, true);
-      assert.equal(
-        (await importScan(complete, { cleanup: true })).deleted_count,
-        1,
-      );
+      assert.equal(complete.summary[0].vaultCleanupVerified, undefined);
+      const persisted = await getScan({ scanId: complete.scan_id, workspaceId, provider: "vault" });
+      assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupVerified, true);
+      assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupExcludedByFilter, undefined);
+      const cleaned = await importScan(complete, { cleanup: true });
+      assert.equal(cleaned.cleanup_status, "completed");
+      assert.equal(cleaned.deleted_count, 1);
       assert.equal((await inventory()).length, 1);
       assert.equal(
         (await importScan(complete, { cleanup: true })).deleted_count,
@@ -368,6 +440,33 @@ describe(
         "Scan IDs remain single-use",
       );
     });
+
+    for (const { description, options } of [
+      { description: "reduced category selection", options: { categories: ["cert"] } },
+      {
+        description: "object rule with all categories selected",
+        options: {
+          categories: ["cert", "key_secret"],
+          filterRules: [{ action: "include", matchType: "exact", field: "name", value: "unused fixture name" }],
+        },
+      },
+    ]) {
+      it(`retains inventory after a Vault scan with ${description}`, async () => {
+        await importScan(await scan());
+        const before = await inventory();
+        assert.equal(before.length, 2);
+        const filtered = await scan("", null, workspaceId, undefined, options);
+        assert.deepEqual(filtered.items, []);
+        assert.equal(filtered.summary[0].complete, true);
+        assert.equal(filtered.summary[0].vaultCleanupExcludedByFilter, undefined);
+        const persisted = await getScan({ scanId: filtered.scan_id, workspaceId, provider: "vault" });
+        assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupExcludedByFilter, true);
+        const attempted = await importScan(filtered, { cleanup: true });
+        assert.equal(attempted.cleanup_status, "skipped_unavailable");
+        assert.equal(attempted.deleted_count, 0);
+        assert.deepEqual(await inventory(), before);
+      });
+    }
 
     it("a scan ID from another workspace cannot authorize destructive cleanup", async () => {
       await importScan(await scan());
@@ -399,7 +498,7 @@ describe(
       );
     });
 
-    it("fenced auto-sync retains associations for excluded scopes and cleans up only a complete public scope", async () => {
+    async function createSyncConfig() {
       await pool.query(
         "UPDATE auto_sync_feature_state SET multi_config_enabled=TRUE WHERE id=TRUE",
       );
@@ -410,6 +509,38 @@ describe(
           [workspaceId, userId],
         )
       ).rows[0];
+      return config;
+    }
+
+    it("keeps operator contacts and version dates during scheduled reimports", async () => {
+      keys = [publicPath];
+      const config = await createSyncConfig();
+      const include = {
+        kv: false,
+        pki: false,
+        kvMetadata: {
+          mode: "rotation",
+          rules: [{ prefix: "secret/bundles", months: 3, dateSource: "updated_time" }],
+        },
+      };
+      async function sync() {
+        const run = await claim(config.id);
+        const preview = await scan("", run, workspaceId, include);
+        await importScan(preview, { run });
+        await finish(run);
+      }
+      await sync();
+      await pool.query("UPDATE tokens SET contacts='on call' WHERE workspace_id=$1", [workspaceId]);
+      updatedTime = "2025-03-01T00:00:00Z";
+      await sync();
+      const { rows } = await pool.query(
+        "SELECT contacts, expiration::text FROM tokens WHERE workspace_id=$1", [workspaceId],
+      );
+      assert.deepEqual(rows, [{ contacts: "on call", expiration: "2025-05-01" }]);
+    });
+
+    it("fenced auto-sync retains associations for excluded scopes and cleans up only a complete public scope", async () => {
+      const config = await createSyncConfig();
       let run = await claim(config.id);
       const original = await scan("", run);
       await importScan(original, { run });

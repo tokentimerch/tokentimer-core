@@ -27,6 +27,14 @@ test("canonical root cleanup refuses foreign paths, file identities, ownership a
   assert.equal(fixture.assertCanonicalOwnership(owned), true);
   for (const change of [{ root: "C:\\ProgramData" }, { root: fixture.canonicalRoot + "-other" }, { root: fixture.canonicalRoot + "\\.." }, { token: "b".repeat(32) }, { fileId: 43n }, { serviceAbsent: false }, { receipt: { ...receipt, root: "C:\\elsewhere" } }]) assert.throws(() => fixture.assertCanonicalOwnership({ ...owned, ...change }));
 });
+test("work directory cleanup accepts only the folder of this run in Program Files", (t) => {
+  const previous = process.env.ProgramFiles;
+  const programFiles = process.env.ProgramFiles = path.resolve(os.tmpdir(), "Program Files");
+  t.after(() => { if (previous === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = previous; });
+  const name = `certops-fixed-root-${"a".repeat(16)}`, owned = path.join(programFiles, name);
+  assert.equal(fixture.assertOwnedWorkDir(owned), owned);
+  for (const refused of [undefined, "", programFiles, path.join(programFiles, "certops-fixed-root-"), path.join(programFiles, "TokenTimerAgent"), path.join(owned, "child"), path.join(owned, "..", "..", name), path.resolve(os.tmpdir(), name)]) assert.throws(() => fixture.assertOwnedWorkDir(refused));
+});
 test("canonical lane remains manual, fresh hosted and independently cleaned", () => {
   const source = fs.readFileSync(path.join(__dirname, "../.github/workflows/certops-windows-fixed-root.yml"), "utf8");
   assert.match(source, /workflow_dispatch:/); assert.doesNotMatch(source, /pull_request:|schedule:|push:/);

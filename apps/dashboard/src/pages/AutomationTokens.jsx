@@ -4,6 +4,7 @@ import {
   Box,
   Checkbox,
   FormControl,
+  FormHelperText,
   FormLabel,
   HStack,
   Input,
@@ -38,6 +39,8 @@ function WorkspaceTokens({ workspaceId }) {
   const [workspace, setWorkspace] = useState(null);
   const [tokens, setTokens] = useState(null);
   const [name, setName] = useState('');
+  const nameLength = Array.from(name.trim()).length;
+  const invalidName = nameLength < 3 || nameLength > 100;
   const [days, setDays] = useState('90');
   const [scopes, setScopes] = useState(DEFAULT_SCOPES);
   const [track, setTrack] = useState(true);
@@ -79,7 +82,7 @@ function WorkspaceTokens({ workspaceId }) {
 
   async function create(event) {
     event.preventDefault();
-    if (busy || secret || !tokens || needsReload) return;
+    if (busy || secret || !tokens || needsReload || invalidName) return;
     setBusy(true);
     setError('');
     try {
@@ -103,7 +106,16 @@ function WorkspaceTokens({ workspaceId }) {
       setDays('90');
       setScopes(DEFAULT_SCOPES);
       setTrack(true);
-    } catch {
+    } catch (failure) {
+      const { status, data } = failure?.response || {};
+      if (status >= 400 && status < 500 && status !== 408) {
+        setError(
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Token creation was refused. Check the name, scopes and expiry.'
+        );
+        return;
+      }
       setNeedsReload(true);
       setError(
         'Could not confirm token creation. Refresh the list. If the new token is there but you did not receive its secret, revoke it before creating a replacement.'
@@ -215,7 +227,10 @@ function WorkspaceTokens({ workspaceId }) {
                   spacing={4}
                   maxW='40rem'
                 >
-                  <FormControl isRequired>
+                  <FormControl
+                    isRequired
+                    isInvalid={name.length > 0 && invalidName}
+                  >
                     <FormLabel fontSize='sm'>Token name</FormLabel>
                     <Input
                       ref={nameInput}
@@ -223,9 +238,16 @@ function WorkspaceTokens({ workspaceId }) {
                       placeholder='e.g. Scheduled Vault scan'
                       value={name}
                       onChange={event => setName(event.target.value)}
-                      minLength={3}
-                      maxLength={100}
                     />
+                    <FormHelperText
+                      color={muted}
+                      fontSize='xs'
+                      aria-live='polite'
+                    >
+                      {name.length > 0 && invalidName
+                        ? `Use 3 to 100 characters. Current length: ${nameLength}.`
+                        : '3 to 100 characters'}
+                    </FormHelperText>
                   </FormControl>
                   <FormControl isRequired>
                     <FormLabel fontSize='sm'>Expires in (days)</FormLabel>
@@ -283,10 +305,7 @@ function WorkspaceTokens({ workspaceId }) {
                   colorScheme='blue'
                   isLoading={busy && !revokeId}
                   isDisabled={
-                    busy ||
-                    needsReload ||
-                    !scopes.length ||
-                    name.trim().length < 3
+                    busy || needsReload || !scopes.length || invalidName
                   }
                 >
                   Create token

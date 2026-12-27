@@ -23,8 +23,10 @@ const {
   countActiveManagedCertificatesWithClient,
   countQuotaConsumingNewFingerprints,
   upsertManagedCertificateByMonitorSource,
+  ensureManagedCertificateToken,
   listManagedCertificates,
 } = require("../../apps/api/services/certops/inventory");
+const { _test: discovery } = require("../../apps/api/services/certops/agentObservations");
 
 const A = "a".repeat(64),
   B = "b".repeat(64),
@@ -1938,7 +1940,9 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       VALUES($1,TRUE,'[{"id":"expiry-ops","email_contact_ids":["contact"]}]'::jsonb,'expiry-ops')
       ON CONFLICT(workspace_id) DO UPDATE SET email_alerts_enabled=TRUE,
         contact_groups=EXCLUDED.contact_groups,default_contact_group_id=EXCLUDED.default_contact_group_id`, [ws]);
-    await source(ws, A, { tokenId: tid, sourceRef: ref, notAfter: "2027-01-01" });
+    // A past date never equals the new expiry, whatever the day of the run.
+    await db.query("UPDATE tokens SET expiration='2020-01-01' WHERE id=$1", [tid]);
+    await source(ws, A, { tokenId: tid, sourceRef: ref, notAfter: "2020-01-01" });
     for (const [threshold, state] of [[7, "pending"], [30, "sent"]]) {
       await db.query("INSERT INTO alert_queue(user_id,token_id,alert_key,threshold_days,due_date,channels,status) VALUES($1,$2,$3,$4,CURRENT_DATE,'[\"email\"]'::jsonb,$5)",
         [userId,tid,`token_expiry:${tid}:poswin:${threshold}`,threshold,state]);
@@ -1949,7 +1953,7 @@ describe("CertOps identity invariants on PostgreSQL", function () {
         status: "discovered", observedAt: new Date() }, 0);
     const history = (await db.query("SELECT id,alert_key,status,error_message FROM alert_queue WHERE token_id=$1", [tid])).rows;
     assert.equal(history.length, 2);
-    assert(history.every(row => row.alert_key.includes(":previous_expiration:2027-01-01:")));
+    assert(history.every(row => row.alert_key.includes(":previous_expiration:2020-01-01:")));
     assert.equal(history.find(row => row.alert_key.includes(":poswin:7:")).error_message, "Discarded: certificate expiry changed");
     assert.equal(history.find(row => row.alert_key.includes(":poswin:30:")).error_message, null);
     assert.equal((await db.query("SELECT count(*)::int AS count FROM alert_queue WHERE token_id=$1 AND alert_key NOT LIKE '%:previous_expiration:%'", [tid])).rows[0].count, 0);
@@ -3759,6 +3763,55 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await matches("BB-BB-BB", [B], { unmanaged: false, limit: 1 });
     await matches("01:23:AB:CD", [A], { unmanaged: false });
     await matches(B, [], { workspaceId: await workspace() });
+  });
+
+  it("tracks separately issued certificates while keeping their common organization label", async () => {
+    const ws = await workspace();
+    const observed = [[A, "01"], [B, "02"]].map(([fingerprintSha256, serialNumber]) =>
+      discovery.certificateFor({
+        fingerprintSha256,
+        publicCertificate: {
+          subject: "O=Example Devices",
+          issuer: "CN=Fixture Issuer",
+          serialNumber,
+          notAfter: "2030-06-20T00:00:00Z",
+          subjectAltNames: [],
+        },
+      }),
+    );
+    const tokenIds = [];
+    for (const certificate of observed) {
+      const options = { workspaceId: ws, source: "agent_filesystem", sourceRef: randomUUID() };
+      const tokenId = await ensureManagedCertificateToken(db, certificate, options);
+      await upsertManagedCertificateByMonitorSource(db, certificate, { ...options, tokenId }, 0);
+      tokenIds.push(tokenId);
+    }
+    assert.notEqual(tokenIds[0], tokenIds[1]);
+    assert.equal(await ensureManagedCertificateToken(db, observed[0], { workspaceId: ws }), tokenIds[0]);
+    const { rows } = await db.query(
+      "SELECT name, domains, serial_number FROM tokens WHERE workspace_id=$1 ORDER BY serial_number",
+      [ws],
+    );
+    assert.deepEqual(rows, [
+      { name: "Example Devices", domains: [], serial_number: "01" },
+      { name: "Example Devices", domains: [], serial_number: "02" },
+    ]);
+  });
+
+  it("uses the current public name for viewer search and keeps the past label searchable by managers", async () => {
+    const ws = await workspace();
+    await source(ws, A, { name: "Current certificate name" });
+    const current = await identity(ws, A);
+    await db.query(
+      "UPDATE certops_identity_detail_history SET certificate_details = certificate_details || $3::jsonb WHERE workspace_id=$1 AND identity_id=$2",
+      [ws, current.id, JSON.stringify({ commonName: "Earlier inventory label", subjectAltNames: ["archive.example.test"] })],
+    );
+    const matches = (q, canReadTopology = false) =>
+      listCertificateIdentities({ workspaceId: ws, q, canReadTopology, client: db });
+    assert.equal((await matches("current certificate")).items[0].identityId, current.id);
+    assert.equal((await matches("archive.example.test")).items[0].identityId, current.id);
+    assert.equal((await matches("earlier inventory")).pagination.total, 0);
+    assert.equal((await matches("earlier inventory", true)).items[0].identityId, current.id);
   });
 
   it("searches every associated managed certificate's public properties", async () => {

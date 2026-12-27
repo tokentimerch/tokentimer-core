@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertNoInventory } =
+const { parseAnnotation, assertProducer, assertArtifact, assertReceipt, assertInventory, assertVerifyScript, assertNoInventory } =
   require("./check-agent-signing-handoff.cjs");
 const { digest, writeDeterministicArchive } = require("../packages/agent/scripts/windows-runtime-package.js");
 const { version } = require("../packages/agent/package.json");
@@ -150,7 +150,35 @@ test("the release requires an inventory of the exact archive, bound to its verif
   assert.throws(() => assertNoInventory(directory, receipt, release), /must not have a release inventory/);
 });
 
-test("the release command fails without the signed inventory and returns its digests", t => {
+const reviewedScript = fs.readFileSync(path.join(__dirname, "verify-agent.ps1"));
+const signatureBlock = "\r\n# SIG # Begin signature block\r\n# MIIFixture+/=\r\n# SIG # End signature block\r\n";
+const signedScript = Buffer.concat([reviewedScript, Buffer.from(signatureBlock)]);
+
+test("the release requires the reviewed verification script, signed by the publisher of the package", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-verify-script-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "verify-agent.ps1");
+  const check = (bytes, patch = {}) => () => {
+    fs.writeFileSync(file, bytes);
+    assertVerifyScript(directory, { inventoryPublisherSha256: sha256,
+      verifyScript: { name: "verify-agent.ps1", sha256: digest(bytes), publisherSha256: sha256, ...patch } });
+  };
+  assert.doesNotThrow(check(signedScript));
+  assert.throws(() => assertNoInventory(directory, {}, identity), /must not have a release inventory/);
+  for (const patch of [{ sha256: "c".repeat(64) }, { publisherSha256: "d".repeat(64) }]) {
+    assert.throws(check(signedScript, patch), /differs from the verification receipt/);
+  }
+  assert.throws(() => assertVerifyScript(directory, { inventoryPublisherSha256: sha256 }), /differs from the verification receipt/);
+  for (const bytes of [
+    reviewedScript, Buffer.from(signatureBlock), Buffer.concat([Buffer.from("# changed\n"), signedScript]),
+    Buffer.concat([reviewedScript, Buffer.from("# changed\n"), Buffer.from(signatureBlock)]),
+    Buffer.concat([signedScript, Buffer.from("# changed\r\n")]),
+  ]) assert.throws(check(bytes), /differs from the reviewed script/);
+  fs.rmSync(file);
+  assert.throws(() => assertVerifyScript(directory, {}), /The release requires verify-agent\.ps1/);
+});
+
+test("the release command fails without the signed files and returns their digests", t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tt-release-inventory-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const name = `tokentimer-agent-${version}`;
@@ -167,10 +195,12 @@ test("the release command fails without the signed inventory and returns its dig
   write(`${release.archive}.sha256`, `${release.archiveSha256}  ${release.archive}\n`);
   write(`${name}.inventory.json`, inventory);
   write(`${name}.inventory.json.p7`, "signature");
+  write("verify-agent.ps1", signedScript);
   write("windows-authenticode.json", JSON.stringify({
     ...receiptFor(release), inventoryPublisherSha256: sha256,
     inventory: { name: `${name}.inventory.json`, sha256: digest(inventory) },
     inventorySignature: { name: `${name}.inventory.json.p7`, sha256: digest("signature") },
+    verifyScript: { name: "verify-agent.ps1", sha256: digest(signedScript), publisherSha256: sha256 },
   }));
   const run = profile => {
     write("outputs", "");
@@ -184,12 +214,14 @@ test("the release command fails without the signed inventory and returns its dig
   const accepted = run("");
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(accepted.outputs, `archive-sha256=${release.archiveSha256}\ninventory-sha256=${digest(inventory)}\n` +
-    `inventory-signature-sha256=${digest("signature")}\n`);
+    `inventory-signature-sha256=${digest("signature")}\nverify-script-sha256=${digest(signedScript)}\n`);
   assert.match(run("windows-material-iis-qualification").stderr, /must not have a release inventory/);
   assert.match(run("other").stderr, /Unknown Windows agent package profile/);
-  fs.rmSync(path.join(directory, `${name}.inventory.json.p7`));
-  const refused = run("");
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /The release requires .*\.inventory\.json\.p7/);
-  assert.equal(refused.outputs, "");
+  for (const file of ["verify-agent.ps1", `${name}.inventory.json.p7`]) {
+    fs.rmSync(path.join(directory, file));
+    const refused = run("");
+    assert.equal(refused.status, 1);
+    assert.ok(refused.stderr.includes(`The release requires ${file}`), refused.stderr);
+    assert.equal(refused.outputs, "");
+  }
 });

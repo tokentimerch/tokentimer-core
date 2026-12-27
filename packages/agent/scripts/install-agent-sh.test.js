@@ -93,6 +93,7 @@ describe(
 const installRoot = "/opt/tokentimer-agent";
 const unitPath = "/etc/systemd/system/tokentimer-agent.service";
 const dropInPath = `${unitPath}.d/override.conf`;
+const memoryDropInPath = `${unitPath}.d/memory.conf`;
 const polkitPath = "/etc/polkit-1/rules.d/50-tokentimer-agent.rules";
 
 function fileSnapshot(filename) {
@@ -114,7 +115,7 @@ function linuxHostSnapshot(writePath) {
   const paths = [
     installRoot, `${installRoot}/app`, `${installRoot}/state`,
     `${installRoot}/state/config.json`, `${installRoot}/state/bootstrap.env`,
-    unitPath, `${unitPath}.d`, dropInPath, path.dirname(polkitPath), polkitPath, writePath,
+    unitPath, `${unitPath}.d`, dropInPath, memoryDropInPath, path.dirname(polkitPath), polkitPath, writePath,
   ];
   return {
     user: user.stdout,
@@ -160,13 +161,38 @@ describe(
       assert.match(uninstall.stdout, /\[dry-run\] systemctl stop tokentimer-agent\.service/);
       assert.match(uninstall.stdout, /\[dry-run\] systemctl disable tokentimer-agent\.service/);
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${unitPath}`));
-      assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${dropInPath}`));
+      assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${dropInPath} ${memoryDropInPath}`));
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -f ${polkitPath}`));
       assert.ok(uninstall.stdout.includes(`[dry-run] rm -rf ${installRoot}/app`));
       assert.ok(uninstall.stdout.includes(`  - ${installRoot}/state (agent credential, keys, replay store)`));
       assert.doesNotMatch(uninstall.stdout, /\[dry-run\] (?:userdel|deluser)\b/);
       assert.deepEqual(linuxHostSnapshot(writePath), before);
       assert.equal(fs.existsSync(unexpectedSystemctl), false);
+    });
+
+    it("keeps the operator's memory limit unless --memory-max is given", () => {
+      const upgrade = dryRun([]);
+      assert.equal(upgrade.status, 0, upgrade.stderr);
+      assert.doesNotMatch(upgrade.stdout, /\[dry-run\] (write|rm).*memory\.conf/);
+
+      for (const args of [["--memory-max", "768M"], ["--memory-max=768M"]]) {
+        const raised = dryRun(args);
+        assert.equal(raised.status, 0, raised.stderr);
+        assert.ok(raised.stdout.includes(`[dry-run] write ${memoryDropInPath} from:`));
+        assert.match(raised.stdout, /^\[dry-run\] {3}MemoryMax=768M$/m);
+      }
+
+      const packaged = dryRun(["--memory-max", "default"]);
+      assert.equal(packaged.status, 0, packaged.stderr);
+      assert.ok(packaged.stdout.includes(`[dry-run] rm -f ${memoryDropInPath}`));
+
+      for (const [size, reason] of [["768", /must look like 768M/], ["1M", /must be at least 128M/]]) {
+        const invalid = dryRun(["--memory-max", size]);
+        assert.equal(invalid.status, 1, invalid.stdout);
+        assert.match(invalid.stderr, reason);
+        assert.ok(invalid.stderr.includes(`invalid --memory-max: ${size}\n`), invalid.stderr);
+        assert.doesNotMatch(invalid.stdout, /\[dry-run\] (?:mkdir|write|systemctl)\b/);
+      }
     });
 
     it("fails closed on missing and invalid required arguments", () => {
@@ -208,6 +234,100 @@ describe(
       const reinstall = dryRun([], { ...env, TT_EXISTING_USER: "1", TT_EXISTING_GROUP: "1" });
       assert.equal(reinstall.status, 0, reinstall.stderr);
       assert.doesNotMatch(reinstall.stdout, /\[dry-run\] (?:groupadd|useradd|usermod)\b/);
+    });
+  },
+);
+
+describe(
+  "packaged service memory limit",
+  // skip-reason: platform - the stop explanation reads Linux cgroup files
+  { skip: process.platform !== "linux" },
+  () => {
+    const explain = (exitStatus) => {
+      const result = spawnSync("sh", [path.join(__dirname, "../bin/explain-memory-stop.sh")], {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: { PATH: process.env.PATH, ...(exitStatus ? { EXIT_STATUS: exitStatus } : {}) },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+
+    it("reports an existing memory drop-in without printing arbitrary file contents", (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-keep-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const dropIn = path.join(dir, "memory.conf");
+      const script = fs.readFileSync(installer, "utf8")
+        .replace('MEMORY_DROPIN_FILE="$UNIT_DROPIN_DIR/memory.conf"', 'MEMORY_DROPIN_FILE="$TEST_MEMORY_DROPIN"');
+      for (const value of ["640M", "1G", "infinity", "unexpected text"]) {
+        fs.writeFileSync(dropIn, `[Service]\nMemoryMax=${value}\n`);
+        const result = spawnSync("sh", ["-c", script, installer, "--dry-run", "--api-url", "https://cp.example.com",
+          "--workspace-id", "ws-1", "--no-trust-store"], {
+          encoding: "utf8", timeout: 15_000, env: { ...process.env, TEST_MEMORY_DROPIN: dropIn, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const expected = value === "unexpected text" ? "see memory.conf" : value;
+        assert.ok(result.stdout.includes(`Keeping existing memory limit (${expected})`));
+        assert.doesNotMatch(result.stdout, /unexpected text/);
+      }
+    });
+
+    it("bounds the service and names an existing stop script", () => {
+      const unit = fs.readFileSync(path.join(__dirname, "tokentimer-agent.service"), "utf8");
+      for (const setting of ["MemoryMax=512M", "MemorySwapMax=0", "OOMPolicy=continue"]) {
+        assert.match(unit, new RegExp(`^${setting}$`, "m"));
+      }
+      const script = /^ExecStopPost=-\/bin\/sh \/opt\/tokentimer-agent\/app\/(\S+)$/m.exec(unit)[1];
+      assert.ok(fs.existsSync(path.join(__dirname, "..", script)));
+    });
+
+    it("explains a full heap and stays silent on ordinary stops", () => {
+      assert.match(explain("ABRT"), /heap was full/);
+      for (const status of ["", "0", "1", "86", "TERM"]) assert.equal(explain(status), "");
+    });
+
+    it("reports cgroup evidence without attributing an earlier child kill to the agent", () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-memory-stop-"));
+      const source = fs.readFileSync(path.join(__dirname, "../bin/explain-memory-stop.sh"), "utf8");
+      const limit = 512 * 1024 * 1024;
+      const v2 = { "memory.max": limit };
+      const v1 = { "memory.limit_in_bytes": limit };
+      const cases = [
+        // A child killed before a manual SIGKILL leaves the same counters as a direct kill.
+        ["v2 earlier child", "", { ...v2, "memory.events": "oom 1\noom_kill 1\n" }, /service reached its memory limit \(512 MiB\).*earlier kill/],
+        ["v2 earlier child then host", "", { ...v2, "memory.events": "oom 1\noom_kill 2\n" }, /host or a parent cgroup/],
+        ["v2 heap", "", v2, /heap was full .*with your original options and --memory-max SIZE/, "ABRT"],
+        ["v2 unlimited", "", { "memory.max": "max" }, /heap was full .*memory limit: unlimited/, "ABRT"],
+        ["v1 unlimited", "memory", { "memory.limit_in_bytes": "9223372036854771712" }, /heap was full .*memory limit: unlimited/, "ABRT"],
+        ["v2 host", "", { ...v2, "memory.events": "oom 0\noom_kill 1\n" }, /host or a parent cgroup/],
+        ["v2 manual kill", "", { ...v2, "memory.events": "oom 0\noom_kill 0\n" }, /^$/],
+        // A refused request of several pages leaves the recorded peak just below the limit.
+        ["v1 limit", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit - 4096, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /service reached its memory limit \(512 MiB\)/],
+        ["v1 host", "memory", { ...v1, "memory.failcnt": 0, "memory.max_usage_in_bytes": limit / 2, "memory.oom_control": "under_oom 0\noom_kill 1\n" }, /host or a parent cgroup/],
+        ["v1 manual kill", "memory", { ...v1, "memory.failcnt": 3, "memory.max_usage_in_bytes": limit, "memory.oom_control": "under_oom 0\noom_kill 0\n" }, /^$/],
+      ];
+      try {
+        for (const [name, controller, files, expected, status = "KILL"] of cases) {
+          const host = path.join(root, name.replaceAll(" ", "-"));
+          const cgroup = path.join(host, "cgroup", controller, "agent.service");
+          fs.mkdirSync(cgroup, { recursive: true });
+          for (const [file, value] of Object.entries(files)) fs.writeFileSync(path.join(cgroup, file), `${value}\n`);
+          fs.writeFileSync(path.join(host, "self"), `${controller ? "9:memory:/agent.service\n1:name=systemd:/agent.service\n" : ""}0::/agent.service\n`);
+          const script = source.replaceAll("/sys/fs/cgroup", `${host}/cgroup`).replaceAll("/proc/self/cgroup", `${host}/self`);
+          const result = spawnSync("sh", ["-c", script], {
+            encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH, EXIT_STATUS: status },
+          });
+          assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+          assert.equal(result.stderr, "", name);
+          assert.match(result.stdout, expected, name);
+          if (status === "KILL" || name.includes("unlimited")) {
+            assert.doesNotMatch(result.stdout, /killed it|raise the limit|--memory-max/, name);
+          }
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     });
   },
 );

@@ -91,6 +91,7 @@ function createAcmeIssuer({
   argv,
   caEndpoint,
   preferredChain = null,
+  certbotAccountId,
   eabCredentials = null,
   stateDir,
   scratchDir,
@@ -123,6 +124,7 @@ function createAcmeIssuer({
         outCertPath: stagedCertPath,
         stateDir,
         checkCaEndpoint,
+        ...(certbotAccountId ? { certbotAccountId } : {}),
       };
       if (typeof preferredChain === "string" && preferredChain.length > 0) {
         renewalOpts.preferredChain = preferredChain;
@@ -140,14 +142,15 @@ function createAcmeIssuer({
         };
       }
       if (renewal.renewed !== true) {
+        const exit = renewal.exitCode === null ? "" : `exit code ${renewal.exitCode}`;
         return {
           outcome: "failed",
-          detail: `acme step failed with exit code ${renewal.exitCode}: ${acmeFailureDetail(renewal)}`,
+          detail: `acme step failed${exit ? ` with ${exit}` : ""}: ${acmeFailureDetail(renewal)}`,
           evidence: [
             buildEvidenceItem({
               eventType: "validation.failed",
               observedAt: new Date().toISOString(),
-              summary: `ACME renewal step failed for job ${jobId} (exit code ${renewal.exitCode}).`,
+              summary: `ACME renewal step failed for job ${jobId}${exit ? ` (${exit})` : ""}.`,
               metadata: [
                 { name: "step", value: "acme" },
                 { name: "exitCode", value: renewal.exitCode },

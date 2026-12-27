@@ -658,7 +658,7 @@ const findByDomain = async (userId, domain) => {
   return result.rows.map((token) => convertNumericFields(token));
 };
 
-// Find token by name, location, and workspaceId (for deduplication during imports)
+// Prefer manual inventory when a name and location also match linked inventory.
 const findByNameLocationAndWorkspace = async (name, location, workspaceId, { client = pool } = {}) => {
   // Both name AND location are required for deduplication
   if (!name) return null;
@@ -670,6 +670,7 @@ const findByNameLocationAndWorkspace = async (name, location, workspaceId, { cli
     WHERE name = $1 
       AND workspace_id = $2
       AND location = $3
+    ORDER BY (source_object_id IS NOT NULL), id
     LIMIT 1 FOR UPDATE
   `;
   const values = [name, workspaceId, location];
@@ -735,6 +736,7 @@ const findUnattributedByNameLocation = async (name, location, workspaceId, { cli
       AND workspace_id = $2
       AND location = $3
       AND source_object_id IS NULL
+    ORDER BY id
     LIMIT 1 FOR UPDATE
   `;
   const result = await client.query(query, [name, workspaceId, location]);

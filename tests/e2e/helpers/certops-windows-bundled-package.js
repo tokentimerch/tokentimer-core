@@ -10,6 +10,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { installerFailure } = require("./certops-windows-native-checkpoint");
 const installedPaths = require("./certops-windows-installed-paths");
 const PACKAGES = Object.freeze(["generic", "bundled"]);
 const FACTS_NAME = "windows-bundled-package-facts.json";
@@ -68,13 +69,12 @@ async function installBundledPackage({
 
   checkpoint?.advance("scm-install");
   const installer = path.join(candidateRoot, "scripts/install-agent.ps1");
+  const installStart = performance.now();
   const installed = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", installer,
     "--api-url", baseUrl, "--workspace-id", String(workspaceId), "--allow-insecure-local-http"],
   { encoding: "utf8", timeout: 300000, env: commandEnvironment("powershell.exe", { TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: bootstrapToken }) });
   if (installed.status !== 0) {
-    const error = new Error("The installer of the package with bundled Node.js failed");
-    error.code = installerFailureCode(installed.stderr);
-    throw error;
+    throw installerFailure("The installer of the package with bundled Node.js failed", installed, performance.now() - installStart, installerFailureCode);
   }
   checkpoint?.advance("scm-activation");
   const receipt = installedPaths.adoptBundledRoot(root);

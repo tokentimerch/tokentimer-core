@@ -214,6 +214,8 @@ function holderEnvironment(source = process.env) {
     "userprofile",
     "appdata",
     "localappdata",
+    // Without this cache, PowerShell searches all modules of the runner for up to a minute.
+    "psmoduleanalysiscachepath",
     "programdata",
     "programfiles",
     "programfiles(x86)",

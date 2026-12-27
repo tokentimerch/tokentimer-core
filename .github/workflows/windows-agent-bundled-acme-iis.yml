@@ -1,0 +1,184 @@
+name: Renew an IIS certificate with the bundled Windows agent package
+
+# Optional. Installs the Windows package with bundled Node.js, then lets the agent
+# issue and renew one IIS certificate from a local ACME server. An unsigned test
+# package qualifies nothing. This workflow neither signs nor publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      windows_server:
+        description: Windows Server runner
+        type: choice
+        default: all
+        options:
+          - windows-2022
+          - windows-2025
+          - all
+      bundle_artifact:
+        description: Signed package identity from main, as run/attempt/artifact sha256:digest. Empty builds an unsigned test package
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      run-id: ${{ steps.signed.outputs.run-id || github.run_id }}
+      artifact-id: ${{ steps.signed.outputs.artifact-id || steps.unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - id: version
+        run: echo "version=$(node -p 'require("./packages/agent/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Resolve the signed package of this exact commit
+        id: signed
+        if: inputs.bundle_artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TT_BUNDLE_ARTIFACT: ${{ inputs.bundle_artifact }}
+        run: node scripts/check-windows-bundle-publication.cjs resolve-candidate
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: inputs.bundle_artifact == ''
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Build an unsigned test package
+        if: inputs.bundle_artifact == ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="tokentimer-agent-$VERSION-windows-amd64.tgz"
+          inputs="$RUNNER_TEMP/bundle-inputs"
+          candidate="$RUNNER_TEMP/candidate"
+          node scripts/windows-bundle.cjs fetch --out "$inputs" --verify-node-release
+          node packages/agent/scripts/pack-release.js --windows-runtime-dir "$inputs" --windows-architecture amd64 --out-dir "$RUNNER_TEMP/package"
+          mkdir "$candidate"
+          cp "$RUNNER_TEMP/package/$archive" "$RUNNER_TEMP/package/$archive.sha256" "$candidate/"
+          node scripts/windows-bundle.cjs describe --archive "$candidate/$archive" --sha256 "$(sha256sum "$candidate/$archive" | cut -d ' ' -f 1)" \
+            --inputs "$inputs" --source-commit "$GITHUB_SHA" --out "$candidate"
+          node scripts/windows-bundle.cjs check --dir "$candidate" --version "$VERSION" --source-commit "$GITHUB_SHA"
+      - name: Upload the unsigned test package
+        id: unsigned
+        if: inputs.bundle_artifact == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-bundle-unsigned-test-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 3
+
+  renew:
+    needs: package
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      NODE_ENV: test
+      CERTOPS_ENABLED: 'true'
+      CERTOPS_CSR_DISPOSABLE_STACK: '1'
+      TT_WINDOWS_BUNDLE_DISPOSABLE_HOST: '1'
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '55432'
+      DB_USER: postgres
+      DB_PASSWORD: 'qualification-local-only'
+      DB_NAME: certops_qualification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/agent/reference/observed-revocation/go.mod
+          cache: false
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          run-id: ${{ needs.package.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Prepare IIS and pinned native ACME fixture tools
+        run: |
+          $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
+          if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'IIS installation failed or needs a restart' }
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'pebble-bin'
+          go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0
+          if ($LASTEXITCODE) { throw 'Pebble build failed' }
+          go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+          if ($LASTEXITCODE) { throw 'Pebble challenge server build failed' }
+          $env:GOBIN | Out-File -FilePath $env:GITHUB_PATH -Append
+          'C:\Program Files\Git\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
+          $acmeDir = Join-Path $env:RUNNER_TEMP 'acme-sh'
+          $acmeCommit = '40290ad42a37aba57eb246e507c11944a52c0f68' # acme.sh 3.1.2
+          git init --quiet $acmeDir
+          if ($LASTEXITCODE) { throw 'Could not initialize acme.sh checkout' }
+          git -C $acmeDir fetch --depth 1 https://github.com/acmesh-official/acme.sh.git $acmeCommit
+          if ($LASTEXITCODE) { throw 'Pinned acme.sh fetch failed' }
+          git -C $acmeDir checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git -C $acmeDir rev-parse HEAD) -cne $acmeCommit) {
+            throw 'Pinned acme.sh checkout failed'
+          }
+          "CERTOPS_WINDOWS_BASH=C:\Program Files\Git\bin\bash.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CERTOPS_WINDOWS_ACMESH=$acmeDir\acme.sh" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Initialize isolated native PostgreSQL and apply migrations
+        run: |
+          node scripts/certops-windows-stop-offline-postgres.js setup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
+          pnpm --filter @tokentimer/api migrate
+          if ($LASTEXITCODE) { throw 'Migrations failed' }
+      - name: Issue and renew an IIS certificate with the installed package
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          SIGNED: ${{ inputs.bundle_artifact != '' }}
+        run: |
+          $mode = @(if ($env:SIGNED -cne 'true') { '--unsigned' })
+          node scripts/windows-bundle-acme-iis.js --candidate "$env:RUNNER_TEMP/candidate" --version $env:VERSION `
+            --source-commit $env:GITHUB_SHA --report "$env:RUNNER_TEMP/windows-bundle-acme-iis.json" @mode
+          if ($LASTEXITCODE) { throw 'The bundled package did not renew the IIS certificate' }
+      - name: Stop isolated PostgreSQL
+        if: always()
+        run: |
+          node scripts/certops-windows-stop-offline-postgres.js cleanup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-bundle-acme-iis-${{ matrix.windows_server }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-bundle-acme-iis.json
+          if-no-files-found: error
+          retention-days: 7

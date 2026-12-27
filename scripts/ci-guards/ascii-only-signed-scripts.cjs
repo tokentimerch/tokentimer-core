@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 "use strict";
 
-// Guard: ensures every file matching packages/agent/reference/*.ps1 is
-// signable without Authenticode hash-mismatch risk. Microsoft documents
+// Guard: ensures scripts/verify-agent.ps1 and every file matching
+// packages/agent/reference/*.ps1 are signable without Authenticode
+// hash-mismatch risk. Microsoft documents
 // signed PowerShell scripts containing non-ASCII UTF-8 content failing
 // Authenticode hash validation across locales when the signing host's
 // code page differs from the verifying host's
@@ -15,6 +16,7 @@ const path = require("node:path");
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 const referenceDir = path.join(repoRoot, "packages/agent/reference");
+const verifyScript = path.join(repoRoot, "scripts/verify-agent.ps1");
 
 function findPs1Files() {
   if (!fs.existsSync(referenceDir)) return [];
@@ -46,14 +48,7 @@ function offsetToLineColumn(buf, offset) {
 }
 
 function main() {
-  const files = findPs1Files();
-
-  if (files.length === 0) {
-    console.log(
-      "ascii-only-signed-scripts: ok (vacuous pass - packages/agent/reference/*.ps1 matches nothing yet)",
-    );
-    return;
-  }
+  const files = [verifyScript, ...findPs1Files()];
 
   const violations = [];
   for (const abs of files) {

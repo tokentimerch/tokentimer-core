@@ -15,6 +15,7 @@ import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
   buildWindowsPackageLinks,
   buildWindowsPackageSteps,
+  WINDOWS_INSTALLER,
 } from '../../src/components/onboarding/certopsConfig.js';
 
 const {
@@ -382,27 +383,15 @@ describe('DeployAgentModal', () => {
       buildWindowsPackageLinks().map(link => link.url)
     );
     const packageSteps = buildWindowsPackageSteps();
-    for (const [summary, label, script] of [
-      [
-        'Show archive verification command',
-        'Verify the archive and extract',
-        packageSteps.verifyAndExtract,
-      ],
-      [
-        'Show signature verification command',
-        'Verify Windows signatures',
-        packageSteps.authenticode,
-      ],
+    for (const [label, command] of [
+      ['Check the script signature', packageSteps.checkSigner],
+      ['Check the package', packageSteps.checkPackage],
     ]) {
-      const control = screen.getByText(summary);
-      const details = control.closest('details');
-      expect(details).not.toHaveAttribute('open');
-      fireEvent.click(control);
-      expect(details).toHaveAttribute('open');
+      const block = screen.getByRole('group', { name: `${label} (command)` });
       expect(
-        within(details).getByRole('button', { name: `Copy ${label}` })
+        within(block).getByRole('button', { name: `Copy ${label}` })
       ).toBeInTheDocument();
-      expect(details.querySelector('pre').textContent).toBe(script);
+      expect(block.querySelector('pre').textContent).toBe(command);
     }
     const dryRunBlock = screen.getByRole('group', {
       name: 'Dry-run command (command)',
@@ -419,16 +408,13 @@ describe('DeployAgentModal', () => {
     const dryRun = dryRunBlock.querySelector('pre').textContent;
     const install = installBlock.querySelector('pre').textContent;
     for (const command of [dryRun, install]) {
-      expect(command).toContain('.\\scripts\\install-agent.ps1');
+      expect(command.startsWith(WINDOWS_INSTALLER)).toBe(true);
       expect(command).toContain('--api-url');
       expect(command).toContain("--workspace-id 'ws-1'");
       expect(command).toContain('--trust-store');
-      expect(command).toContain('$TtSignatureVerified');
       expect(command).not.toContain('ttboot_');
     }
-    expect(dryRun).toContain('--dry-run');
-    expect(install).toContain('$TtDryRunPassed');
-    expect(install).not.toContain('--dry-run');
+    expect(dryRun).toBe(`${install} --dry-run`);
 
     fireEvent.click(screen.getByRole('button', { name: 'Linux' }));
     expect(screen.getByText(/install-agent\.sh/)).toBeInTheDocument();
@@ -492,7 +478,7 @@ describe('DeployAgentModal', () => {
     ).toBeInTheDocument();
   });
 
-  it('hides the contact group selector once downtime alerts are unchecked, and sends the unchecked state', async () => {
+  it('keeps the contact groups for discovered certificates when downtime alerts are off', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     createBootstrapTokenMock.mockResolvedValue({
       token: { id: 'bt-1', name: 'dc1-edge' },
@@ -504,7 +490,13 @@ describe('DeployAgentModal', () => {
     fireEvent.click(
       screen.getByRole('checkbox', { name: 'Agent downtime alerts' })
     );
-    expect(screen.queryByText('Contact groups')).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Contact groups' })
+    );
+    fireEvent.pointerDown(await screen.findByText(/^Security$/));
+    expect(
+      screen.getByText(/New certificates this agent discovers start with/)
+    ).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/^Name/), {
       target: { value: 'dc1-edge' },
@@ -518,6 +510,7 @@ describe('DeployAgentModal', () => {
     });
     const [, payload] = createBootstrapTokenMock.mock.calls[0];
     expect(payload.downtimeAlertsEnabled).toBe(false);
+    expect(payload.contactGroupIds).toEqual(['g2']);
   });
 
   it('sends the explicitly selected contact group ids', async () => {

@@ -27,6 +27,7 @@ Ordinary hosted Windows/Linux, API/PostgreSQL, browser, local ACME/DNS and kind 
 | `certops-enterprise-adcs-qualification` | `windows_package`: `generic` (default) or `bundled` |
 | `certops-windows-fixed-root`, `certops-windows-published-baseline`, `certops-windows-arm64-agent`, `windows-agent-release-signing` | Generic only |
 | `ci` with `native_windows_bundle` | Bundled: install, restart, repair and uninstall |
+| `windows-agent-bundled-acme-iis` | Bundled: unsigned by default, signed with an identity from `main` |
 | `windows-agent-bundled-qualification` | Bundled and signed |
 
 The generic package uses the Node.js installed on the server. The bundled package includes its own. Artifacts of the bundled package end in `-bundled`, and release collection ignores their reports. These reports list the scenarios that this package does not support, such as the upgrade from v0.21.1, as not applicable. An unsigned package never qualifies a release.
@@ -37,6 +38,7 @@ The generic package uses the Node.js installed on the server. The bundled packag
 - [Supporting database runner](../../../scripts/certops-integration-qualification.js): exact named integration groups and bounded reporting.
 - [Windows qualification sources](../../../packages/agent/scripts/host) and [E2E helpers](../../../tests/e2e/helpers): host fixtures, safety boundaries and cleanup.
 - [Native and browser E2E tests](../../../tests/e2e): public API, installed agents, independent TLS and UI journeys.
+- [Installed issuer revocation](../../../tests/e2e/issuer-revocation-installed.js): the Linux agent archive against a disposable ACME CA with signed OCSP and CRL status. Dispatch `ci.yml` with `native_issuer_revocation` and `expected_sha`.
 - [Distribution guide](qualification/distribution/README.md): shared disposable lab operation; scenario details are beside its tests.
 - [AD CS lab guide](../../../infra/certops-adcs/README.md): protected environment setup, ownership and independent TTL cleanup.
 - [Release collector](../../../scripts/certops-release-qualification.js) and [skip mapper](../../../scripts/certops-skip-qualification.js): evidence validation and inventory maintenance.

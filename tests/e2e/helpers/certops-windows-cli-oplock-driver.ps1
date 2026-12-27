@@ -66,16 +66,23 @@ public static class CliOplockNative {
 }
 public sealed class CliSourceOplock:IDisposable {
  private SafeFileHandle file; private IntPtr overlap; private ManualResetEvent signal;
- public CliSourceOplock(string path) {
+ public CliSourceOplock(string path):this(path,0){}
+ public CliSourceOplock(string path,int retryMilliseconds) {
   try {
    signal=new ManualResetEvent(false);
    file=CliOplockNative.CreateFile(path,0x80000000,7,IntPtr.Zero,3,0x40000000,IntPtr.Zero);
    if(file.IsInvalid)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
    var value=new CliOplockNative.Overlap();value.Event=signal.SafeWaitHandle.DangerousGetHandle();
    overlap=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(CliOplockNative.Overlap)));Marshal.StructureToPtr(value,overlap,false);
-   uint bytes;bool completed=CliOplockNative.DeviceIoControl(file,0x00090000,IntPtr.Zero,0,IntPtr.Zero,0,out bytes,overlap);
-   int error=Marshal.GetLastWin32Error();
-   if(completed||error!=997)throw new InvalidOperationException("OPLOCK_CAPABILITY_UNAVAILABLE:"+error);
+   var until=DateTime.UtcNow.AddMilliseconds(retryMilliseconds);
+   while(true){
+    uint bytes;bool completed=CliOplockNative.DeviceIoControl(file,0x00090000,IntPtr.Zero,0,IntPtr.Zero,0,out bytes,overlap);
+    int error=Marshal.GetLastWin32Error();
+    if(!completed&&error==997)break;
+    // 300: the oplock is not granted while another handle is still open.
+    if(completed||error!=300||DateTime.UtcNow>=until)throw new InvalidOperationException("OPLOCK_CAPABILITY_UNAVAILABLE:"+error);
+    Thread.Sleep(1);
+   }
   } catch { Dispose();throw; }
  }
  public bool Broken(int milliseconds){return signal.WaitOne(milliseconds);}
@@ -118,9 +125,18 @@ try {
   $installerProcess=$candidateProcess;$candidateProcess=$null
  }finally{if($candidateProcess){$candidateProcess.Dispose()}}
  Receipt 'registered.json' @{token=$Token;installerPid=$identity.pid;phase='registered-before-product-invocation'}
- $until=[DateTime]::UtcNow.AddSeconds(60)
- while(!$oplock.Broken(50)){Assert-Owner;if(Test-Path -LiteralPath (Join-Path $protocol 'cancel')){throw 'Oplock cancelled'};if([DateTime]::UtcNow -ge $until){throw 'Actual source-file open never broke the granted oplock'}}
  $staging=Join-Path $root "app.staging.$($identity.pid)";$previous=Join-Path $root "app.previous.$($identity.pid)"
+ # The installer reads every source file before it creates its staging directory.
+ # That read also breaks the oplock, and its reader waits here, so staging is
+ # still absent. Let it finish, then hold the file again for the actual copy.
+ $until=[DateTime]::UtcNow.AddSeconds(120)
+ while($true){
+  while(!$oplock.Broken(50)){Assert-Owner;if(Test-Path -LiteralPath (Join-Path $protocol 'cancel')){throw 'Oplock cancelled'};if([DateTime]::UtcNow -ge $until){throw 'Actual source-file open never broke the granted oplock'}}
+  if(Test-Path -LiteralPath $staging){break}
+  $oplock.Dispose();$oplock=$null
+  # No owner check in between: it takes seconds on a busy host.
+  $oplock=New-Object CliSourceOplock($source,10000)
+ }
  if(!(Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $previous)){throw 'Oplock broke outside actual staging copy; refusing race-based qualification'}
  if(((Get-Item -LiteralPath $staging -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked actual staging directory refused'}
  $stagingId=[CliOplockNative]::Identity($staging)
@@ -130,7 +146,7 @@ try {
  Receipt 'held.json' @{token=$Token;installerPid=$identity.pid;phase='copy-blocked-staging-held';originalId=$originalId;stagingId=$stagingId;shareMask=3}
  Signal 'resume-copy'
  $oplock.Dispose();$oplock=$null
- $until=[DateTime]::UtcNow.AddSeconds(60)
+ $until=[DateTime]::UtcNow.AddSeconds(120)
  while($observer.Events.Count -lt 2 -and [DateTime]::UtcNow -lt $until){Assert-Owner;Start-Sleep -Milliseconds 20}
  $events=@($observer.Events.ToArray());$previousLeaf="app.previous.$($identity.pid)"
  if($observer.Failed -or $events.Count -ne 2 -or $events[0][0] -ne 'app' -or $events[0][1] -ne $previousLeaf -or $events[1][0] -ne $previousLeaf -or $events[1][1] -ne 'app'){throw 'Actual CLI did not emit exact ordered predecessor move/restoration'}

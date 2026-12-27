@@ -33,7 +33,7 @@ if (-not $UnsignedTest) {
     $assetNames.receipt = 'windows-bundle-authenticode.json'
 }
 
-# Present in every TokenTimer signing certificate, and published in verify-archive.md.
+# Present in every TokenTimer signing certificate, and expected by verify-agent.ps1.
 $publisherId = '1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959730'
 
 function Get-Sha256([string]$Path) {

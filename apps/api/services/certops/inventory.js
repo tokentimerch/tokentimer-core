@@ -13,15 +13,22 @@ const {
   classifyCertificateSecurity,
   observedRevocationPrioritySql,
   retainObservedRevocationOnUnverifiedGoodSql,
+  retainedRevocationWithLatestPolicySql,
 } = require("./certificateSecurity");
+const { publicObservedRevocation } = require("./observedRevocationDiagnostics");
 const {
   CERT_RENEWAL_FAILED_ALERT_PREFIX,
   RETIRED_CERT_UNSENT_ALERT_STATUSES,
   TOKEN_EXPIRY_ALERT_PREFIX,
 } = require("../../src/shared/retiredCertificateAlerts");
 const {
+  loadAssignedGroupIds,
   replaceAssetContactGroups,
 } = require("../../src/shared/replaceAssetContactGroups");
+const {
+  getWebhookNames,
+  unionContactIds,
+} = require("../../src/shared/contactGroups");
 
 const CERTOPS_CERTIFICATE_NOT_FOUND = "CERTOPS_CERTIFICATE_NOT_FOUND";
 const CERTOPS_CERTIFICATE_RETIRE_REASON_INVALID =
@@ -209,7 +216,9 @@ function certificateDomainsFor(certificate) {
   }
   const commonName =
     typeof certificate.commonName === "string" ? certificate.commonName.trim() : "";
-  if (commonName) domains.push(commonName);
+  // Discovery may use an organization or fingerprint label when the certificate
+  // has no name. That label can be displayed but never identifies a domain.
+  if (commonName && certificate.commonNameIsDisplayLabel !== true) domains.push(commonName);
   return Array.from(new Set(domains));
 }
 
@@ -383,7 +392,7 @@ function toInventoryRecord(row) {
     workspaceId: row.workspace_id,
     identityId: row.identity_id || null,
     lifecycleStatus: row.lifecycle_status || null,
-    observedRevocation: row.observed_revocation || null,
+    observedRevocation: publicObservedRevocation(row.observed_revocation),
     securityStatus: classifyCertificateSecurity({
       observedRevocation: row.observed_revocation,
       lifecycleStatus: row.lifecycle_status,
@@ -450,7 +459,7 @@ function toInstanceRecord(row) {
     observedNotAfter: dateToIso(row.observed_not_after),
     deploymentReference: row.deployment_reference,
     observedAt: dateToIso(row.observed_at),
-    observedRevocation: row.public_metadata?.observedRevocation || null,
+    observedRevocation: publicObservedRevocation(row.public_metadata?.observedRevocation),
     createdAt: dateToIso(row.created_at),
     updatedAt: dateToIso(row.updated_at),
     // Present only when the query joined certificate_targets (both list
@@ -717,7 +726,10 @@ async function existingManagedCertificateForToken(client, certificate, options) 
 async function findManagedCertificateBySourceRef(client, { workspaceId, source, sourceRef }) {
   if (!sourceRef) return null;
   const result = await client.query(
-    `SELECT id, token_id
+    `SELECT id, token_id, fingerprint_sha256, subject, subject_alt_names,
+            CASE WHEN common_name = name
+                   AND common_name = public_metadata #>> '{controllerObservation,targetHost}'
+                 THEN common_name END AS discovery_host_label
        FROM managed_certificates
       WHERE workspace_id = $1
         AND source = $2
@@ -726,6 +738,30 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
     [workspaceId, source, sourceRef],
   );
   return result.rows[0] || null;
+}
+
+// Repair generated metadata on a confirmed repeat observation of an unnamed certificate.
+async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
+  await client.query(
+    `UPDATE certops_certificate_identities SET common_name = $4
+      WHERE workspace_id = $1 AND fingerprint_sha256 = $2 AND common_name = $3
+        AND lifecycle_status = 'active'`,
+    [record.workspaceId, record.fingerprintSha256, host, record.commonName],
+  );
+  await client.query(
+    `UPDATE tokens t SET name = $5, location = NULL, notes = $6,
+                        domains = CASE WHEN t.domains = ARRAY[$3::text]
+                                       THEN ARRAY[]::text[] ELSE t.domains END
+      WHERE t.workspace_id = $1 AND t.id = $2 AND t.type = 'ssl_cert'
+        AND t.user_id IS NULL AND t.created_by IS NULL
+        AND t.name = $3 AND t.location = $3 AND t.notes = $4
+        AND NOT EXISTS (
+          SELECT 1 FROM managed_certificates other
+           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $7
+        )`,
+    [record.workspaceId, record.tokenId, host, certOpsTokenNotes(record, [host], sourceLabel),
+      tokenNameFor(record), certOpsTokenNotes(record, [], sourceLabel), record.id],
+  );
 }
 
 // Correlation key recorded at issuance (and by filesystem discovery) so a
@@ -784,6 +820,82 @@ async function existingCertOpsToken(client, certificate, options, domains) {
     [options.workspaceId, expiration, certificate.issuer || null, domains],
   );
   return byShape.rows[0] || null;
+}
+
+/**
+ * Groups that still have somebody to alert: a contact of the workspace with an
+ * address for its channel, or a webhook of the workspace. Alerting switches such
+ * as email_alerts_enabled are the operator's choice, so they play no part here.
+ */
+async function groupsWithRecipient(client, { workspaceId, groups, webhooks }) {
+  const contactIds = [
+    ...unionContactIds(groups, "email_contact_ids"),
+    ...unionContactIds(groups, "whatsapp_contact_ids"),
+  ].map((id) => String(id).toLowerCase());
+  const contacts =
+    contactIds.length > 0
+      ? await client.query(
+          `SELECT id::text AS id,
+                  COALESCE(BTRIM(details->>'email'), '') <> '' AS email,
+                  COALESCE(BTRIM(phone_e164), '') <> '' AS whatsapp
+             FROM workspace_contacts
+            WHERE workspace_id = $1 AND id::text = ANY($2::text[])`,
+          [workspaceId, contactIds],
+        )
+      : { rows: [] };
+  const idsWith = (channel) =>
+    new Set(contacts.rows.filter((row) => row[channel]).map((row) => row.id));
+  const emailIds = idsWith("email");
+  const whatsappIds = idsWith("whatsapp");
+  const webhookNames = new Set(
+    (Array.isArray(webhooks) ? webhooks : [])
+      .map((webhook) => String(webhook?.name || "").trim())
+      .filter(Boolean),
+  );
+  const listed = (ids, known) =>
+    Array.isArray(ids) && ids.some((id) => known.has(String(id).toLowerCase()));
+  return groups.filter(
+    (group) =>
+      listed(group.email_contact_ids, emailIds) ||
+      listed(group.whatsapp_contact_ids, whatsappIds) ||
+      getWebhookNames(group).some((name) => webhookNames.has(name)),
+  );
+}
+
+/**
+ * Contact groups a token takes from the agent that first reported its
+ * certificate. Membership is read from the database for the authenticated agent
+ * row, never from the observation. Groups that were deleted from the workspace,
+ * or that have no recipient left, are left out: with one of them the certificate
+ * would alert nobody. An empty result means the workspace default.
+ *
+ * Contact groups are JSONB entries without a foreign key. The share lock makes a
+ * concurrent settings change wait for this transaction, so its cleanup of
+ * deleted groups also sees the memberships written here.
+ */
+async function contactGroupIdsFromAgent(client, { workspaceId, agentRowId }) {
+  const assignedIds = await loadAssignedGroupIds({
+    client,
+    kind: "agent",
+    assetId: agentRowId,
+    workspaceId,
+  });
+  if (assignedIds.length === 0) return [];
+
+  const settings = await client.query(
+    "SELECT contact_groups, webhook_urls FROM workspace_settings WHERE workspace_id = $1 FOR SHARE",
+    [workspaceId],
+  );
+  const groups = settings.rows[0]?.contact_groups;
+  const usable = await groupsWithRecipient(client, {
+    workspaceId,
+    groups: (Array.isArray(groups) ? groups : []).filter(
+      (group) => group?.id != null && assignedIds.includes(String(group.id)),
+    ),
+    webhooks: settings.rows[0]?.webhook_urls,
+  });
+  const usableIds = new Set(usable.map((group) => String(group.id)));
+  return assignedIds.filter((id) => usableIds.has(id));
 }
 
 async function ensureManagedCertificateToken(
@@ -850,18 +962,26 @@ async function ensureManagedCertificateToken(
   );
   const tokenId = token.rows[0].id;
   if (options.workspaceId) {
+    // Only a token inserted here takes the agent's groups. Every reuse path
+    // above returned earlier and keeps the routing already on the token.
+    const contactGroupIds = options.contactGroupsFromAgentRowId
+      ? await contactGroupIdsFromAgent(client, {
+          workspaceId: options.workspaceId,
+          agentRowId: options.contactGroupsFromAgentRowId,
+        })
+      : [];
     await replaceAssetContactGroups({
       client,
       kind: "token",
       assetId: tokenId,
       workspaceId: options.workspaceId,
-      ids: [],
+      ids: contactGroupIds,
     });
   }
   return tokenId;
 }
 
-async function syncAcceptedCertificateToken(client, row) {
+async function syncAcceptedCertificateToken(client, row, submittedCertificate) {
   const record = toInventoryRecord(row);
   if (record?.tokenId && record.fingerprintSha256 && record.notAfter &&
       !isRetiredCertificateStatus(record.status)) {
@@ -871,7 +991,12 @@ async function syncAcceptedCertificateToken(client, row) {
       client,
       workspaceId: record.workspaceId,
       tokenId: record.tokenId,
-      certificate: { ...record, subject: row.subject },
+      certificate: {
+        ...record,
+        subject: row.subject,
+        commonNameIsDisplayLabel: submittedCertificate.commonNameIsDisplayLabel === true &&
+          fingerprintSha256For(submittedCertificate) === record.fingerprintSha256,
+      },
     });
   }
   return record;
@@ -984,7 +1109,7 @@ async function upsertManagedCertificate(client, certificate, options, chainIndex
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1075,7 +1200,7 @@ async function refreshManagedCertificateById(
       CERTOPS_CERTIFICATE_NOT_FOUND,
     );
   }
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1216,7 +1341,7 @@ async function upsertManagedCertificateByMonitorSource(
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 // Only these two sources are ever produced by the agent-observation pipeline
@@ -1356,7 +1481,10 @@ async function upsertAgentFilesystemInstance(client, options) {
            "certificate_instances.public_metadata->'observedRevocation'",
            "EXCLUDED.public_metadata->'observedRevocation'",
          )}
-           THEN jsonb_build_object('observedRevocation', certificate_instances.public_metadata->'observedRevocation')
+           THEN jsonb_build_object('observedRevocation', ${retainedRevocationWithLatestPolicySql(
+             "certificate_instances.public_metadata->'observedRevocation'",
+             "EXCLUDED.public_metadata->'observedRevocation'",
+           )})
          WHEN certificate_instances.public_metadata ? 'observedRevocation'
           AND (
             ( certificate_instances.public_metadata->'observedRevocation' ? 'revision' AND EXCLUDED.public_metadata->'observedRevocation' ? 'revision'
@@ -1539,6 +1667,18 @@ const MANAGED_CERTIFICATE_LIST_FROM = `
        LEFT JOIN certificate_profiles cp
          ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id`;
 
+const KEY_MODE_SORT = `CASE mc.key_mode
+    WHEN 'agent-local' THEN 'Agent-local'
+    WHEN 'proxy-agent-local' THEN 'Proxy agent-local'
+    WHEN 'cert-manager-managed' THEN 'cert-manager (Kubernetes)'
+    WHEN 'appliance-managed' THEN 'Appliance'
+    WHEN 'hsm-managed' THEN 'HSM'
+    WHEN 'vault-managed' THEN 'Vault'
+    WHEN 'os-store-managed' THEN 'OS store'
+    WHEN 'external-unknown' THEN 'External (unknown)'
+    ELSE COALESCE(mc.key_mode, 'Not recorded')
+    END`;
+
 const MANAGED_CERTIFICATE_SORTS = Object.freeze({
   certificate:
     "COALESCE(NULLIF(mc.common_name, ''), NULLIF((mc.subject_alt_names)[1], ''), NULLIF(mc.source_ref, ''), mc.id::text)",
@@ -1551,17 +1691,7 @@ const MANAGED_CERTIFICATE_SORTS = Object.freeze({
           THEN LEFT(mc.key_reference, 45) || '...'
         ELSE mc.key_reference
       END
-    ELSE CASE mc.key_mode
-    WHEN 'agent-local' THEN 'Agent-local'
-    WHEN 'proxy-agent-local' THEN 'Proxy agent-local'
-    WHEN 'cert-manager-managed' THEN 'cert-manager (Kubernetes)'
-    WHEN 'appliance-managed' THEN 'Appliance'
-    WHEN 'hsm-managed' THEN 'HSM'
-    WHEN 'vault-managed' THEN 'Vault'
-    WHEN 'os-store-managed' THEN 'OS store'
-    WHEN 'external-unknown' THEN 'External (unknown)'
-    ELSE COALESCE(mc.key_mode, 'Not recorded')
-    END
+    ELSE ${KEY_MODE_SORT}
   END`,
   source: `CASE mc.source
     WHEN 'manual' THEN 'Manual'
@@ -1579,6 +1709,13 @@ const MANAGED_CERTIFICATE_SORTS = Object.freeze({
   END`,
 });
 
+const VIEWER_CERTIFICATE_SORTS = Object.freeze({
+  ...MANAGED_CERTIFICATE_SORTS,
+  certificate:
+    "COALESCE(NULLIF(mc.common_name, ''), NULLIF((mc.subject_alt_names)[1], ''), mc.id::text)",
+  keyLocality: KEY_MODE_SORT,
+});
+
 async function listManagedCertificates(options = {}) {
   const db = options.client || pool;
   const normalizedLimit = normalizeLimit(options.limit);
@@ -1587,7 +1724,7 @@ async function listManagedCertificates(options = {}) {
   const orderBy = resolveListSort({
     sort: options.sort,
     direction: options.direction,
-    allowlist: MANAGED_CERTIFICATE_SORTS,
+    allowlist: options.canReadTopology === true ? MANAGED_CERTIFICATE_SORTS : VIEWER_CERTIFICATE_SORTS,
     defaultOrderBy:
       "mc.not_after ASC NULLS LAST, mc.created_at DESC, mc.id ASC",
     tieBreaker: "mc.id ASC",
@@ -2018,8 +2155,14 @@ async function linkReconciledCertificateToken({
       [workspaceId, tokenId, certificateId],
     );
     if (shared.rows.length) {
+      // The endpoint keeps its observed certificate. Preserve operator routing
+      // on the replacement without changing the endpoint's assignments.
+      const ids = await loadAssignedGroupIds({ client, workspaceId, kind: "token", assetId: tokenId });
       tokenId = await ensureManagedCertificateToken(client, certificate,
         { workspaceId, createdBy, tokenNotesSourceLabel: "agent issuance", forceNewToken: true }, null);
+      if (ids.length) {
+        await replaceAssetContactGroups({ client, workspaceId, kind: "token", assetId: tokenId, ids });
+      }
     }
   }
 
@@ -2063,6 +2206,7 @@ module.exports = {
   ensureManagedCertificateToken,
   findManagedCertificateByDeployedPath,
   findManagedCertificateBySourceRef,
+  refreshDiscoveryLabel,
   fingerprintsFromCertificates,
   getManagedCertificate,
   importPublicCertificates,

@@ -13,7 +13,7 @@
  * names, email addresses, credentials or connection settings.
  *
  * Usage, inside the API container:
- * node /app/apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
+ * node apps/api/scripts/workspace-access-report.js [--inactive-days <days>]
  */
 
 const { pool } = require("../db/database");
@@ -204,10 +204,11 @@ async function describeSystemAdmins(client, schema) {
 // accepted invitation. The audit trail separates the two while it is retained.
 async function findManagersWithoutRecordedOrigin(client, schema) {
   const { rows } = await client.query(
-    `WITH accepted AS MATERIALIZED (
-       SELECT DISTINCT workspace_id, subject_user_id
+    `WITH latest_invitation_or_removal AS MATERIALIZED (
+       SELECT DISTINCT ON (workspace_id, subject_user_id) workspace_id, subject_user_id, action
          FROM audit_events
-        WHERE action = 'WORKSPACE_MEMBERSHIP_ACCEPTED'
+        WHERE action IN ('WORKSPACE_MEMBERSHIP_ACCEPTED', 'MEMBER_REMOVED')
+        ORDER BY workspace_id, subject_user_id, occurred_at DESC, id DESC
      )
      SELECT m.user_id, COALESCE(u.is_admin, FALSE) AS is_system_admin,
             COUNT(*)::int AS workspace_count,
@@ -218,8 +219,9 @@ async function findManagersWithoutRecordedOrigin(client, schema) {
         AND m.invited_by IS NULL
         ${schema.membershipSource ? "AND m.source = 'manual'" : ""}
         AND NOT EXISTS (
-          SELECT 1 FROM accepted a
+          SELECT 1 FROM latest_invitation_or_removal a
            WHERE a.workspace_id = m.workspace_id
+             AND a.action = 'WORKSPACE_MEMBERSHIP_ACCEPTED'
              AND a.subject_user_id = m.user_id)
       GROUP BY m.user_id, u.is_admin
       ORDER BY m.user_id`,
@@ -275,7 +277,10 @@ async function findConnectionsUsingCreatorAccess(client) {
     `SELECT c.id AS connection_id, c.workspace_id, c.user_id, c.role_ceiling
        FROM operator_connections c
        JOIN workspaces w ON w.id = c.workspace_id AND w.created_by = c.user_id
+       JOIN users u ON u.id = c.user_id
       WHERE c.status = 'active'
+        AND u.email NOT LIKE '%@example.invalid'
+        AND u.display_name IS DISTINCT FROM 'Deleted Account'
         AND (c.expires_at IS NULL OR c.expires_at > NOW())
         AND NOT EXISTS (
           SELECT 1 FROM workspace_memberships m
@@ -352,6 +357,8 @@ async function collectReport(client, { inactiveDays = DEFAULT_INACTIVE_DAYS } = 
 async function runReport(database, options) {
   const client = await database.connect();
   let releaseError;
+  const onError = (error) => { releaseError = error; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '60s'");
@@ -363,6 +370,7 @@ async function runReport(database, options) {
     } catch (error) {
       releaseError = error;
     }
+    client.off("error", onError);
     client.release(releaseError);
   }
 }

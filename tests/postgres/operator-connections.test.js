@@ -82,6 +82,31 @@ describe("operator connections on PostgreSQL", { concurrency: false }, () => {
     await member(viewer, workspaceId, "viewer");
   });
 
+  it("leaves the membership unlocked when a role change owns the workspace", async () => {
+    const { connection } = await create();
+    const change = await pool.connect();
+    const writer = await pool.connect();
+    try {
+      await change.query("BEGIN");
+      await writer.query("BEGIN");
+      await change.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      const locked = await connections.lockConnectionAuthority({
+        client: writer, connectionId: connection.id, skipLocked: true,
+      });
+      assert.equal(locked.valid, false);
+      const member = await change.query(
+        "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
+        [workspaceId, manager],
+      );
+      assert.equal(member.rows[0].role, "workspace_manager");
+    } finally {
+      await writer.query("ROLLBACK");
+      await change.query("ROLLBACK");
+      writer.release();
+      change.release();
+    }
+  });
+
   it("stores only a hash, and returns the credential exactly once", async () => {
     const { connection, plaintextCredential } = await create();
     assert.match(plaintextCredential, /^ttopc_[a-f0-9]{16}_[a-f0-9]{64}$/);
@@ -134,6 +159,59 @@ describe("operator connections on PostgreSQL", { concurrency: false }, () => {
     const { plaintextCredential } = await create();
     await pool.query("DELETE FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2", [manager, workspaceId]);
     assert.equal((await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid, false);
+  });
+
+  it("refuses legacy connections and new grants for an anonymized creator", async () => {
+    const userId = await createUser("former");
+    const workspaceId = await createWorkspace(userId);
+    const options = { userId, workspaceId, noExpiry: true };
+    const { connection, plaintextCredential } = await create(options);
+    await pool.query(
+      "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+      [userId, `deleted+${userId}@example.invalid`],
+    );
+    assert.equal((await connections.authenticateCredential({ rawCredential: plaintextCredential })).valid, false);
+    assert.equal((await connections.authenticateConnectionId({ connectionId: connection.id })).valid, false);
+    await assert.rejects(create(options), { code: connections.CONNECTION_FORBIDDEN });
+    const report = await require("../../apps/api/scripts/workspace-access-report").collectReport(pool);
+    assert.equal(report.connections_using_creator_access.some(row => row.connection_id === connection.id), false);
+    const listed = await connections.listConnections({ workspaceId });
+    assert.equal(listed[0].status, "revoked");
+    assert.equal((await connections.getConnection({ workspaceId, connectionId: connection.id })).status, "revoked");
+  });
+
+  it("checks for account deletion before inserting a pending creation", async () => {
+    const userId = await createUser("departing");
+    const workspaceId = await createWorkspace(owner);
+    await member(userId, workspaceId, "workspace_manager");
+    const deletion = await pool.connect();
+    try {
+      await deletion.query("BEGIN");
+      await deletion.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      await deletion.query(
+        "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+        [userId, `deleted+${userId}@example.invalid`],
+      );
+      await deletion.query("DELETE FROM workspace_memberships WHERE user_id = $1", [userId]);
+      const pending = create({ userId, workspaceId });
+      const rejected = assert.rejects(pending, { code: connections.CONNECTION_FORBIDDEN });
+      const pid = (await deletion.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const blockers = await pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid],
+        );
+        if (blockers.rowCount) break;
+        if (attempt === 99) assert.fail("connection creation did not wait for the account");
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await deletion.query("COMMIT");
+      await rejected;
+    } finally {
+      await deletion.query("ROLLBACK");
+      deletion.release();
+    }
+    const count = await pool.query("SELECT 1 FROM operator_connections WHERE user_id = $1", [userId]);
+    assert.equal(count.rowCount, 0);
   });
 
   it("honors the implicit workspace-owner rule and nothing broader", async () => {

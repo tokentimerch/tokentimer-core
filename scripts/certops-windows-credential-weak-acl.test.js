@@ -111,12 +111,13 @@ test("bounded control reader refuses oversized files and holders inherit no unre
         Path: "public-path",
         SystemRoot: "C:\\Windows",
         TEMP: "owned",
+        PSModuleAnalysisCachePath: "cache",
         PSModulePath: "foreign",
         GITHUB_TOKEN: "secret",
         DATABASE_URL: "secret",
         CERTOPS_ADCS_OFFICER_PASSWORD: "secret",
       }),
-      { Path: "public-path", SystemRoot: "C:\\Windows", TEMP: "owned" },
+      { Path: "public-path", SystemRoot: "C:\\Windows", TEMP: "owned", PSModuleAnalysisCachePath: "cache" },
     );
   } finally {
     fs.rmSync(root, { recursive: true });

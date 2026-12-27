@@ -21,6 +21,7 @@ const acmeHints = [
  ["dns-path", /dns_certops: CERTOPS_DNS_HOOK is unset/],
  ["dns-input", /certops-dns-hook: (?:CERTBOT_DOMAIN|CERTBOT_VALIDATION|no dnsProviders section|no zoneProviderMap entry)/],
  ["dns-client", /certops-dns-hook: (?:fatal error|unknown mode)/],
+ ["dns-lock", /dns: timed out after \d+ ms waiting for lock/],
  ["dns-add", /Error adding TXT record/],
  ["dns-module", /MODULE_NOT_FOUND|Cannot find module/],
  ["dns-file", /ENOENT|no such file or directory/i],

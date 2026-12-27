@@ -20,12 +20,17 @@ jobs arrives as `policy.checked` items; execution steps report
   obtain support for the affected recovery path rather than editing database
   flags or deleting local journals. This is not a policy rejection.
 
+  For shared certificates in the Windows Certificate Store without IIS,
+  follow [Recover a consumer](../../wildcard-vault-operations.md#recover-a-consumer).
+
   For Windows ACME store jobs, open the job details and choose **Recover on
   original agent** after entering a reason and acknowledging uncertainty.
   Keep that agent and its protected state in place. If the continuation verifies
   the installation, the historical job details identify the resolving job.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
+  If **Recover on original agent** is unavailable, preserve the agent journal,
+  original CA order and local key. Contact support before requesting a replacement.
 
 ## Dispatch and policy
 
@@ -71,6 +76,23 @@ jobs arrives as `policy.checked` items; execution steps report
 
 ## Delivery and service errors
 
+- **`could not verify the live endpoint` or `fingerprint mismatch`**: check the
+  service on the agent's configured verification host and port. A connection
+  refusal, timeout, TLS error or missing peer certificate means no fingerprint
+  was available. A mismatch means a different certificate was served.
+  `default site:` identifies the check without SNI. If the job shows a name
+  starting with `tokentimer-probe.` and the server requires a configured name,
+  use the exact hostname in the [deployment check](../execution.md#renewal-execution-chain).
+- **`could not read a valid certificate from the deployed file`**: check that
+  the agent can read the deployed PEM after reload. Check the rollback
+  evidence and [recover the job](../operations.md#recover-a-failed-job) before
+  retrying.
+
+- **`acme step failed` with "the command was killed (SIGKILL) before it
+  finished"**: something stopped the ACME client, usually the memory limit of
+  the Linux service. The agent itself keeps running. [Find the cause and raise
+  the limit](../linux/installer.md#memory-limit) if needed, then
+  [recover the job](../operations.md#recover-a-failed-job).
 - **The agent ran a job to completion but the control plane never shows a
   result**: the result is most likely still sitting in the local outbox
   (`<configDir>/outbox/`), retrying delivery with backoff and jitter. Check

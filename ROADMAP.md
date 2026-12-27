@@ -47,9 +47,11 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
-  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
-  remain open.
+  The [accepted ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. The next increment binds a signed revocation request
+  to the original Certbot issuance, records the CA submission and confirms it
+  with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
+  Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Correlate provider scan and import requests with the Run ID and show recovery
@@ -125,8 +127,9 @@ does not promise a version or add a v1.0.0 gate.
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
-  The generic archive uses system Node.js. Its signature receipt and signed
-  inventory are part of [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
+  The generic archive uses system Node.js. Its signature receipt, signed
+  inventory and signed verification script are part of
+  [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
   persistent readiness, safe diagnostics, verified recipes and contributor

@@ -586,7 +586,21 @@ export function useCertOpsForToken(tokenId, preferredCertificateId = null) {
     };
   }, [workspaceId, tokenId, selectedId, enabled, scope]);
 
+  // Updates the shown certificate in place. The first load clears it instead,
+  // which would close what the operator has open.
+  const refresh = () => {
+    invalidateCertOpsInventoryCache(workspaceId);
+    return getManagedCertificatesForToken(workspaceId, tokenId)
+      .then(linked =>
+        setCertificate(
+          current => linked.find(item => item.id === current?.id) || current
+        )
+      )
+      .catch(() => {});
+  };
+
   return {
+    refresh,
     enabled,
     certificate: loadedScope === scope ? certificate : null,
     certificates: loadedScope === scope ? certificates : [],

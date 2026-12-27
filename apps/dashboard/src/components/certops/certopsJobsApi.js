@@ -34,6 +34,8 @@ export const CERTOPS_JOB_OPERATIONS = [
   'reconcile-from-store',
   'reload',
   'revoke',
+  'revoke-from-issuer',
+  'verify-issuer-revocation',
   'noop',
   'protocol_smoke',
   'distribute-trust',

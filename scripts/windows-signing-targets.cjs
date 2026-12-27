@@ -86,6 +86,16 @@ function collect(root, architecture) {
   return owned.map(name => path.join(root, ...name.split("/")));
 }
 
+// The optional script that the release publishes beside the package.
+function standaloneScript(file, root) {
+  if (!file) return [];
+  const resolved = path.resolve(file);
+  const info = fs.lstatSync(resolved, { throwIfNoEntry: false });
+  if (!path.isAbsolute(file) || /[\r\n,]/.test(file) || !/\.ps1$/i.test(resolved) || resolved.startsWith(root + path.sep) ||
+    !info?.isFile() || info.nlink !== 1) throw new Error("Invalid standalone script");
+  return [resolved];
+}
+
 if (require.main === module) {
   try {
     const root = process.env.TT_SIGNING_PACKAGE_ROOT;
@@ -94,7 +104,8 @@ if (require.main === module) {
     if (!root || /[\r\n,]/.test(root) || !output) throw new Error("Signing stage unavailable");
     const eku = process.env.TT_SIGNING_PROFILE_EKU || "";
     if (!/^1\.3\.6\.1\.4\.1\.311\.97\.(?:[0-9]+\.){2,}[0-9]+$/.test(eku) || /^1\.3\.6\.1\.4\.1\.311\.97\.1\.(?:0|3\.1|4\.1)(?:\.|$)/.test(eku) || !/^[a-f0-9]{64}$/.test(process.env.TT_SIGNING_ISSUER_SHA256 || "")) throw new Error("Independent Public Trust profile and issuer pins are required");
-    const files = collect(path.resolve(root), architecture);
+    const files = [...collect(path.resolve(root), architecture),
+      ...standaloneScript(process.env.TT_SIGNING_STANDALONE_SCRIPT, path.resolve(root))];
     let nodeHash = "";
     if (architecture !== "generic") {
       const runtime = path.join(root, "runtime", architecture, "node.exe");
