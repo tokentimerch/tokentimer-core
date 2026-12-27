@@ -878,7 +878,7 @@ async function storeOnlyModel(t) {
   return { ...f, store, options };
 }
 
-for (const deployedBefore of [false, true]) test(`Store-only failed import without effect restores the ${deployedBefore ? "previous" : "empty"} state`, async t => {
+for (const deployedBefore of [false, true]) test(`Store-only failed import retains its own proof ${deployedBefore ? "after a prior deployment" : "on the first deployment"}`, async t => {
   const f = await storeOnlyModel(t);
   if (deployedBefore) {
     assert.equal((await executePinnedDeployment(f.options(1))).status, "succeeded");
@@ -890,9 +890,21 @@ for (const deployedBefore of [false, true]) test(`Store-only failed import witho
   assert.equal(result.status, "failed");
   assert.equal(result.errorMessage, "material_windows_import_failed");
   assert.equal(result.deploymentReceipt.installed, false);
-  assert.deepEqual(fs.existsSync(f.record) ? readRecord(f.record) : null, before);
+  const saved = readRecord(f.record);
+  assert.equal(saved.uncertain, false);
+  assert.equal(saved.installed, false);
+  assert.equal(saved.originalJobId, job.job.jobId);
+  assert.equal(saved.intentHash.length, 64);
+  if (deployedBefore) {
+    assert.ok(saved.generation > before.generation);
+    await assert.rejects(() => executePinnedDeployment(f.options(1)), { code: "material_stale_generation" });
+  }
+  const inspected = await reconcilePinnedDeployment({ ...job, originalJobId: job.job.jobId });
+  assert.equal(inspected.installed, false);
+  assert.equal(inspected.generation, job.job.materialDeployment.generation);
   f.store.ending = "imported";
-  assert.equal((await executePinnedDeployment(job)).status, "succeeded");
+  // A restart before result acknowledgement leaves the job marker in place.
+  assert.equal((await executePinnedDeployment({ ...job, recoveryOnly: true })).status, "succeeded");
   assert.equal(readRecord(f.record).uncertain, false);
 });
 
@@ -914,17 +926,68 @@ for (const [name, ending, left] of [
   }
 });
 
+test("Store-only admission failure restores the previous journal before import", async t => {
+  const f = await storeOnlyModel(t);
+  const job = f.options(2);
+  const failAdmission = () => { throw Object.assign(new Error("lease"), { code: "material_lease_unavailable" }); };
+  assert.equal((await executePinnedDeployment({ ...job, onBeforeMutation: failAdmission })).status, "failed");
+  assert.equal(fs.existsSync(f.record), false);
+  assert.equal((await executePinnedDeployment(f.options(1))).status, "succeeded");
+  const before = readRecord(f.record);
+  assert.equal((await executePinnedDeployment({ ...job, onBeforeMutation: failAdmission })).status, "failed");
+  assert.deepEqual(readRecord(f.record), before);
+});
+
+test("Store-only absence cannot replace a confirmed installation for the same job", async t => {
+  const f = await storeOnlyModel(t), job = f.options(1);
+  assert.equal((await executePinnedDeployment(job)).status, "succeeded");
+  const before = readRecord(f.record);
+  Object.assign(f.store, { certificate: false, key: false, ending: "failed" });
+  assert.equal((await executePinnedDeployment(job)).status, "failed");
+  assert.deepEqual(readRecord(f.record), before);
+  await assert.rejects(() => reconcilePinnedDeployment({ ...job, originalJobId: job.job.jobId }),
+    { code: "material_windows_verify_failed" });
+});
+
+test("Store-only preflight accepts the public connector and still checks the local policy", async t => {
+  const f = await storeOnlyModel(t), options = f.options(1);
+  const { readPublicPreflightIntent } = require("../../bin/preflight-material-binding");
+  const file = path.join(f.directory, "download.json");
+  const intent = { ...options.job.materialDeployment };
+  delete intent.workspaceId;
+  writeProtectedJson(file, intent);
+  options.job.materialDeployment = readPublicPreflightIntent(file, f.bindingId);
+  assert.equal(options.job.materialDeployment.connector, f.connectorId);
+  assert.equal((await preflightPinnedDeployment(options)).ready, true);
+  delete options.job.materialDeployment.connector;
+  assert.equal((await preflightPinnedDeployment(options)).ready, false);
+  assert.deepEqual(f.store.operations, []);
+});
+
+test("Store-only recovery does not release a previously confirmed installation that disappeared", async t => {
+  const f = await storeOnlyModel(t), job = f.options(1);
+  f.store.ending = "stopped";
+  assert.equal((await executePinnedDeployment(job)).status, "orphaned_unknown_effect");
+  assert.equal((await reconcilePinnedDeployment(job)).installed, false);
+  Object.assign(f.store, { certificate: true, key: true });
+  assert.equal((await reconcilePinnedDeployment(job)).reconciled, true);
+  assert.equal(readRecord(f.record).installed, undefined);
+  Object.assign(f.store, { certificate: false, key: false });
+  await assert.rejects(() => reconcilePinnedDeployment(job), { code: "material_windows_verify_failed" });
+});
+
 test("Store-only recovery releases a destination that received nothing", async t => {
   const f = await storeOnlyModel(t), job = f.options(2), originalJobId = job.job.jobId;
   f.store.ending = "stopped";
   assert.equal((await executePinnedDeployment(job)).status, "orphaned_unknown_effect");
-  // A recovery job reports an installed certificate, so this outcome must fail there.
   let live = false;
   const recovery = { ...job, originalJobId, checkLease: async () => { if (!live) throw Object.assign(new Error("lease"), { code: "material_lease_unavailable" }); } };
   await assert.rejects(() => reconcilePinnedDeployment(recovery), { code: "material_lease_unavailable" });
   assert.equal(readRecord(f.record).uncertain, true);
   live = true;
-  await assert.rejects(() => reconcilePinnedDeployment(recovery), { code: "material_windows_import_failed" });
+  const observed = await reconcilePinnedDeployment(recovery);
+  assert.equal(observed.installed, false);
+  assert.equal(observed.fingerprintSha256, f.bundle.fingerprintSha256);
   assert.equal(readRecord(f.record).uncertain, false);
   const released = { reconciled: true, installed: false, bindingId: f.bindingId, generation: 2 };
   assert.deepEqual(await reconcilePinnedDeployment(job), released);

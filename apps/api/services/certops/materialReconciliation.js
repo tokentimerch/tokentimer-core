@@ -57,7 +57,7 @@ async function lockedOriginal(
     fail("CERTOPS_RECONCILIATION_UNAVAILABLE");
   const binding = (
     await client.query(
-      `SELECT d.assigned_agent_id,d.authorization_revision,d.freshness_seconds,d.connector,
+      `SELECT d.assigned_agent_id,d.authorization_revision,d.freshness_seconds,d.connector,d.job_id,d.stage,
       b.state,b.assigned_agent_id AS current_agent,b.authorization_revision AS current_revision,
       r.generation,r.material_version_id,s.desired_generation,s.desired_material_version_id
     FROM certops_consumer_deployments d JOIN certops_consumer_bindings b ON b.workspace_id=d.workspace_id AND b.id=d.binding_id
@@ -259,8 +259,20 @@ async function assertClaimable({ client, workspaceId, job, agentId }) {
 
 async function acceptReceipt({ client, workspaceId, agentId, job, receipt }) {
   material.validateDistributionContract("reconciliationReceipt", receipt);
-  const scope = job.payload.materialReconciliation;
-  const snapshot = await assertClaimable({ client, workspaceId, job, agentId });
+  const { old, intent, binding } = await assertClaimable({ client, workspaceId, job, agentId });
+  // Absence only settles an unsuccessful import. It cannot stand in for a
+  // verification, a staging receipt or evidence of an installed certificate.
+  const absent = receipt.proofKind === "absent";
+  const proofAllowed = absent
+    ? old.operation === "deploy-from-store" &&
+      binding.job_id === old.id &&
+      ["pending", "failed", "orphaned_unknown_effect"].includes(binding.stage) &&
+      intent.connector === "windows-material-store-only-v1" &&
+      intent.verificationPolicy === "installed" &&
+      intent.verificationOnly !== true &&
+      intent.preparationOnly !== true &&
+      intent.activationPolicy?.independentStaging !== true
+    : receipt.proofKind === (intent.preparationOnly === true ? "staged" : "deployed");
   const now = Date.now(),
     observed = Date.parse(receipt.observedAt);
   const live = (
@@ -272,40 +284,50 @@ async function acceptReceipt({ client, workspaceId, agentId, job, receipt }) {
   if (
     !live ||
     receipt.workspaceId !== workspaceId ||
-    receipt.originalJobId !== scope.originalJobId ||
-    receipt.groupId !== scope.intent.groupId ||
-    receipt.bindingId !== scope.intent.bindingId ||
-    receipt.materialVersionId !== scope.intent.materialVersionId ||
-    receipt.generation !== scope.intent.generation ||
-    receipt.fingerprintSha256 !== scope.intent.fingerprintSha256 ||
-    receipt.proofKind !==
-      (scope.intent.preparationOnly === true ? "staged" : "deployed") ||
-    !Number.isSafeInteger(snapshot.binding.freshness_seconds) ||
-    snapshot.binding.freshness_seconds < 1 ||
+    receipt.originalJobId !== old.id ||
+    receipt.groupId !== intent.groupId ||
+    receipt.bindingId !== intent.bindingId ||
+    receipt.materialVersionId !== intent.materialVersionId ||
+    receipt.generation !== intent.generation ||
+    receipt.fingerprintSha256 !== intent.fingerprintSha256 ||
+    !proofAllowed ||
+    !Number.isSafeInteger(binding.freshness_seconds) ||
+    binding.freshness_seconds < 1 ||
     !Number.isFinite(observed) ||
     observed > now + 30000 ||
-    now - observed > snapshot.binding.freshness_seconds * 1000
+    now - observed > binding.freshness_seconds * 1000
   )
     fail("CERTOPS_RECONCILIATION_RECEIPT_MISMATCH");
   await client.query(
     `UPDATE certificate_jobs SET needs_operator_reconciliation=FALSE,reconciliation_reason=NULL,
-      result_metadata=COALESCE(result_metadata,'{}'::jsonb) || jsonb_build_object('reconciliationJobId',$3::text),
+      result_metadata=COALESCE(result_metadata,'{}'::jsonb) || jsonb_build_object(
+        'reconciliationJobId',$3::text,'reconciliationProofKind',$4::text),
       updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2`,
-    [workspaceId, scope.originalJobId, job.id],
+    [workspaceId, old.id, job.id, receipt.proofKind],
   );
+  if (absent) {
+    // Keep the original job and attempt history intact. A new rollout still
+    // needs its own authorization and a successful deployment receipt.
+    await client.query(
+      `UPDATE certops_consumer_deployments SET stage='failed',failure_code='material_windows_import_failed'
+        WHERE workspace_id=$1 AND rollout_id=$2 AND binding_id=$3 AND job_id=$4`,
+      [workspaceId, intent.rolloutId, intent.bindingId, old.id],
+    );
+  }
   await require("../audit").writeAudit({
     client,
     workspaceId,
     actorUserId: null,
     action: "CERTOPS_MATERIAL_RECONCILIATION_PROVED",
     targetType: "certificate_job",
-    targetId: scope.originalJobId,
+    targetId: old.id,
     metadata: {
-      originalJobId: scope.originalJobId,
+      originalJobId: old.id,
       reconciliationJobId: job.id,
+      proofKind: receipt.proofKind,
       claimId: job.claim_id,
       agentId,
-      materialVersionId: scope.intent.materialVersionId,
+      materialVersionId: intent.materialVersionId,
     },
   });
 }
