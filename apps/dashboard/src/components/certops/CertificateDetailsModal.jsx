@@ -503,9 +503,9 @@ export default function CertificateDetailsModal({
     expiry.scheme === 'red'
       ? 'dashboard.state.danger'
       : expiry.scheme === 'orange'
-        ? 'dashboard.state.warning'
+        ? 'dashboard.callout.warningText'
         : expiry.scheme === 'green'
-          ? 'dashboard.state.success'
+          ? 'status.okText'
           : undefined;
   const suggestedAlertThresholds = getShortCertificateAlertThresholds(
     certificate?.notBefore,

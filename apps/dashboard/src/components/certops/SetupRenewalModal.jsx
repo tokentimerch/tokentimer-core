@@ -379,25 +379,11 @@ export default function SetupRenewalModal({
               'Live agent execution. The console below streams agent output as it arrives. Automatic renewal is configured only if this job succeeds.'
             ) : (
               <>
-                Sets up automatic renewal for{' '}
+                The first successful renewal of{' '}
                 <Text as='span' fontWeight='semibold'>
                   {certName}
-                </Text>
-                . TokenTimer renews it once now, onto
-                {certificatePath ? (
-                  <>
-                    {' '}
-                    <Text as='span' fontFamily='mono'>
-                      {certificatePath}
-                    </Text>
-                  </>
-                ) : (
-                  ' the path TokenTimer already discovered'
-                )}
-                , to prove the settings below actually work. If that renewal
-                succeeds, TokenTimer creates another renewal profile, scoped to
-                just this certificate, so future renewals happen without asking
-                again.
+                </Text>{' '}
+                creates a dedicated profile for future automatic renewals.
               </>
             )}
           </DashboardModalDescription>
@@ -422,6 +408,18 @@ export default function SetupRenewalModal({
                 </HStack>
               ) : (
                 <>
+                  <Box minW={0}>
+                    <Text fontSize='sm' fontWeight='medium'>
+                      Renewal destination
+                    </Text>
+                    <Text
+                      fontSize='sm'
+                      fontFamily={certificatePath ? 'mono' : undefined}
+                      overflowWrap='anywhere'
+                    >
+                      {certificatePath || 'The path discovered by TokenTimer'}
+                    </Text>
+                  </Box>
                   {presets.length > 0 ? (
                     <Flex justify='space-between' align='center'>
                       <Text fontSize='sm' fontWeight='medium'>

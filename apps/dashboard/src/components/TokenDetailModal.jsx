@@ -6,6 +6,7 @@ import {
   ModalHeader,
   ModalBody,
   ModalCloseButton,
+  Box,
   Text,
   Grid,
   GridItem,
@@ -413,8 +414,15 @@ function TokenDetailModal({
         {
           label: 'Expires',
           value: formatDate(token.expiresAt),
-          help: expiryStatus.label,
-          accent: expiryStatus.summaryColor,
+          help: (
+            <Box
+              as='span'
+              color={expiryStatus.summaryColor}
+              fontWeight='semibold'
+            >
+              {expiryStatus.label}
+            </Box>
+          ),
         },
       ]
     : [];
