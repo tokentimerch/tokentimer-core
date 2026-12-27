@@ -106,8 +106,8 @@ describe("Vault KV scan behavior", () => {
     const metadata = { status: 200, body: {
       data: {
         current_version: 1,
-        versions: { 1: { destroyed: false, deletion_time: "" } },
-        updated_time: "2026-01-31T23:00:00Z",
+        versions: { 1: { destroyed: false, deletion_time: "", created_time: "2026-01-31T23:00:00Z" } },
+        updated_time: "2026-03-01T23:00:00Z",
         custom_metadata: { last_rotated_at: "2026-01-15", sentinel: "do-not-return-this" },
       },
     } };
