@@ -15,6 +15,8 @@ const {
 } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 assert.equal(process.env.DB_HOST, "127.0.0.1");
 assert.match(process.env.DB_NAME || "", /^pr329_cleanup.*_test$/);
 assert.equal(process.env.NODE_ENV, "test");
@@ -32,6 +34,7 @@ const publicPath = `${protectedPath}-public`;
 const address = "https://vault.cleanup.fixture.invalid";
 const hits = [];
 let keys, materialPresent, lastRotatedAt, updatedTime, userId, workspaceId, app, runs, workerPool;
+let vaultContent;
 
 async function inventory() {
   return (
@@ -190,7 +193,7 @@ describe(
         ) {
           body = {
             data: {
-              data: { expires_at: "2099-01-01" },
+              data: vaultContent,
               metadata: { version: 1 },
             },
           };
@@ -202,6 +205,7 @@ describe(
       });
     });
     beforeEach(async () => {
+      vaultContent = { expires_at: "2099-01-01" };
       keys = [publicPath, "bundles/legacy-public"];
       materialPresent = false;
       lastRotatedAt = null;
@@ -313,6 +317,41 @@ describe(
       assert.equal(result.rows[0].expiration, "2032-01-31");
       assert.equal(result.rows[0].source_dimensions.kvDeadline, "manual");
       assert.equal((await inventory()).length, 2);
+    });
+
+    it("rejects an older certificate preview without changing the current certificate or its reminder", async () => {
+      keys = [publicPath];
+      const fixture = (name) => readFileSync(
+        path.join(__dirname, "../../packages/agent/src/verify/fixtures", name), "utf8",
+      );
+      vaultContent = { certificate: fixture("future.crt.pem") };
+      const stale = await scan();
+      vaultContent = { certificate: fixture("leaf.crt.pem") };
+      const recent = await scan();
+      assert.equal(recent.items[0].category, "cert");
+      assert.ok(stale.items[0].expiration > recent.items[0].expiration);
+      const { created: [token] } = await importScan(recent);
+      const stored = async () => (await pool.query("SELECT * FROM tokens WHERE id=$1", [token.id])).rows[0];
+      const before = await stored();
+      const { rows: [reminder] } = await pool.query(
+        `INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, channels, status)
+         VALUES ($1, $2, $3, 7, $4::date - 7, '["email"]'::jsonb, 'pending') RETURNING *`,
+        [userId, token.id, "token_expiry:" + token.id + ":7", recent.items[0].expiration],
+      );
+      const { body } = await request(app)
+        .post("/api/v1/integrations/vault/import")
+        .send({
+          workspace_id: workspaceId, items: stale.items, scan_id: stale.scan_id,
+          cleanup: { enabled: true, provider: "vault", scanId: stale.scan_id },
+        })
+        .expect(201);
+      assert.equal(body.error_count, 1);
+      assert.match(body.errors[0].error, /newer scan.*scan again/i);
+      assert.equal(body.updated_count, 0);
+      assert.equal(body.cleanup_status, "skipped_import_errors");
+      assert.deepEqual(await stored(), before);
+      assert.deepEqual((await pool.query("SELECT * FROM alert_queue WHERE token_id=$1", [token.id])).rows, [reminder]);
+      assert.equal((await importScan(recent)).updated_count, 1);
     });
 
     it("preserves the observed Vault deadline and pending reminder when reimporting a stale preview", async () => {

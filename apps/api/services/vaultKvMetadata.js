@@ -154,6 +154,11 @@ function vaultManualDateOverridesContent(existing) {
     existing.source_dimensions.kvManualFromContent !== true;
 }
 
+function isOlderObservation(payload, existing) {
+  return existing?.source_observed_at && payload.source_observed_at &&
+    new Date(payload.source_observed_at) < new Date(existing.source_observed_at);
+}
+
 function applyVaultKvImportDeadline(payload, existing) {
   if (payload.source_provider !== "vault" || payload.source_kind !== "vault-kv") return;
   const dimensions = payload.source_dimensions;
@@ -177,11 +182,7 @@ function applyVaultKvImportDeadline(payload, existing) {
 
   // The existing inventory row is locked by the import. Keep its deadline and
   // provenance when an older scan is submitted after a newer observation.
-  if (existing?.source_observed_at &&
-      payload.source_observed_at &&
-      existing.category !== "cert" &&
-      payload.category !== "cert" &&
-      new Date(payload.source_observed_at) < new Date(existing.source_observed_at)) {
+  if (isOlderObservation(payload, existing)) {
     delete payload.expiration;
     payload.source_dimensions = existing.source_dimensions;
     return;
@@ -219,6 +220,11 @@ async function assertVaultKvImportCompatible(client, workspaceId, payload, exist
   }
   if (payload.category === "cert" && vaultManualDateOverridesContent(existing)) {
     throw new Error("A manually dated secret already tracks this Vault KV path");
+  }
+  // Reject the entire item under the inventory lock. Keeping only the date
+  // would still mix an old subject or serial number with the new certificate.
+  if ((existing?.category === "cert" || payload.category === "cert") && isOlderObservation(payload, existing)) {
+    throw new Error("A newer scan has observed this Vault KV certificate. Scan again before importing.");
   }
   if (!metadataOnly) return;
   // Multi-certificate paths use one source identity per field.
