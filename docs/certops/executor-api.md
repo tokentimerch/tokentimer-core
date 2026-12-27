@@ -17,7 +17,7 @@ If validation or response shape changes, that test fails before this doc
 goes stale.
 
 To request a renewal from CI, see the [CI examples](../../examples/ci/README.md).
-They use a workspace-bound operator connection. A request may require human
+They use a workspace automation token with the `renew` scope. A request may require human
 Job approval. Check the final job and its installation evidence separately.
 
 ## 1. Create an executor token

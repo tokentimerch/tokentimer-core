@@ -2551,6 +2551,7 @@ router.patch(
             agentId: agent.agentId,
             downtimeAlertsEnabled: agent.downtimeAlertsEnabled,
             contactGroupId: agent.contactGroupId,
+            contactGroupIds: agent.contactGroupIds,
           },
         });
 
