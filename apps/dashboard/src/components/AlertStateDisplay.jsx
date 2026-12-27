@@ -141,7 +141,7 @@ export function getUpcomingThresholds(eligibility) {
 const UNREACHABLE_GROUP_TEXT = {
   no_recipient: 'has no contact or webhook that can receive alerts',
   whatsapp_unavailable:
-    'has only WhatsApp contacts, and WhatsApp is not configured',
+    'cannot use WhatsApp for this alert. Check the sender and message template',
   email_disabled:
     'has only email contacts, and email alerts are off for this workspace',
   recipients_not_confirmed:
@@ -158,7 +158,10 @@ export function contactGroupWarning(eligibility) {
     UNREACHABLE_GROUP_TEXT[group.reason] || 'cannot receive alerts'
   }.`;
   const replaced =
-    eligibility.contact_group_id && eligibility.contact_group_id !== group.id;
+    !blocked &&
+    eligibility.eligible_channels?.length !== 0 &&
+    eligibility.contact_group_id &&
+    eligibility.contact_group_id !== group.id;
   if (replaced) {
     return `${problem} Alerts go to the default group, ${
       eligibility.contact_group_name || eligibility.contact_group_id

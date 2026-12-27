@@ -28,13 +28,13 @@ For a test server without encryption on a trusted network only, turn off **Requi
 If none of an asset's contact groups can receive an alert, the workspace's default group receives it instead. This happens when these groups have:
 
 - no contact or webhook that can receive alerts
-- only WhatsApp contacts, and WhatsApp is not configured
+- only WhatsApp contacts, and the sender or the [required template](configuration/whatsapp.md) is missing
 - only contacts who have not confirmed or who declined alerts, with [recipient verification](recipient-verification.md) enforced
 - only email contacts, and email alerts are off for the workspace
 
 An alert goes to the default group once, at the default group's own thresholds. After you repair the group, it receives the next threshold. Except when you turned email alerts off, a notification names the group until you repair it. A mail server or webhook that fails for a while does not change the group: TokenTimer retries as usual. The weekly digest covers these assets if the default group receives it.
 
-If the default group cannot receive the alert either, the asset is **Blocked** under **Eligibility** in **Control center**, with the reason. Add a contact or webhook to one of its groups or to the default group. If the alert then stays blocked, use **Requeue blocked/failed**.
+If the default group cannot help, **Control center → Eligibility** shows **Blocked** at the threshold. If email alerts being off is the only cause, it shows **Suppressed**. Add a usable recipient to an assigned group or the default. Agents require email or a webhook. An undelivered blocked expiry alert can move to the default automatically once. For other blocked alerts, use **Queue → Requeue blocked/failed**.
 
 Before you remove a contact or webhook, the dashboard shows which groups would no longer reach anybody and how many assets, agents and certificate distributions depend on them.
 

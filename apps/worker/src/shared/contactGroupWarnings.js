@@ -7,7 +7,7 @@ export const CONTACT_GROUP_WARNING_TYPE = "contact_group_unreachable";
 const REASON_TEXT = {
   no_recipient: "has no contact or webhook that can receive alerts.",
   whatsapp_unavailable:
-    "has only WhatsApp contacts, and WhatsApp is not configured.",
+    "has no usable destination for this alert. Check the WhatsApp sender and message template.",
   recipients_not_confirmed:
     "has only contacts who have not confirmed their address or who declined alerts.",
 };
@@ -20,17 +20,20 @@ export async function loadOtherAlertSources(client) {
   const { rows } = await client.query(
     `SELECT ws.workspace_id, ws.contact_groups, ws.default_contact_group_id,
             ws.webhook_urls, ws.email_alerts_enabled AS ws_email_alerts_enabled,
-            source.assigned_ids
+            source.assigned_ids, source.alert_kind
        FROM (
          SELECT a.workspace_id,
+                CASE WHEN a.downtime_alerts_enabled THEN 'agent' ELSE 'discovery' END AS alert_kind,
                 ARRAY(SELECT g.contact_group_id
                         FROM certops_agent_contact_groups g
                        WHERE g.agent_id = a.id
                          AND g.workspace_id = a.workspace_id) AS assigned_ids
            FROM certops_agents a
-          WHERE a.status <> 'retired' AND a.downtime_alerts_enabled
+          WHERE a.status <> 'retired' AND (a.downtime_alerts_enabled OR EXISTS (
+                SELECT 1 FROM certops_agent_contact_groups g
+                 WHERE g.agent_id = a.id AND g.workspace_id = a.workspace_id))
          UNION
-         SELECT p.workspace_id,
+         SELECT p.workspace_id, 'distribution' AS alert_kind,
                 ARRAY(SELECT jsonb_array_elements_text(
                                p.policy->'alerts'->'contactGroupIds'))
            FROM certops_distribution_policies p
@@ -43,15 +46,17 @@ export async function loadOtherAlertSources(client) {
   return rows;
 }
 
-/**
- * Groups in use that cannot alert anybody now, by workspace id. Rows carry the
- * workspace settings and the assigned group ids of one asset each.
- */
+// A phone can receive expiry alerts with the matching template, but never
+// agent health alerts. Keep these decisions separate within a workspace.
+export function routingKey(row) {
+  return `${row.workspace_id}:${row.alert_kind || groupReach.expiryTemplate(row.expiration)}`;
+}
+
 export async function loadUnreachableGroups(client, rows) {
   const workspaces = new Map();
   for (const row of rows) {
     if (!row.workspace_id) continue;
-    const key = String(row.workspace_id);
+    const key = routingKey(row);
     if (!workspaces.has(key)) {
       workspaces.set(key, { row, groupIds: new Set() });
     }
@@ -64,11 +69,13 @@ export async function loadUnreachableGroups(client, rows) {
     }
   }
   const unreachable = new Map();
-  for (const [workspaceId, { row, groupIds }] of workspaces) {
+  for (const [key, { row, groupIds }] of workspaces) {
     unreachable.set(
-      workspaceId,
+      key,
       await groupReach.unreachableContactGroups(client, {
-        workspaceId,
+        workspaceId: row.workspace_id,
+        whatsapp: row.alert_kind !== "agent",
+        whatsappTemplate: row.alert_kind ? null : groupReach.expiryTemplate(row.expiration),
         contactGroups: row.contact_groups,
         webhookUrls: row.webhook_urls,
         groupIds: [...groupIds],
@@ -87,11 +94,12 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
   const settings = new Map(
     rows
       .filter((row) => row.workspace_id)
-      .map((row) => [String(row.workspace_id), row]),
+      .map((row) => [routingKey(row), row]),
   );
-  const open = [];
-  for (const [workspaceId, groups] of unreachable) {
-    const row = settings.get(workspaceId);
+  const open = new Set();
+  for (const [key, groups] of unreachable) {
+    const row = settings.get(key);
+    const workspaceId = row.workspace_id;
     const groupOf = (id) =>
       (row.contact_groups || []).find((group) => String(group?.id) === id);
     const nameOf = (id) => String(groupOf(id)?.name || id);
@@ -102,9 +110,11 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
       // Email alerts are off because somebody chose it: nothing to repair.
       if (reason === "email_disabled") continue;
       const dedupeKey = `${CONTACT_GROUP_WARNING_TYPE}:${groupId}`;
-      open.push(`${workspaceId} ${dedupeKey}`);
+      const warningKey = `${workspaceId} ${dedupeKey}`;
+      if (open.has(warningKey)) continue;
+      open.add(warningKey);
       // First in the message: the notification list shows two lines.
-      let effect = "Nobody is alerted.";
+      let effect = "The workspace has no working fallback for these alerts.";
       if (defaultId && !groups.has(defaultId)) {
         effect = `Alerts go to the default contact group, ${nameOf(defaultId)}.`;
       } else if (!defaultId) {
@@ -113,6 +123,9 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         effect =
           "Nobody is alerted: the default contact group cannot receive alerts either.";
       }
+      const reasonText = row.alert_kind === "agent" && reason === "whatsapp_unavailable"
+        ? "needs email or a webhook for agent alerts. Agents cannot use WhatsApp."
+        : REASON_TEXT[reason];
       await raiseOperationalNotification(client, {
         workspaceId,
         category: "delivery",
@@ -120,7 +133,7 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         severity: "warning",
         dedupeKey,
         title: `Contact group cannot receive alerts: ${nameOf(groupId)}`,
-        message: `${effect} ${nameOf(groupId)} ${REASON_TEXT[reason]} Assets and agents with another working group use that group.`,
+        message: `${effect} ${nameOf(groupId)} ${reasonText} Assets and agents with another working group use that group.`,
         metadata: { contact_group_id: groupId, reason },
       });
     }
@@ -130,7 +143,7 @@ export async function syncContactGroupWarnings(client, rows, unreachable) {
         SET resolved_at = NOW(), updated_at = NOW()
       WHERE type = $1 AND resolved_at IS NULL
         AND NOT (workspace_id::text || ' ' || dedupe_key = ANY($2::text[]))`,
-    [CONTACT_GROUP_WARNING_TYPE, open],
+    [CONTACT_GROUP_WARNING_TYPE, [...open]],
   );
 }
 
