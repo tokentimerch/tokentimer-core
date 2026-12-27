@@ -234,6 +234,17 @@ func run(r io.Reader, w io.Writer, now time.Time) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "acme-revoke" {
+		if err := runACME(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid ACME revocation request")
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) != 1 {
+		fmt.Fprintln(os.Stderr, "unrecognized request mode")
+		os.Exit(1)
+	}
 	if err := run(os.Stdin, os.Stdout, time.Now().UTC()); err != nil {
 		fmt.Fprintln(os.Stderr, "invalid verification request")
 		os.Exit(1)

@@ -29,8 +29,16 @@ Every workspace member can follow certificates, their state, jobs and error
 codes. Server and agent names, paths, certificate stores, bindings, cluster
 resources and messages written by agents are visible to workspace managers and
 admins. For a viewer the dashboard says that these details are hidden, and the
-API returns them as null or leaves them out. Certificate, location, target, job
-and audit records that lost a value carry `topologyRedacted: true`.
+API returns them as null or leaves them out. Certificate, identity, location,
+target, job and audit records that lost a value carry `topologyRedacted: true`.
+Job search and certificate ordering use only fields the caller can read.
+
+When discovery finds no common name or DNS name, it uses the certificate's
+organization or a short fingerprint. **Operator action:** Run discovery
+again for older certificates with neither name. A matching observation
+refreshes unchanged, generated labels. Check the linked asset's name,
+domains, location and notes on edited or shared assets. Historical records
+and assets that discovery no longer reaches may still carry an older label.
 
 ## Observed locations
 
@@ -125,7 +133,9 @@ certificate fingerprint, so the CA and affected certificates show distinct
 statuses. Root trust anchors are not revocation-checked. Separately,
 **Mark revoked** or **Decommission** retires the selected fingerprint in
 TokenTimer, closes its current management periods and can cancel queued jobs;
-it does not contact the CA. Rediscovery preserves the recorded retirement.
+it does not contact the CA. To revoke the certificate today, contact the
+issuing CA directly.
+Rediscovery preserves the recorded retirement.
 When a checker is re-added for the same certificate and existing asset, an
 unambiguous matching retired certificate record is reused. The certificate
 stays retired and its management period stays closed.
@@ -136,6 +146,27 @@ reason in **Restore certificate**. The
 reason appears in audit history. Use **Start managing** separately to reopen
 management under the ordinary quota. Previously suppressed alerts remain in
 history, and revoked certificates stay retired.
+
+## Request revocation at the CA
+
+This planned option is for **self-hosted Core only**. The packaged agent does
+not offer it yet. Once available, **CA revocation** will appear for file certificates whose
+[Certbot account is mapped](agent/configuration/trust.md#revoke-at-the-issuing-ca).
+
+1. As a workspace admin or manager, select **Request CA revocation**, choose a
+   reason and confirm. A revocation cannot be undone and installs no replacement.
+2. With **Job approval** on, another authorized operator approves the request in
+   **Jobs**.
+3. Follow **CA response**, then **Confirmed revocation**. An accepted request is
+   not yet proof: only the published OCSP or CRL status confirms it. Viewers see
+   this section without the CA address, agent and deployment names.
+
+| Status | What to do |
+|--------|------------|
+| No reply was recorded | The CA may have received the request. TokenTimer does not send it again; wait for the checks or select **Check status now**. |
+| The checking period ended | Ask the CA for the status. If the certificate is not revoked, revoke it directly with the CA: TokenTimer cannot send another request for it. Then select **Check status now**. |
+| The CA rejected it, or it was not sent | Correct the cause, then make a new request. |
+| Cleared | A policy or permission changed. The requester selects **Confirm again**. |
 
 ## Renewal identities and the linked token
 

@@ -45,7 +45,7 @@ import {
 } from '../components/DashboardModalFrame.jsx';
 import { SettingsFormWidth } from '../components/SettingsPageShell.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme';
-import apiClient, { workspaceAPI } from '../utils/apiClient';
+import apiClient, { handleApiError, workspaceAPI } from '../utils/apiClient';
 import { showSuccess } from '../utils/toast.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { Link as RouterLink } from 'react-router';
@@ -225,11 +225,21 @@ function AccountProfileIdentity({
   );
 }
 
-function accountDeletionError(err) {
-  const data = err?.response?.data;
-  return data?.error && data.code !== 'INTERNAL_ERROR'
+function accountActionError(err, fallback) {
+  const { status, data } = err?.response || {};
+  if (status === 401) {
+    return (
+      handleApiError(err) || 'Your session has expired. Please log in again.'
+    );
+  }
+  if (status >= 500 || data?.code === 'INTERNAL_ERROR') return fallback;
+  return typeof data?.error === 'string' && data.error.trim()
     ? data.error
-    : 'Failed to delete account. Please try again.';
+    : fallback;
+}
+
+function accountDeletionError(err) {
+  return accountActionError(err, 'Failed to delete account. Please try again.');
 }
 
 function Account({
@@ -351,7 +361,7 @@ function Account({
       setQrData(data.qr || '');
       setSecret(data.secret || '');
     } catch (e) {
-      const msg = e?.response?.data?.error || 'Failed to start 2FA setup';
+      const msg = accountActionError(e, 'Failed to start 2FA setup');
       setTwoFaError(msg);
     }
   };
@@ -400,7 +410,7 @@ function Account({
             : 'listed workspaces';
           // eslint-disable-next-line no-alert
           const ok = window.confirm(
-            `You are the only admin of: ${names}.\nIf you continue, these workspaces and their data will be deleted.\nDo you want to proceed?`
+            `You are the only admin of: ${names}.\nGranting system administrator access does not transfer workspace ownership.\nIf you continue, these workspaces and their data will be deleted. Cancel to keep them.\nDo you want to proceed?`
           );
           if (ok) {
             await apiClient.delete('/api/account', { params: { force: 1 } });
@@ -443,7 +453,9 @@ function Account({
       window.URL.revokeObjectURL(url);
     } catch (err) {
       logger.error('Data export error:', err);
-      setError('Failed to export data. Please try again.');
+      setError(
+        accountActionError(err, 'Failed to export data. Please try again.')
+      );
     }
   };
 
@@ -588,9 +600,10 @@ function Account({
                               setNewPassword('');
                               setConfirmNewPassword('');
                             } catch (err) {
-                              const msg =
-                                err?.response?.data?.error ||
-                                'Failed to change password';
+                              const msg = accountActionError(
+                                err,
+                                'Failed to change password'
+                              );
                               setPwdError(msg);
                             } finally {
                               setIsPwdSaving(false);
@@ -700,9 +713,10 @@ function Account({
                                       });
                                       setDisablePwd('');
                                     } catch (e) {
-                                      const msg =
-                                        e?.response?.data?.error ||
-                                        'Failed to disable 2FA';
+                                      const msg = accountActionError(
+                                        e,
+                                        'Failed to disable 2FA'
+                                      );
                                       setTwoFaError(msg);
                                     }
                                   }}
@@ -960,8 +974,7 @@ function Account({
                       setTwoFaCode('');
                       closeTwoFaWizard();
                     } catch (e) {
-                      const msg =
-                        e?.response?.data?.error || 'Failed to enable 2FA';
+                      const msg = accountActionError(e, 'Failed to enable 2FA');
                       setTwoFaError(msg);
                     }
                   }}
