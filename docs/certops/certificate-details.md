@@ -29,8 +29,16 @@ Every workspace member can follow certificates, their state, jobs and error
 codes. Server and agent names, paths, certificate stores, bindings, cluster
 resources and messages written by agents are visible to workspace managers and
 admins. For a viewer the dashboard says that these details are hidden, and the
-API returns them as null or leaves them out. Certificate, location, target, job
-and audit records that lost a value carry `topologyRedacted: true`.
+API returns them as null or leaves them out. Certificate, identity, location,
+target, job and audit records that lost a value carry `topologyRedacted: true`.
+Job search and certificate ordering use only fields the caller can read.
+
+When discovery finds no common name or DNS name, it uses the certificate's
+organization or a short fingerprint. **Operator action:** Run discovery
+again for older certificates with neither name. A matching observation
+refreshes unchanged, generated labels. Check the linked asset's name,
+domains, location and notes on edited or shared assets. Historical records
+and assets that discovery no longer reaches may still carry an older label.
 
 ## Observed locations
 
