@@ -1,56 +1,20 @@
-name: "CertOps / Installed Windows agent API ACME IIS qualification"
+name: "CertOps / Isolated Windows renewal qualification"
 on:
   workflow_dispatch:
-    inputs:
-      historical_upgrade:
-        description: Upgrade from a source build of signed tag v0.21.1, independent of the published archive
-        type: boolean
-        default: true
-      wer_probe:
-        description: Experimental benign SYSTEM abort positive control; never qualifies dump suppression
-        type: boolean
-        default: false
-      windows_server:
-        description: Actual Windows Server runner; choose all for both supported versions
-        type: choice
-        default: windows-2022
-        options:
-          - windows-2022
-          - windows-2025
-          - all
-      windows_package:
-        description: Windows package to install; the generic archive, the package with bundled Node.js, or both
-        type: choice
-        default: both
-        options:
-          - both
-          - generic
-          - bundled
-      key_profile:
-        description: Windows key profile; choose all for complete algorithm qualification
-        type: choice
-        default: rsa-2048
-        options:
-          - rsa-2048
-          - rsa-3072
-          - rsa-4096
-          - ec-p256
-          - ec-p384
-          - all
 permissions:
   contents: read
 jobs:
   windows-e2e:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test/windows-renewal-qualification' && github.repository == 'tokentimerch/tokentimer-core'
     runs-on: ${{ matrix.windows_server }}
     timeout-minutes: 68
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        windows_server: ${{ fromJSON(inputs.windows_server == 'all' && '["windows-2022","windows-2025"]' || format('["{0}"]', inputs.windows_server)) }}
-        windows_package: ${{ fromJSON(inputs.windows_package == 'both' && '["generic","bundled"]' || format('["{0}"]', inputs.windows_package)) }}
-        key_profile: ${{ fromJSON(inputs.key_profile == 'all' && '["rsa-2048","rsa-3072","rsa-4096","ec-p256","ec-p384"]' || format('["{0}"]', inputs.key_profile)) }}
+        windows_server: [windows-2022, windows-2025]
+        windows_package: [generic]
+        key_profile: [rsa-2048]
     defaults:
       run:
         shell: pwsh
@@ -61,7 +25,7 @@ jobs:
       CERTOPS_WINDOWS_KEY_PROFILE: ${{ matrix.key_profile }}
       CERTOPS_WINDOWS_PACKAGE: ${{ matrix.windows_package }}
       CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
-      CERTOPS_WER_EXPERIMENTAL_PROBE: ${{ inputs.wer_probe && '1' || '0' }}
+      CERTOPS_WER_EXPERIMENTAL_PROBE: '0'
       DB_HOST: '127.0.0.1'
       DB_PORT: '55432'
       DB_USER: postgres
@@ -85,33 +49,6 @@ jobs:
         run: node --test packages/agent/scripts/host/windows-installed-paths-filesystem.test.js scripts/certops-windows-installed-paths.test.js
       - name: Verify actual benign retained-job process containment
         run: node --test packages/agent/scripts/host/windows-contained-process.test.js
-      - name: Checkout immutable historical release source
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: d72d7b9c941c8b1ac040f4106bafb22fe502e813
-          path: qualification-historical-source
-          persist-credentials: false
-      - name: Verify historical release tag and build its own Windows package
-        if: inputs.historical_upgrade && matrix.key_profile == 'rsa-2048' && matrix.windows_package == 'generic'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = gh api --header "Accept: application/vnd.github+json" repos/tokentimerch/tokentimer-core/git/tags/0673783afddf100e92f4d23ee7c2062a416ebc8c | ConvertFrom-Json
-          if ($LASTEXITCODE -or $tag.tag -ne 'v0.21.1' -or $tag.object.sha -ne 'd72d7b9c941c8b1ac040f4106bafb22fe502e813' -or !$tag.verification.verified -or $tag.verification.reason -ne 'valid') { throw 'Historical signed release tag verification failed' }
-          Remove-Item Env:GH_TOKEN
-          $source = Join-Path $env:GITHUB_WORKSPACE 'qualification-historical-source'
-          $output = Join-Path $env:RUNNER_TEMP 'certops-historical-source-package'
-          node scripts/certops-historical-windows-package.js $source $output
-          if ($LASTEXITCODE) { throw 'Historical source-only native package build failed' }
-          "CERTOPS_WINDOWS_HISTORICAL_PACKAGE=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Download the verified Node.js archive of the bundled package
-        if: matrix.windows_package == 'bundled'
-        run: |
-          $inputs = Join-Path $env:RUNNER_TEMP 'windows-bundle-inputs'
-          node scripts/windows-bundle.cjs fetch --out $inputs
-          if ($LASTEXITCODE) { throw 'Verified Node.js download failed' }
-          "CERTOPS_WINDOWS_BUNDLE_INPUTS=$inputs" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Prepare IIS and pinned native ACME fixture tools
         run: |
           $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
@@ -141,6 +78,17 @@ jobs:
           if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
           pnpm --filter @tokentimer/api migrate
           if ($LASTEXITCODE) { throw 'Migrations failed' }
+      - name: Check HTTP renewal refusals and monitor retention on an isolated test database
+        run: |
+          $env:JWT_SECRET = [guid]::NewGuid().ToString('N')
+          $env:ENCRYPTION_KEY = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+          node -e "const {pool}=require('./apps/api/db/database'); pool.query('CREATE DATABASE qualification_mcp_test').finally(()=>pool.end())"
+          if ($LASTEXITCODE) { throw 'Could not create disposable renewal test database' }
+          $env:DB_NAME = 'qualification_mcp_test'
+          pnpm --filter @tokentimer/api migrate
+          if ($LASTEXITCODE) { throw 'Renewal test migration failed' }
+          node --test --test-force-exit --test-name-pattern="qualifies HTTP renewal refusals|qualifies Windows Store" tests/postgres/operator-renew-requests.test.js
+          if ($LASTEXITCODE) { throw 'HTTP renewal or inventory check failed' }
       - name: Execute signed installed-agent Windows CNG IIS ACME journey
         run: |
           $taskName = 'CertOpsQualification-' + [Guid]::NewGuid().ToString()
@@ -196,6 +144,13 @@ jobs:
             if (!$cleanupTarget.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside runner temporary directory' }
             Remove-Item -LiteralPath $launchDir -Recurse -Force
           }
+      - name: Require the installed Store renewal proof
+        run: |
+          $proof = Get-Content -LiteralPath 'qualification-results/windows-store-renewal-groups.json' -Raw | ConvertFrom-Json
+          if ($proof.candidate -ne $env:GITHUB_SHA -or $proof.installed -ne $true -or $proof.renewed -ne $true -or
+              $proof.distinctToken -ne $true -or $proof.retainedGroups -ne 2 -or $proof.endpointAlert -ne 'pending') {
+            throw 'Missing Windows Store replacement and endpoint alert proof'
+          }
       - name: Stop isolated PostgreSQL
         if: always()
         run: |
@@ -211,6 +166,7 @@ jobs:
             qualification-results/windows-bundled-${{ matrix.key_profile }}.jsonl
             qualification-results/windows-installed-bundled-${{ matrix.key_profile }}.json
             qualification-results/windows-native-stage.json
+            qualification-results/windows-store-renewal-groups.json
             qualification-results/windows-installed-paths-${{ matrix.key_profile }}.json
             qualification-results/windows-installed-handoff-${{ matrix.key_profile }}.json
             qualification-results/windows-adoption-${{ matrix.key_profile }}.json

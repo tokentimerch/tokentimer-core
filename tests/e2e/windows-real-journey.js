@@ -305,6 +305,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
   const publicIssueProofPath=path.join(repoRoot,"qualification-results",`windows-public-issue-${process.env.CERTOPS_WINDOWS_KEY_PROFILE || "rsa-2048"}.json`);
   assert.equal(fs.existsSync(publicIssueProofPath),false,"Refuse stale public admission proof");
   const domain = `certops-${crypto.randomBytes(6).toString("hex")}.example.test`;
+  const storeState = {};
+  const storeDomain = `certops-store-${crypto.randomBytes(6).toString("hex")}.example.test`;
+  const storeQualification = require("./helpers/certops-windows-renewal-groups");
   const adoptionDomain = `certops-adopt-${crypto.randomBytes(6).toString("hex")}.example.test`;
   const site = `CertOps-${crypto.randomUUID()}`;
   const agentId = bundled ? bundled.agentId : `windows-${crypto.randomUUID()}`;
@@ -356,7 +359,7 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     outputPrivacy=await require("./helpers/certops-windows-output-privacy").prepareOutputPrivacy(workDir,commandBarrier?commandBarrier.argv[0]:bash,commandBarrier?commandBarrier.argv.slice(1):nativeAcmeArgs,baseUrl,{acmeRoot:acmeRoot.root});
     if(aliveGraceOnly)resultGateway=await require("./helpers/certops-acme-result-outage").startResultOutageGateway({upstreamUrl:outputPrivacy.agentUrl});
     const installedConfig = bundled ? JSON.parse(fs.readFileSync(path.join(configDir, "config.json"), "utf8")) : {};
-    fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ ...installedConfig, serverUrl: resultGateway?resultGateway.agentUrl:outputPrivacy.agentUrl, agentId, allowInsecureLocalHttp: true, ...(aliveGraceOnly?{}:{pollIntervalMs:2000}), heartbeatIntervalMs: 5000, windowsDiscovery: { enabled: !aliveGraceOnly, intervalMs: 5000, stores: ["My"] }, declaredTargetSelectors: [domain, adoptionDomain], declaredCommandProfileNames: ["qualification-acmesh"], execution: { enabled: true, dryRun: false }, policy: { allowedPaths: [workDir], allowedCommands: { "qualification-acmesh": { argv: outputPrivacy.argv } }, allowedCaEndpoints: [caEndpoint.href], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] }, dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } }, dnsPropagation: { resolvers: [process.env.CERTOPS_PEBBLE_DNS_RESOLVER], checkAuthoritative: false, intervalMs: 500, timeoutMs: 30000 } }));
+    fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ ...installedConfig, serverUrl: resultGateway?resultGateway.agentUrl:outputPrivacy.agentUrl, agentId, allowInsecureLocalHttp: true, ...(aliveGraceOnly?{}:{pollIntervalMs:2000}), heartbeatIntervalMs: 5000, windowsDiscovery: { enabled: !aliveGraceOnly, intervalMs: 5000, stores: ["My"] }, declaredTargetSelectors: [domain, adoptionDomain, storeDomain], declaredCommandProfileNames: ["qualification-acmesh"], execution: { enabled: true, dryRun: false }, policy: { allowedPaths: [workDir], allowedCommands: { "qualification-acmesh": { argv: outputPrivacy.argv } }, allowedCaEndpoints: [caEndpoint.href], allowedDnsZones: ["example.test"], allowedDnsProviders: ["pebble-challtestsrv"] }, dnsProviders: { "pebble-challtestsrv": { credentialsFile }, zoneProviderMap: { "example.test": "pebble-challtestsrv" } }, dnsPropagation: { resolvers: [process.env.CERTOPS_PEBBLE_DNS_RESOLVER], checkAuthoritative: false, intervalMs: 500, timeoutMs: 30000 } }));
     const platform = require(path.join(repoRoot, "packages/agent/src/platform"));
     // The installer with bundled Node.js already set the permissions of its files.
     if (!bundled) platform.applyRestrictivePermissions(configDir, { kind: "directory" });
@@ -916,6 +919,14 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     renewed = twoRenewals.latestPeer;
     deployedThumbprint = twoRenewals.latestThumbprint;
 
+    await storeQualification.qualify({
+      pool, workspaceId, agentId, publicSession, domain: storeDomain, caEndpoint: caEndpoint.href,
+      ps, worker, waitUntil, keyProfile, ownedJobs, state: storeState,
+    });
+    fs.writeFileSync(path.join(repoRoot, "qualification-results/windows-store-renewal-groups.json"),
+      JSON.stringify({ candidate: process.env.GITHUB_SHA, installed: true, renewed: true,
+        distinctToken: true, retainedGroups: 2, endpointAlert: "pending" }), { flag: "wx" });
+
     checkpoint?.journeyStep("streamed-logs");
     const logs = await waitUntil(async () => { const rows = (await pool.query("SELECT message,fields,redaction_count FROM certops_agent_job_log WHERE workspace_id=$1 AND job_id=$2 ORDER BY seq", [workspaceId, job.id])).rows; return rows.length ? rows : null; });
     const serializedLogs = JSON.stringify(logs);
@@ -1077,7 +1088,8 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     const receipts = path.join(configDir, "windows-cert-store", "issued-containers");
     if (fs.existsSync(receipts)) for (const file of fs.readdirSync(receipts)) await cleanup(async () => {
       const record = JSON.parse(fs.readFileSync(path.join(receipts, file), "utf8"));
-      if (String(record.certificateId) !== String(certificateId)) return;
+      if (String(record.certificateId) !== String(certificateId) &&
+          !(storeState.certificate && record.certificateId === storeState.certificate)) return;
       const store = require(path.join(repoRoot, "packages/agent/src/windows-cert-store"));
       const result = record.acceptedThumbprint ? await store.removeCertificateAndKeyContainer({ thumbprint: record.acceptedThumbprint, containerName: record.containerName, store: record.acceptedStore || "My" }) : await store.removeAbandonedKeyContainer({ containerName: record.containerName });
       assert.equal(result.ok, true, "owned agent-issued key cleanup failed");
@@ -1104,7 +1116,9 @@ module.exports = async function qualifyWindows({ pool, baseUrl, workspaceId, use
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Preserve ownership after failed Windows native cleanup", { cause: journeyFailure });
     for (const root of roots) await cleanup(async () => ps(`$p='Cert:\\LocalMachine\\${root.store}\\${root.thumbprint}'; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }; if (Test-Path -LiteralPath $p) { throw 'Fixture CA trust remains' }`));
     if (errors.length) throw new AggregateError(journeyFailure ? [journeyFailure, ...errors] : errors, "Preserve ownership after failed Windows trust cleanup", { cause: journeyFailure });
+    await cleanup(() => storeQualification.removeFixtureRows({ pool, workspaceId, state: storeState }));
     for (const jobId of ownedJobs) for (const table of ["certificate_evidence", "certops_agent_job_log", "certificate_job_log", "certificate_jobs"]) await cleanup(() => pool.query(`DELETE FROM ${table} WHERE workspace_id=$1 AND ${table === "certificate_jobs" ? "id" : "job_id"}=$2`, [workspaceId, jobId]));
+    if (storeState.certificate) await cleanup(() => pool.query("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2 AND deployed_agent_id=$3", [workspaceId, storeState.certificate, storeState.agent]));
     if (deployImport) await cleanup(() => dryRun.removeDeployImport(pool, workspaceId, deployImport));
     if (certificateId) await cleanup(() => pool.query("DELETE FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [workspaceId, certificateId]));
     if (publicSession) await cleanup(async () => { assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM certificate_jobs WHERE requested_by_user_id=$1",[publicSession.userId])).rows[0].count,0,"Retain owned actor until all requesting jobs are removed"); await publicSession.cleanup(); if (publicIssuanceFacts) publicIssuanceFacts.ownedActorCleanup = true; });

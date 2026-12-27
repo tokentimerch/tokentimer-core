@@ -203,6 +203,134 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     ({ credential, id: connectionId } = await newConnection(manager));
   });
 
+  it("qualifies HTTP renewal refusals against real registration and publication records", async () => {
+    const { fixture } = require("../helpers/distribution-lifecycle-fixture.cjs");
+    const { createAutomationToken } = require("../../apps/api/services/automationTokens");
+    const { deriveRenewalProfileFromIssuedCertificate } = require("../../apps/api/services/certops/renewalProfileDerivation");
+    const { iisSelectorKey } = require("../../apps/api/services/certops/windowsRenewalOwnership");
+    const f = await fixture();
+    const ws = f.workspaceId;
+    await pool.query("UPDATE workspaces SET operator_writes_enabled=true WHERE id=$1", [ws]);
+    const assistant = await connections.createConnection({
+      workspaceId: ws, userId: f.approver, name: "Qualification", scopes: WRITE, roleCeiling: "workspace_manager",
+    });
+    const automation = await createAutomationToken({
+      workspaceId: ws, userId: f.approver, options: { name: "Qualification", scopes: ["renew"], days: 1, track: false },
+    });
+    const clients = [
+      ["/api/v1/operator/renewals", assistant.plaintextCredential],
+      [`/api/v1/workspaces/${ws}/automation-renewals`, automation.plaintextToken],
+    ];
+    async function qualify(identityId, code, message) {
+      for (const [route, who] of clients) {
+        const plan = await post(route + "/preview", { identityId }, who);
+        assert.equal(plan.status, 201, plan.body.code);
+        const { planHash, planId } = plan.body;
+        const submitted = await post(route + "/requests", { planHash, planId, requestId: crypto.randomUUID() }, who);
+        assert.equal(submitted.status, 409, submitted.body.code);
+        assert.equal(submitted.body.code, code);
+        assert.match(submitted.body.error, message);
+        const count = await pool.query("SELECT count(*)::int AS n FROM operator_action_requests WHERE workspace_id=$1 AND plan_id=$2", [ws, planId]);
+        assert.equal(count.rows[0].n, 0);
+      }
+    }
+    const name = "shared.example.test";
+    const { rows: [issue] } = await pool.query("SELECT payload FROM certificate_jobs WHERE workspace_id=$1 AND subject_id=$2 AND operation='issue'", [ws, f.certificateId]);
+    const profileFor = payload => deriveRenewalProfileFromIssuedCertificate({ payload, certificate: { commonName: name, subjectAltNames: [name] } });
+    const shared = profileFor(issue.payload);
+    const { rows: [publication] } = await pool.query(`INSERT INTO certificate_profiles
+      (workspace_id,name,status,source,source_ref,renew_before_days,key_mode,public_metadata,created_by)
+      VALUES ($1,'Shared profile','active','manual','qualification:shared',30,'vault-managed',$2::jsonb,$3) RETURNING id`,
+    [ws, JSON.stringify({ renewalProfile: shared }), f.actor]);
+    await pool.query(`UPDATE managed_certificates SET profile_id=$3, fingerprint_sha256=$4, status='active',
+        common_name=$5, issuer='Test', not_after=NOW()+INTERVAL '20 days', subject_alt_names=ARRAY[$5],
+        key_mode='vault-managed',key_reference='vault:customer/test',deployed_agent_id=$6,identity_observed_at=NOW()
+      WHERE workspace_id=$1 AND id=$2`,[ws,f.certificateId,publication.id,f.fingerprint,name,f.issuer]);
+    const listener = await seedRenewable(ws, "isolated-iis");
+    const target = { type: "windows-iis", reference: name, store: "My", binding: { site: "Test", port: 443, sniHost: name } };
+    const iisProfile = profileFor({ ...issue.payload, publication: undefined, keyMode: "os-store-managed", target });
+    await pool.query("UPDATE certificate_profiles SET key_mode='os-store-managed', public_metadata=$2::jsonb WHERE id=$1", [listener.profileId, JSON.stringify({ renewalProfile: iisProfile })]);
+    await pool.query(`UPDATE managed_certificates SET source='agent_windows', source_ref='test/iis_binding/shared',common_name=$2,subject_alt_names=ARRAY[$2],deployed_agent_id=$3,key_mode='os-store-managed' WHERE id=$1`, [listener.managedId,name,f.issuer]);
+    const { rows: [registration] } = await pool.query(`INSERT INTO certops_windows_store_renewal_owners
+      (workspace_id,managed_certificate_id,management_period_id,agent_id,store_name)
+      SELECT workspace_id,managed_certificate_id,id,$3,'My' FROM certops_management_periods
+      WHERE workspace_id=$1 AND managed_certificate_id=$2 AND ended_at IS NULL RETURNING id`, [ws,listener.managedId,f.issuer]);
+    const { rows: [binding] } = await pool.query("INSERT INTO certificate_targets(workspace_id,name,target_type) VALUES($1,'IIS','windows-iis') RETURNING id", [ws]);
+    await pool.query(`INSERT INTO certops_windows_iis_renewal_consumers
+      (workspace_id,owner_id,agent_id,target_id,selector_key) VALUES($1,$2,$3,$4,$5)`,
+    [ws, registration.id, f.issuer, binding.id, iisSelectorKey(target.binding)]);
+    await qualify(listener.identityId, "CERTOPS_WINDOWS_CONSENT_REFUSED", /IIS binding/);
+    // Leave a genuine publication allocated but unreported. This test has no agent.
+    const [route, who] = clients[0];
+    const preview = await post(route + "/preview", { identityId: f.identity }, who);
+    assert.equal(preview.status, 201, preview.body.code);
+    const { planId, planHash } = preview.body;
+    const opened = await post(route + "/requests", { planId, planHash, requestId: crypto.randomUUID() }, who);
+    assert.equal(opened.status, 201, opened.body.code);
+    const pending = await pool.query("SELECT id FROM certops_material_versions WHERE workspace_id=$1 AND group_id=$2 AND state='allocated'", [ws, f.groupId]);
+    assert.equal(pending.rowCount, 1);
+    await qualify(f.identity, "CERTOPS_PUBLICATION_UNRESOLVED", /previous publication/);
+    const jobs = await pool.query("SELECT count(*)::int AS n FROM certificate_jobs WHERE workspace_id=$1 AND operation='renew'", [ws]);
+    assert.equal(jobs.rows[0].n, 1);
+  });
+
+
+  it("qualifies Windows Store issue admission for the installed journey", async () => {
+    const { buildStoreIssue } = require("../e2e/helpers/certops-windows-renewal-groups");
+    const domain = "certops-store-0123456789ab.example.test";
+    const agentId = crypto.randomUUID();
+    await pool.query(`INSERT INTO certops_agents
+      (id,workspace_id,agent_id,name,agent_version,protocol_version,credential_prefix,credential_hash,
+       status,platform,declared_target_selectors,declared_capabilities,capabilities_updated_at)
+      VALUES ($1,$2,$3,'Windows','0.24.0','1.0.0',$4,$5,'active','win32',$6,$7,NOW())`,
+    [agentId,workspaceId,crypto.randomUUID(),"ttagent_" + crypto.randomBytes(8).toString("hex"),crypto.randomBytes(32).toString("hex"),
+      JSON.stringify([domain]), JSON.stringify(["windows-store-only-acme-v1","evidence-claim-binding-v1"])]);
+    const input = buildStoreIssue({ domain, caEndpoint: "https://127.0.0.1:14000/dir",
+      keyProfile: { keyAlgorithm: "rsa", keySize: 2048 } });
+    await pool.query("UPDATE workspaces SET certops_require_approval_always=false WHERE id=$1", [workspaceId]);
+    try {
+      const response = await request(app).post(`/api/v1/workspaces/${workspaceId}/certops/jobs`)
+        .set(as(manager)).send({ ...input, assignedAgentId: agentId, idempotencyKey: crypto.randomUUID() });
+      assert.equal(response.status, 201, response.body.code);
+      const job = response.body.job;
+      assert.ok(job.id && job.subjectId);
+      assert.equal(job.status, "pending");
+      const enrollment = await pool.query(`SELECT agent_id FROM certops_acme_store_enrollments
+        WHERE workspace_id=$1 AND original_job_id=$2 AND certificate_id=$3`, [workspaceId,job.id,job.subjectId]);
+      assert.deepEqual(enrollment.rows, [{ agent_id: agentId }]);
+    } finally {
+      await pool.query("UPDATE workspaces SET certops_require_approval_always=true WHERE id=$1", [workspaceId]);
+    }
+  });
+
+  it("qualifies Windows Store group checks against real inventory reconciliation", async () => {
+    const { attachMonitor, verifyGroups } = require("../e2e/helpers/certops-windows-renewal-groups");
+    const { linkReconciledCertificateToken } = require("../../apps/api/services/certops/inventory");
+    const { managedId, fingerprint } = await seedRenewable(workspaceId, "group-retention");
+    const { rows: [before] } = await pool.query(`INSERT INTO tokens(user_id,workspace_id,created_by,name,expiration,type,category,issuer,domains)
+      VALUES($1,$2,$1,'Endpoint certificate',CURRENT_DATE + 30,'ssl_cert','cert','Test CA',ARRAY['app.example.test'])
+      RETURNING id AS token_id,expiration AS not_after`, [manager, workspaceId]);
+    before.fingerprint_sha256 = fingerprint;
+    await pool.query("UPDATE managed_certificates SET token_id=$1 WHERE workspace_id=$2 AND id=$3", [before.token_id,workspaceId,managedId]);
+    const endpoint = await attachMonitor({ pool, workspaceId, actor: manager, before, domain: "app.example.test" });
+    const client = await pool.connect();
+    let after;
+    try {
+      await client.query("BEGIN");
+      const token = await linkReconciledCertificateToken({
+        client, workspaceId, certificateId: managedId, existingTokenId: before.token_id, isolateFromEndpoint: true,
+        certificate: { commonName: "app.example.test", subjectAltNames: ["app.example.test"], issuer: "Test CA", serialNumber: "2",
+          notAfter: new Date(Date.now() + 60 * 86400000) },
+      });
+      await client.query("COMMIT");
+      after = { token_id: token, fingerprint_sha256: crypto.randomBytes(32).toString("hex") };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+    await verifyGroups({ pool, workspaceId, before, after, ...endpoint });
+  });
+
   it("keeps renewal automation workspace-owned and independent from MCP gates", async () => {
     const { createAutomationToken, revokeAutomationToken } = require("../../apps/api/services/automationTokens");
     const base = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
