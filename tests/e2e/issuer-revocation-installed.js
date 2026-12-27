@@ -77,12 +77,13 @@ async function main() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "issuer-revocation-"));
   const database = { DB_HOST: process.env.DB_HOST, DB_PORT: process.env.DB_PORT, DB_NAME: process.env.DB_NAME, DB_USER: process.env.DB_USER, DB_PASSWORD: process.env.DB_PASSWORD };
   const settings = {
-    ...process.env, ...database, NODE_ENV: "test", CERTOPS_ENABLED: "true", CERTOPS_DISABLE_JOB_APPROVALS: "true",
+    ...process.env, ...database, NODE_ENV: "test", CERTOPS_ENABLED: "true",
     CERTOPS_JOB_LEASE_SECONDS: String(LEASE_SECONDS), CERTOPS_LEASE_HARD_GRACE_MS: "5000",
     CERTOPS_SIGNING_ENCRYPTION_KEY: createHash("sha256").update(randomUUID()).digest("hex"),
     CERTOPS_REGISTRATION_ENCRYPTION_KEY: createHash("sha256").update(randomUUID()).digest("hex"),
     SESSION_SECRET: randomUUID(), DISABLE_ADMIN_BOOTSTRAP: "true", ENABLE_METRICS: "false", HOST: "127.0.0.1", PORT: new URL(BASE_URL).port,
   };
+  delete settings.CERTOPS_DISABLE_JOB_APPROVALS;
   const report = { schemaVersion: 1, scope: "issuer-revocation-installed", statusEvidence: inputs.statusKind, candidateSha: process.env.TT_LAB_CANDIDATE_SHA || null,
     startedAt: new Date().toISOString(), host: { release: run("sh", ["-c", ". /etc/os-release; echo $ID-$VERSION_ID"]), architecture: process.arch, node: process.version }, scenarios: [] };
   let api = null, lab = null, pool = null;
@@ -358,7 +359,8 @@ async function main() {
     await scenario("approval-off", async () => {
       await requireApproval(false);
       if (inputs.statusKind === "ocsp") leaf = await renew();
-      const { job: { id } } = await ask(leaf.fingerprint);
+      const { job: { id, status } } = await ask(leaf.fingerprint);
+      assert.equal(status, "pending");
       await finished(id, "succeeded");
       assert.equal((await current(id)).approval.state, "not_required");
       await checkNow(id);

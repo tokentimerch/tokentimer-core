@@ -20,7 +20,28 @@ describe('tokenDetailForm contact groups', () => {
     ).toEqual(['group-2']);
   });
 
-  it('always sends contact_group_ids on save, including an empty list', () => {
+  it.each([
+    [{}, []],
+    [{ contact_group_id: 'group-1' }, ['group-1']],
+    [
+      { contact_group_ids: ['group-1', 'group-2'] },
+      ['group-2', 'group-1', 'group-2'],
+    ],
+  ])('omits unchanged assignments for %j', (token, ids) => {
+    const payload = createTokenUpdatePayload(
+      {
+        ...createTokenEditData(token),
+        contact_group_ids: ids,
+        notes: 'Updated note',
+      },
+      token
+    );
+    expect(payload.notes).toBe('Updated note');
+    expect(payload).not.toHaveProperty('contact_group_ids');
+    expect(payload).not.toHaveProperty('contact_group_id');
+  });
+
+  it('sends changed assignments, including an empty list', () => {
     const cleared = createTokenUpdatePayload(
       {
         ...createTokenEditData({ contact_group_id: 'group-1' }),

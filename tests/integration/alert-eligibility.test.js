@@ -34,7 +34,9 @@ describe("Alert eligibility API and queue discovery parity", function () {
         workspaceId,
         name,
         utcDate(expirationOffset),
-        options.importedAt || null,
+        // Bind an instant like the importer. A bare date becomes local midnight
+        // in the TIMESTAMP column and may land on the previous UTC day.
+        options.importedAt ? new Date(`${options.importedAt}T00:00:00Z`) : null,
         options.category || "general",
         options.contactGroupId || null,
         options.certLifecycleStatus || null,

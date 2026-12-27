@@ -41,8 +41,9 @@ with its own Certbot account, on self-hosted Core.
    certificate ID.
 2. Allow the directory in `policy.allowedCaEndpoints` and the CA's OCSP/CRL
    origins in [`observedRevocation`](#check-revocation).
-3. Run `chmod -R go-w` on the `accounts` folder. The agent refuses account files
-   that its group can change.
+3. Run `chmod -R go-w` on the `accounts` folder. After a copy or restore,
+   also run `chmod 600` on the account’s `private_key.json` file. Only the
+   owner may read the key.
 4. Restart the agent and renew the certificate. That renewal records the account.
    Once available, [request the revocation](../../certificate-details.md#request-revocation-at-the-ca).
    If **CA revocation** does not appear, look for `Certbot account` in the agent
