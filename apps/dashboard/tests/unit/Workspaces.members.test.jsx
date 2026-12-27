@@ -76,7 +76,7 @@ function AutomationDestination() {
   return <p>Token workspace: {new URLSearchParams(search).get('workspace')}</p>;
 }
 
-function show() {
+function show(id = 41) {
   return render(
     <HelmetProvider>
       <MemoryRouter initialEntries={['/workspaces']}>
@@ -85,7 +85,7 @@ function show() {
             <Routes>
               <Route
                 path='/workspaces'
-                element={<Workspaces session={{ isAdmin: true }} />}
+                element={<Workspaces session={{ id, isAdmin: true }} />}
               />
               <Route
                 path='/automation-tokens'
@@ -152,6 +152,59 @@ describe('workspace member loading', () => {
         [12]
       )
     );
+  });
+
+  it('finds an older workspace after the first page without loading another team', async () => {
+    const recent = Array.from({ length: 50 }, (_, id) => ({
+      id: String(id),
+      name: 'Team ' + id,
+      role: 'viewer',
+    }));
+    const older = { id: 'ws-a', name: 'Alpha', role: 'workspace_manager' };
+    listWorkspaces.mockImplementation(async (_limit, offset) => ({
+      items: offset ? [older] : recent,
+    }));
+    listMembers.mockResolvedValue({ items: [member('Alpha member')] });
+    show();
+    await screen.findAllByText('Alpha member');
+    expect(listWorkspaces).toHaveBeenCalledWith(50, 50);
+    expect(screen.getByRole('combobox', { name: 'Workspace' }).value).toBe(
+      'ws-a'
+    );
+    expect(listMembers.mock.calls).toEqual([['ws-a', 100, 0]]);
+  });
+
+  it('keeps member actions closed when a later page fails to load', async () => {
+    listWorkspaces
+      .mockResolvedValueOnce({
+        items: Array.from({ length: 50 }, (_, id) => ({
+          id,
+          name: 'Team ' + id,
+          role: 'admin',
+        })),
+      })
+      .mockRejectedValue(new Error('Unavailable'));
+    show();
+    await screen.findByText(/The workspace list could not be loaded/);
+    expect(listMembers).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Workspace')).toBeNull();
+  });
+
+  it('asks for a selection when the linked workspace is unavailable', async () => {
+    listWorkspaces.mockResolvedValue({
+      items: [{ id: 'ws-b', name: 'Beta', role: 'admin' }],
+    });
+    listMembers.mockResolvedValue({ items: [] });
+    show();
+    await screen.findByText(/This workspace is unavailable/);
+    const picker = screen.getByRole('combobox', { name: 'Workspace' });
+    expect(picker.value).toBe('');
+    expect(listMembers).not.toHaveBeenCalled();
+    fireEvent.change(picker, { target: { value: 'ws-b' } });
+    await waitFor(() =>
+      expect(listMembers).toHaveBeenCalledWith('ws-b', 100, 0)
+    );
+    expect(screen.queryByText(/This workspace is unavailable/)).toBeNull();
   });
 
   it('shows members from the initial URL selection without switching workspaces', async () => {
@@ -236,7 +289,10 @@ describe('system admin switch', () => {
       .mockReset()
       .mockResolvedValue({ manager_access_to_review: [] });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    sessionStorage.clear();
+  });
 
   // The table and the mobile cards each have their own switch.
   const switches = () =>
@@ -333,6 +389,9 @@ describe('system admin switch', () => {
         const message = screen
           .getByText(`Pat still has Manager access in ${count}`)
           .closest('[role="alert"]');
+        expect(message.textContent).toContain(
+          'For SSO access, check the group mappings first.'
+        );
         expect(message.textContent).toContain(`${count}${list}`);
         expect(message.textContent).toContain(
           'change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.'
@@ -352,6 +411,35 @@ describe('system admin switch', () => {
         expect(screen.queryByText(/Manager access in/)).toBeNull();
       }
     );
+
+    it('remembers the warning in this tab only for the current admin until dismissed', async () => {
+      const { dialog } = await turnOff();
+      setSystemAdmin.mockResolvedValue({
+        manager_access_to_review: [
+          { workspace_id: 'ws-a', workspace_name: 'Alpha' },
+        ],
+      });
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove role' })
+      );
+      const notice = /Pat still has Manager access/;
+      await screen.findByText(notice);
+      cleanup();
+      show(42);
+      await switches();
+      expect(screen.queryByText(notice)).toBeNull();
+      cleanup();
+      show();
+      const restored = await screen.findByText(notice);
+      expect(restored.closest('[role="alert"]').textContent).toContain('Alpha');
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Close the message about Pat' })
+      );
+      cleanup();
+      show();
+      await switches();
+      expect(screen.queryByText(notice)).toBeNull();
+    });
 
     it('keeps the message about each person', async () => {
       const others = ['Quinn', 'Robin'].map(name => ({
