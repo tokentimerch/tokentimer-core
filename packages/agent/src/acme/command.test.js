@@ -58,11 +58,30 @@ for(const code of [0,17])test(`native command preserves bounded stdout stderr an
  const result=await execWithoutShell(cp.execFile,[process.execPath,"-e",`process.stdout.write('public-output');process.stderr.write('public-diagnostic');process.exitCode=${code};`],commandBudget,buildMinimalSubprocessEnv());assert.equal(result.exitCode,code,`Native fixture failed: ${result.execError?.message}; ${result.stderr}`);assert.equal(String(result.stdout),"public-output");assert.equal(String(result.stderr),"public-diagnostic");assert.equal(Boolean(result.execError),code!==0);
 });
 // skip-reason: platform - Windows reports an exit code, not the signal that ended a process
-test("a POSIX client killed from outside explains itself, unlike one the agent stopped",{skip:windows,timeout:testBudget},async()=>{
+test("a POSIX client killed from outside explains itself, unlike one the agent stopped",{skip:windows,timeout:testBudget},async(t)=>{
  const killed=await execWithoutShell(cp.execFile,[process.execPath,"-e","process.stderr.write('partial',()=>process.kill(process.pid,'SIGKILL'));setInterval(()=>{},1000)"],commandBudget,buildMinimalSubprocessEnv());
  assert.equal(killed.exitCode,null);assert.match(killed.stderr,/^the command was killed \(SIGKILL\) .*memory limit.*\npartial$/);
  const stopped=await execWithoutShell(cp.execFile,[process.execPath,"-e","process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],400,buildMinimalSubprocessEnv());
  assert.match(stopped.execError.message,/timed out/);assert.equal(stopped.stderr,"");
+ for(const cause of ["timeout","lease","output"])await t.test("cannot stop the client after "+cause,async(t)=>{
+   const {EventEmitter}=require("node:events"),ac=new AbortController();
+   const child=Object.assign(new EventEmitter(),{pid:12345,stdout:new EventEmitter(),stderr:new EventEmitter()});
+   t.mock.method(cp,"spawn",()=>child);
+   t.mock.method(process,"kill",()=>{throw Object.assign(new Error("private-argument-needle"),{code:"EPERM"});});
+   const running=execWithoutShell(cp.execFile,["test-client","private-argument-needle"],cause==="timeout"?20:5000,{},ac.signal);
+   child.stdout.emit("data",Buffer.from("starting"));
+   child.stderr.emit("data",Buffer.from("partial"));
+   if(cause==="lease")ac.abort();
+   if(cause==="output")child.stdout.emit("data",Buffer.alloc(10*1024*1024));
+   const result=await running;
+   assert.equal(result.exitCode,null);
+   assert.equal(result.stdout,"starting");
+   assert.match(result.stderr,{timeout:/timed out/,lease:/lease cancelled/,output:/exceeded its bound/}[cause]);
+   assert.match(result.stderr,/could not stop.*may still be running/);
+   assert.match(result.stderr,/partial$/);
+   assert.doesNotMatch(result.stderr,/private-argument-needle|Access denied starting/);
+   assert.ok(Buffer.byteLength(result.stdout)+Buffer.byteLength(result.stderr)<=10*1024*1024);
+ });
 });
 test("native excessive-output command fails bounded and terminates its actual process",{timeout:testBudget},async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"certops-acme-output-")),receipt=path.join(directory,"pid"),ac=new AbortController();let proof;
@@ -94,7 +113,7 @@ test("native command preserves quoted and empty arguments", {timeout:testBudget}
     // A test-only copy records fixed startup phases without mixing diagnostics
     // into client output or changing the production wrapper's inputs.
     let source=fs.readFileSync(path.join(__dirname,"windows-command.ps1"),"utf8").replace(/^([ \t]*\$stage='([a-z-]+)')\r?$/gm,(_line,assignment,stage)=>assignment+`\n  [IO.File]::WriteAllText($env:CERTOPS_STARTUP_RECEIPT,'${stage}')`);
-    for(const [anchor,stage] of [["IntPtr job=CreateJobObject","create-job"],["Check(CreateProcess(","create-process"],["Check(AssignProcessToJobObject(","assign-job"],["Check(ResumeThread(","resume-client"],["Check(WaitForSingleObject(","wait-client"]]) {
+    for(const [anchor,stage] of [["IntPtr job=CreateJobObject","create-job"],["if(!CreateProcess(","create-process"],["Check(AssignProcessToJobObject(","assign-job"],["Check(ResumeThread(","resume-client"],["Check(WaitForSingleObject(","wait-client"]]) {
       assert.ok(source.includes(anchor),`Native startup probe anchor missing: ${anchor}`);
       source=source.replace(anchor,`System.IO.File.WriteAllText(Environment.GetEnvironmentVariable("CERTOPS_STARTUP_RECEIPT"),"${stage}"); ${anchor}`);
     }
@@ -138,8 +157,16 @@ exit $LASTEXITCODE
       wrapper.stdin.write(JSON.stringify({executable:process.execPath,arguments:["-e","process.stdout.write('framed')"]})+"\n");
     });
     }
-    const refused=await execWithoutShell(cp.execFile,[path.join(directory,"missing-client.exe"),"private-argument-needle"],commandBudget,buildMinimalSubprocessEnv());
-    assert.ok(refused.execError);assert.match(refused.stderr,/failed at execute-client \(code [0-9]+\)/);assert.doesNotMatch(refused.stderr,/private-argument-needle|missing-client/);
+    fs.mkdirSync(path.join(directory,"denied.exe"));
+    for(const [client,message] of [
+      ["missing-client.exe", /ACME executable not found/],
+      [path.join("missing-folder","missing-client.exe"), /ACME executable not found/],
+      ["denied.exe", /Access denied starting the ACME client/],
+    ]){
+      const refused=await execWithoutShell(cp.execFile,[path.join(directory,client),"private-argument-needle"],commandBudget,buildMinimalSubprocessEnv());
+      assert.equal(refused.exitCode,1);assert.match(refused.stderr,message);
+      assert.doesNotMatch(refused.stderr,/private-argument-needle|missing-client|denied\.exe|missing-folder/);
+    }
     } finally {fs.rmSync(directory,{recursive:true,force:true});}
   }
   const args=["", "café/测试", "space value", 'embedded"quote', "trailing space \\"];
