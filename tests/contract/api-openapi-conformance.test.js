@@ -52,6 +52,7 @@ describe("API OpenAPI conformance contract", () => {
     const event = yaml.match(/\n    AuditEvent:\n([\s\S]*?)(?=\n    \w+:|$)/);
     assert.ok(event);
     assert.match(event[1], /actor_user_id:\s+type: integer\s+nullable: true/);
+    assert.match(event[1], /actor_display_name:\s+type: string\s+nullable: true/);
     // Only one branch can accept null, otherwise oneOf rejects it.
     assert.match(
       event[1],

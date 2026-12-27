@@ -670,14 +670,16 @@ function commonNameFromSubject(subject) {
 
 function certificateFor(observation) {
   const publicCertificate = observation.publicCertificate || {};
+  const certificateName =
+    commonNameFromSubject(publicCertificate.subject) || publicCertificate.subjectAltNames?.[0];
   return {
     certificatePem: publicCertificate.certificatePem || null,
     // The display name also appears on the linked asset. Use certificate facts only.
     commonName:
-      commonNameFromSubject(publicCertificate.subject) ||
-      publicCertificate.subjectAltNames?.[0] ||
+      certificateName ||
       publicCertificate.subject?.match(/(?:^|\n|,\s*)O\s*=\s*([^,\n]+)/i)?.[1]?.trim() ||
       `Certificate ${observation.fingerprintSha256.slice(0, 12)}`,
+    commonNameIsDisplayLabel: !certificateName,
     fingerprintSha256: observation.fingerprintSha256,
     issuer: publicCertificate.issuer || null,
     notAfter: publicCertificate.notAfter || null,

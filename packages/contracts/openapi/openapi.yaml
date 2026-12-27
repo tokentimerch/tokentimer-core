@@ -19982,6 +19982,7 @@ components:
           nullable: true
         actor_display_name:
           type: string
+          nullable: true
         subject_user_id:
           type: integer
         action:

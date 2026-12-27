@@ -1754,7 +1754,25 @@ export async function runCertOpsMaintenance({
   results.operatorRequestSweep = await runIsolated(
     "operator-request-sweep",
     log,
-    () => operatorRequestSweeper({ client: dbPool }),
+    async () => {
+      const client = await dbPool.connect();
+      let releaseError;
+      try {
+        await client.query("BEGIN");
+        const result = await operatorRequestSweeper({ client });
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          releaseError = rollbackError;
+        }
+        throw error;
+      } finally {
+        client.release(releaseError);
+      }
+    },
     {
       enabled: isSweepEnabled("operator-request-sweep", env),
       timeoutMs: resolveSweepTimeoutMs("operator-request-sweep", env),
