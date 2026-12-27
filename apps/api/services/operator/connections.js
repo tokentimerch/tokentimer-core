@@ -215,6 +215,12 @@ function connectionFromRow(row, now = new Date()) {
 // on a caller-supplied transaction client.
 async function resolveCurrentWorkspaceRole(db, { userId, workspaceId, lock = false, skipLocked = false }) {
   const suffix = lock ? ` FOR SHARE${skipLocked ? " SKIP LOCKED" : ""}` : "";
+  if (lock) {
+    // Role changes lock the workspace before the membership. Follow that order
+    // across inventory writes, renewals and job claims, including SKIP LOCKED.
+    const workspace = await db.query(`SELECT id FROM workspaces WHERE id = $1${suffix}`, [workspaceId]);
+    if (!workspace.rows[0]) return null;
+  }
   const membership = await db.query(
     `SELECT role FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2${suffix}`,
     [userId, workspaceId],
