@@ -88,10 +88,17 @@ describe("API OpenAPI conformance contract", () => {
       const start = yaml.indexOf(route);
       assert.ok(start >= 0, route);
       const params = yaml.slice(start, yaml.indexOf("\n  /", start + route.length));
-      assert.match(params, /name: workspaceId, in: path, required: true/);
+      assert.match(params, /name: workspaceId, in: path, required: true, schema: \{ type: string, format: uuid \}/);
     }
     const request = yaml.slice(yaml.indexOf("    IntegrationImportRequest:"), yaml.indexOf("    IntegrationImportResponse:"));
     assert.match(request, /Automation tokens require the top-level scan_id/);
+    assert.match(request, /\n        scan_id:\s+type: string\s+format: uuid/);
+    assert.doesNotMatch(request.slice(0, request.indexOf("        workspace_id:")), /minItems:/);
+    for (const route of ["vault/import", "import"]) {
+      const start = yaml.indexOf("  /api/v1/integrations/" + route + ":");
+      assert.ok(start >= 0, route);
+      assert.match(yaml.slice(start, yaml.indexOf("\n  /", start + 3)), /\n        "409":/);
+    }
     assert.match(request, /enabled:\s+type: boolean\s+default: false/);
     assert.match(request, /provider:\s+type: string\s+enum: \[github, gitlab, vault, aws, azure, azure-ad, gcp\]/);
     for (const schema of ["CertOpsJob", "CertOpsJobDetail"]) {
