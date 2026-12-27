@@ -740,8 +740,7 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
   return result.rows[0] || null;
 }
 
-// Ordinary discovery already refreshes certificate facts and asset domains.
-// Replace the old generated label only on a confirmed repeat observation.
+// Repair generated metadata on a confirmed repeat observation of an unnamed certificate.
 async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
   await client.query(
     `UPDATE certops_certificate_identities SET common_name = $4
@@ -750,16 +749,18 @@ async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
     [record.workspaceId, record.fingerprintSha256, host, record.commonName],
   );
   await client.query(
-    `UPDATE tokens t SET name = $5, location = $6, notes = $7
+    `UPDATE tokens t SET name = $5, location = NULL, notes = $6,
+                        domains = CASE WHEN t.domains = ARRAY[$3::text]
+                                       THEN ARRAY[]::text[] ELSE t.domains END
       WHERE t.workspace_id = $1 AND t.id = $2 AND t.type = 'ssl_cert'
         AND t.user_id IS NULL AND t.created_by IS NULL
         AND t.name = $3 AND t.location = $3 AND t.notes = $4
         AND NOT EXISTS (
           SELECT 1 FROM managed_certificates other
-           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $8
+           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $7
         )`,
     [record.workspaceId, record.tokenId, host, certOpsTokenNotes(record, [host], sourceLabel),
-      tokenNameFor(record), record.commonName, certOpsTokenNotes(record, [record.commonName], sourceLabel), record.id],
+      tokenNameFor(record), certOpsTokenNotes(record, [], sourceLabel), record.id],
   );
 }
 
