@@ -25,7 +25,7 @@ test(
       durationMs: 10_000,
       backlog: 400,
       entryBytes: 400 * 1024,
-      deadLetters: 50,
+      deadLetters: 400, // Keep retention of dead letters bounded too (another 156 MiB).
     });
     t.diagnostic(JSON.stringify(report));
 
