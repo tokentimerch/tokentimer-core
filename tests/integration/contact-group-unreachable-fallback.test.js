@@ -145,7 +145,7 @@ describe("Contact groups that cannot alert anybody", function () {
   }
 
   // One workspace with a "team" group and the "default" group.
-  async function scenario(label, { team, fallback, webhooks = [], emailOff }) {
+  async function scenario(label, { team, fallback, webhooks = [], emailOff, assignedIds = ["team"] }) {
     const workspaceId = await TestUtils.ensureDedicatedTestWorkspace(
       user.cookie,
       `Unreachable ${label} ${unique}`,
@@ -196,7 +196,7 @@ describe("Contact groups that cannot alert anybody", function () {
         type: "api_key",
         category: "key_secret",
         workspace_id: workspaceId,
-        contact_group_ids: ["team"],
+        contact_group_ids: assignedIds,
       })
       .expect(201);
     return { workspaceId, tokenId: token.body.id, groups, label };
@@ -258,6 +258,27 @@ describe("Contact groups that cannot alert anybody", function () {
       [s.tokenId, days],
     );
   }
+
+  it("uses a reachable group's threshold when another assigned group is empty", async () => {
+    const s = await scenario("mixed-thresholds", {
+      team: { emails: ["initial-recipient"] },
+      fallback: { emails: ["reachable"] },
+      assignedIds: ["team", "default"],
+    });
+    await setGroup(s, "team", { email_contact_ids: [], thresholds: [7] });
+    await setGroup(s, "default", { thresholds: [30] });
+    await reachThreshold(s, 5);
+
+    const state = await eligibility(s);
+    expect(state.status).to.equal("due");
+    expect(state.effective_threshold).to.equal(30);
+
+    await queue();
+    await deliver();
+    expect((await alerts(s)).map(({ threshold_days, status }) => [threshold_days, status]))
+      .to.deep.equal([[30, "sent"]]);
+    expect(mailedTo(s)).to.deep.equal(["reachable"]);
+  });
 
   it("keeps a missing default local when one owner has multiple workspaces", async () => {
     // The oldest workspace has a default whose id also exists here.
@@ -691,6 +712,64 @@ describe("Contact groups that cannot alert anybody", function () {
     ]);
     await save([fallback]);
     expect(await assignments()).to.deep.equal([]);
+  });
+
+  it("chooses a group with a recipient after deleting the default", async () => {
+    const s = await scenario("replace-default", {
+      team: { emails: ["leaver"] },
+      fallback: { emails: ["previous-default"] },
+    });
+    const settings = `/api/v1/workspaces/${s.workspaceId}/alert-settings`;
+    const [team, previousDefault] = s.groups;
+    const replacement = {
+      id: "backup",
+      name: "Backup",
+      email_contact_ids: [await contact(s.workspaceId, "replacement")],
+    };
+    await as("put", settings)
+      .send({ contact_groups: [team, previousDefault, replacement] })
+      .expect(200);
+    await as(
+      "delete",
+      `/api/v1/workspaces/${s.workspaceId}/contacts/${team.email_contact_ids[0]}`,
+    ).expect(200);
+
+    const before = (await as("get", settings).expect(200)).body;
+    await as("put", settings)
+      .send({
+        default_contact_group_id: null,
+        contact_groups: before.contact_groups.filter((g) => g.id !== previousDefault.id),
+      })
+      .expect(200);
+    const after = (await as("get", settings).expect(200)).body;
+    expect(after.default_contact_group_id).to.equal(replacement.id);
+    expect(after.contact_groups.map((g) => g.id)).to.deep.equal([team.id, replacement.id]);
+
+    await reachThreshold(s, 7);
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["replacement"]);
+  });
+
+  it("updates the default without replacing groups or their assignments", async () => {
+    const s = await scenario("change-default", {
+      team: { emails: ["operator"] },
+      fallback: { emails: ["previous-default"] },
+    });
+    const settings = `/api/v1/workspaces/${s.workspaceId}/alert-settings`;
+    const before = (await as("get", settings).expect(200)).body;
+    await as("put", settings)
+      .send({ default_contact_group_id: "team" })
+      .expect(200);
+    const after = (await as("get", settings).expect(200)).body;
+    expect(after.default_contact_group_id).to.equal("team");
+    expect(after.contact_groups).to.deep.equal(before.contact_groups);
+    expect(
+      await rows(
+        "SELECT contact_group_id FROM token_contact_groups WHERE token_id = $1",
+        [s.tokenId],
+      ),
+    ).to.deep.equal([{ contact_group_id: "team" }]);
   });
 
   it("warns when an agent loses email even if WhatsApp can reach the group", async () => {

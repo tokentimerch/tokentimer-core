@@ -44,7 +44,8 @@ function findGroupById(groups, groupId) {
  * means workspace default; do not consult the singular column.
  *
  * unreachableGroups (Map or Set of ids, see unreachableContactGroups) lists the
- * groups that cannot alert anybody now. When every group of the asset is in it,
+ * groups that cannot alert anybody now. Only reachable groups contribute to
+ * alert routing when the asset has any. If all its groups are unreachable,
  * the workspace default takes over, unless the default cannot either: then the
  * asset keeps its own groups, so that the blocked alert names them.
  */
@@ -81,13 +82,11 @@ function resolveContactGroupsForAsset({
     return pickDefault();
   }
   const cannotAlert = (group) => unreachableGroups?.has(String(group.id));
-  if (valid.every(cannotAlert)) {
-    const fallback = pickDefault();
-    if (fallback.length > 0 && !fallback.some(cannotAlert)) return fallback;
-  }
-  valid.sort((left, right) =>
-    compareContactGroupIdsUtf8Bytes(left.id, right.id),
-  );
+  const reachable = valid.filter((group) => !cannotAlert(group));
+  if (reachable.length > 0) return reachable;
+
+  const fallback = pickDefault();
+  if (fallback.length > 0 && !fallback.some(cannotAlert)) return fallback;
   return valid;
 }
 
