@@ -283,7 +283,7 @@ describe("CertOps details by workspace role", () => {
       );
       await pool.query(
         "UPDATE tokens SET name = $1, domains = ARRAY[$2::text], location = $2, notes = $3 WHERE id = $4",
-        [name, host, first.notes.replace("Example Trust", host), first.token_id],
+        [name, host, `${first.notes} Domains: ${host}.`, first.token_id],
       );
     };
     await seedOldLabels(host);
