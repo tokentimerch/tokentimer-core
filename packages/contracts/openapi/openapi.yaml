@@ -12073,7 +12073,7 @@ paths:
   /api/v1/workspaces/{id}/certops/agents/{agentId}/alert-settings:
     patch:
       tags: [CertOps]
-      summary: Update a CertOps agent's downtime alert settings
+      summary: Update downtime alerts and contact groups for newly discovered certificates
       operationId: updateCertOpsAgentAlertSettings
       description: >-
         Edits `downtimeAlertsEnabled`, `contactGroupId`, and/or

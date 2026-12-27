@@ -2143,8 +2143,14 @@ async function linkReconciledCertificateToken({
       [workspaceId, tokenId, certificateId],
     );
     if (shared.rows.length) {
+      // The endpoint keeps its observed certificate. Preserve operator routing
+      // on the replacement without changing the endpoint's assignments.
+      const ids = await loadAssignedGroupIds({ client, workspaceId, kind: "token", assetId: tokenId });
       tokenId = await ensureManagedCertificateToken(client, certificate,
         { workspaceId, createdBy, tokenNotesSourceLabel: "agent issuance", forceNewToken: true }, null);
+      if (ids.length) {
+        await replaceAssetContactGroups({ client, workspaceId, kind: "token", assetId: tokenId, ids });
+      }
     }
   }
 
