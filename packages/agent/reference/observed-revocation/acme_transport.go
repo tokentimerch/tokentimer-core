@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -173,30 +174,10 @@ func revokeACME(ctx context.Context, req ACMERequest, allowLoopback bool) ACMERe
 	if err != nil || len(ips) == 0 {
 		return ACMEPreSendFailure
 	}
-	for _, ip := range ips {
-		if !safeResponderIP(ip) && !(allowLoopback && ip.IsLoopback()) {
-			return ACMEPreSendFailure
-		}
-		if ip.IsPrivate() && !(allowLoopback && ip.IsLoopback()) {
-			return ACMEPreSendFailure
-		}
+	transport := acmeTransport(ips, u.Port(), req.Roots, allowLoopback)
+	if transport == nil {
+		return ACMEPreSendFailure
 	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
-	transport := &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: req.Roots}, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var last error
-		for _, ip := range ips {
-			var d net.Dialer
-			c, e := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if e == nil {
-				return c, nil
-			}
-			last = e
-		}
-		return nil, last
-	}}
 	defer transport.CloseIdleConnections()
 	guard := &acmeGuard{base: transport, origin: origin, before: req.BeforeSend}
 	client := &acme.Client{Key: req.AccountKey, KID: acme.KeyID(req.AccountKID), DirectoryURL: req.DirectoryURL, HTTPClient: &http.Client{Transport: guard, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, RetryBackoff: func(_ int, r *http.Request, _ *http.Response) time.Duration { return guard.retryDelay(r) }}
@@ -225,4 +206,52 @@ func revokeACME(ctx context.Context, req ACMERequest, allowLoopback bool) ACMERe
 		return ACMERejected
 	}
 	return ACMEOutcomeUnknown
+}
+
+// The CA endpoint must be public. The separate status reader can use private PKI.
+var reservedCAAddresses = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+var caIPv6Unicast = netip.MustParsePrefix("2000::/3")
+
+func acmeTransport(ips []netip.Addr, port string, roots *x509.CertPool, allowLoopback bool) *http.Transport {
+	if len(ips) == 0 {
+		return nil
+	}
+	for _, raw := range ips {
+		ip := raw.Unmap()
+		if allowLoopback && ip.IsLoopback() {
+			continue
+		}
+		if raw.Zone() != "" || !safeResponderIP(ip) || !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && !caIPv6Unicast.Contains(ip)) {
+			return nil
+		}
+		for _, block := range reservedCAAddresses {
+			if block.Contains(ip) {
+				return nil
+			}
+		}
+	}
+	if port == "" {
+		port = "443"
+	}
+	return &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var last error
+		for _, ip := range ips {
+			var d net.Dialer
+			c, e := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if e == nil {
+				return c, nil
+			}
+			last = e
+		}
+		return nil, last
+	}}
 }
