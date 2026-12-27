@@ -188,9 +188,9 @@ describe("Account deletion and workspaces shared with other people", () => {
     const enrollments = require("../../apps/api/services/operator/enrollments");
     const first = await createWorkspace(creator, [[colleague, "workspace_manager"]]);
     const second = await createWorkspace(creator, [[creator, "viewer"], [colleague, "viewer"]]);
-    const issue = async (workspaceId, userId) => {
+    const issue = async (workspaceId, userId, now) => {
       const { grant } = await enrollments.createGrant({
-        workspaceId, userId, name: "Pending assistant", roleCeiling: "viewer",
+        workspaceId, userId, now, name: "Pending assistant", roleCeiling: "viewer",
         scopes: ["mcp:identity:read"],
       });
       return () => enrollments.getGrant({ workspaceId, grantId: grant.id });
@@ -198,6 +198,7 @@ describe("Account deletion and workspaces shared with other people", () => {
     const own = await issue(first, creator.id);
     const other = await issue(second, creator.id);
     const kept = await issue(first, colleague.id);
+    const expired = await issue(first, creator.id, new Date(Date.now() - 20 * 60 * 1000));
 
     await deleteAccount(await signIn(creator)).expect(200);
 
@@ -208,6 +209,18 @@ describe("Account deletion and workspaces shared with other people", () => {
       expect(grant.revokedBy).to.equal(creator.id);
     }
     expect((await kept()).status).to.equal("pending");
+    expect((await expired()).status).to.equal("revoked");
+    const events = await TestUtils.execQuery(
+      `SELECT workspace_id, target_type, metadata FROM audit_events
+        WHERE action = 'OPERATOR_ENROLLMENT_REVOKED' AND subject_user_id = $1`,
+      [creator.id],
+    );
+    expect(events.rows).to.have.deep.members([
+      { workspace_id: first, target_type: "operator_enrollment",
+        metadata: { enrollment_id: (await own()).id, reason: "account_deleted" } },
+      { workspace_id: second, target_type: "operator_enrollment",
+        metadata: { enrollment_id: (await other()).id, reason: "account_deleted" } },
+    ]);
   });
 
   it("keeps the assistant enrollment when account deletion needs confirmation", async () => {
@@ -224,6 +237,11 @@ describe("Account deletion and workspaces shared with other people", () => {
     expect(saved.status).to.equal("pending");
     expect(saved.revokedAt).to.equal(null);
     expect(saved.revokedBy).to.equal(null);
+    const audit = await TestUtils.execQuery(
+      "SELECT 1 FROM audit_events WHERE action = 'OPERATOR_ENROLLMENT_REVOKED' AND metadata->>'enrollment_id' = $1",
+      [grant.id],
+    );
+    expect(audit.rows).to.be.empty;
   });
 
   it("never makes a manager or viewer the creator of a workspace without an admin", async () => {
