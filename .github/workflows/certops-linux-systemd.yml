@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   linux-systemd:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test/revocation-origins-systemd'
     strategy:
       fail-fast: false
       matrix:

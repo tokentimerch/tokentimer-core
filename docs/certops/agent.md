@@ -28,6 +28,7 @@ In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry ru
 - [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.
 - [Verify the live certificate](verify-live-service.md): compare the actual served identity after installation or renewal.
 - [Windows configuration maintenance](windows-maintenance.md): preserve enrolled identity, protected state and private-CA trust.
+- [Check revocation](agent/configuration/trust.md#check-revocation) and approve OCSP and CRL addresses.
 - [Trust and signing-key rotation](agent/trust-and-key-rotation.md): CA distribution/revocation and signing-key changes.
 - [Operations](agent/operations.md): upgrades, troubleshooting, compatibility, and retirement.
 
