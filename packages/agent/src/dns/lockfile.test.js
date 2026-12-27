@@ -132,6 +132,57 @@ test("an expired holder releasing during removal lets the waiter retry immediate
   assert.deepEqual(fs.readdirSync(lockDir), []);
 });
 
+test("a failed stale lock removal reports the disk error and drops its claim", async (t) => {
+  const { lockDir, lockPath } = createLockDir(t);
+  fs.writeFileSync(lockPath, "abandoned");
+  const expired = new Date(Date.now() - 60_000);
+  fs.utimesSync(lockPath, expired, expired);
+  const unlink = fs.unlinkSync;
+  let attempts = 0;
+  t.mock.method(fs, "unlinkSync", file => {
+    if (file === lockPath && attempts++ === 0) {
+      throw Object.assign(new Error("disk error"), { code: "EIO" });
+    }
+    return unlink(file);
+  });
+  await assert.rejects(withFileLock(KEY, () => "ran", { lockDir, staleMs: 1000 }), { code: "EIO" });
+  assert.equal(attempts, 1);
+  assert.deepEqual(fs.readdirSync(lockDir), [LOCK_NAME]);
+});
+
+test("release and takeover cannot both remove the same expired lock", async (t) => {
+  const { lockDir, lockPath } = createLockDir(t);
+  const unlink = fs.unlinkSync;
+  let waiting;
+  let entered = false;
+  let finish;
+  const hold = new Promise(resolve => { finish = resolve; });
+  t.mock.method(fs, "unlinkSync", file => {
+    if (file === lockPath && !waiting) {
+      // Start a waiter between the holder's last ownership check and unlink.
+      waiting = true;
+      waiting = withFileLock(KEY, () => {
+        entered = true;
+        return hold;
+      }, { lockDir, ...FAST, staleMs: 1000 });
+    }
+    return unlink(file);
+  });
+  try {
+    await withFileLock(KEY, () => {
+      const expired = new Date(Date.now() - 60_000);
+      fs.utimesSync(lockPath, expired, expired);
+    }, { lockDir, ...FAST });
+    assert.ok(waiting);
+    assert.equal(entered, false);
+  } finally {
+    finish();
+    await waiting;
+  }
+  assert.equal(entered, true);
+  assert.deepEqual(fs.readdirSync(lockDir), []);
+});
+
 test("only transient Windows access refusals are retried, at most 100 times", async (t) => {
   const { lockDir, lockPath } = createLockDir(t);
   const platform = Object.getOwnPropertyDescriptor(process, "platform");

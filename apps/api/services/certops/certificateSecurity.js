@@ -74,6 +74,19 @@ function retainObservedRevocationOnUnverifiedGoodSql(previous, incoming) {
       OR ${observedRevocationKnownSql(previous, "issuer_revoked")}))`;
 }
 
+// Keep verified revocation evidence, but take the address policy from a later scan.
+// A late report must not roll back either the policy revision or its diagnostics.
+function retainedRevocationWithLatestPolicySql(previous, incoming) {
+  return `CASE
+    WHEN ${incoming} ? 'revision'
+      AND (NOT (${previous} ? 'revision') OR (${incoming}->>'revision')::numeric > (${previous}->>'revision')::numeric)
+    THEN ((${previous}) - 'diagnostics')
+      || jsonb_build_object('revision', ${incoming}->'revision')
+      || CASE WHEN ${incoming} ? 'diagnostics'
+           THEN jsonb_build_object('diagnostics', ${incoming}->'diagnostics') ELSE '{}'::jsonb END
+    ELSE ${previous} END`;
+}
+
 // A chain check identifies the exact intermediate certificate, independently
 // of its name or public key. Re-express that proof as a direct revocation of
 // the intermediate when projecting that fingerprint's inventory record.
@@ -234,6 +247,7 @@ module.exports = {
   observedRevocationKnownSql,
   observedRevocationPrioritySql,
   retainObservedRevocationOnUnverifiedGoodSql,
+  retainedRevocationWithLatestPolicySql,
   issuerEvidenceSql,
   isObservedCertificateCompromised,
   _test: { certificateIssuedBy },

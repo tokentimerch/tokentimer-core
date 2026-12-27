@@ -168,7 +168,9 @@ describe('the revocation panel of the first certificate step', () => {
 
   it('waits for that agent instead of showing the previous one', async () => {
     mount(FirstCertificateStep, { certops: linux, items: [fresh, old] });
-    await screen.findByText(/has not reported revocation information yet/);
+    await screen.findByText(
+      /No revocation report is available for this selection/
+    );
     expect(box(/crl\.first/)).toBeNull();
     expect(panel().textContent).toContain('web-02');
   });

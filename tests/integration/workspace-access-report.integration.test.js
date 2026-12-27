@@ -134,12 +134,14 @@ describe("Workspace access report (real database)", function () {
       const unverified = await addUser(client, { email_verified: false });
       const systemAdmin = await addUser(client, { is_admin: true });
       const invited = await addUser(client);
+      const removed = await addUser(client);
       const viaSso = await addUser(client, { auth_method: "oidc" });
       const workspace = await addWorkspace(client, admin, {
         [admin]: "admin",
         [unverified]: "viewer",
         [systemAdmin]: "workspace_manager",
         [invited]: "workspace_manager",
+        [removed]: "workspace_manager",
       });
       await addWorkspace(client, recent, { [recent]: "admin" });
       await client.query(
@@ -148,8 +150,11 @@ describe("Workspace access report (real database)", function () {
       );
       await client.query(
         `INSERT INTO audit_events (actor_user_id, subject_user_id, workspace_id, action)
-         VALUES ($1, $1, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED')`,
-        [invited, workspace],
+         VALUES ($1, $1, $2, 'MEMBER_REMOVED'),
+                ($1, $1, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED'),
+                ($3, $3, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED'),
+                ($1, $3, $2, 'MEMBER_REMOVED')`,
+        [invited, workspace, removed],
       );
       await client.query(
         "INSERT INTO sso_providers (slug, type, display_name, enabled) VALUES ($1, 'oidc', $2, FALSE)",
@@ -190,6 +195,7 @@ describe("Workspace access report (real database)", function () {
       const unexplained = report.managers_without_recorded_origin.map((item) => item.user_id);
       expect(unexplained).to.include(systemAdmin);
       expect(unexplained).to.not.include(invited);
+      expect(unexplained).to.include(removed);
       expect(forWorkspace(report.pending_admin_invitations, workspace)).to.have.length(1);
 
       // Names, addresses and credentials of every seeded row carry the marker.
@@ -312,7 +318,7 @@ describe("Workspace access report (real database)", function () {
           invited_by INTEGER);
         CREATE TABLE workspace_invitations (id UUID, workspace_id UUID, role TEXT,
           accepted_at TIMESTAMPTZ, created_at TIMESTAMPTZ);
-        CREATE TABLE audit_events (actor_user_id INTEGER, subject_user_id INTEGER,
+        CREATE TABLE audit_events (id SERIAL PRIMARY KEY, actor_user_id INTEGER, subject_user_id INTEGER,
           workspace_id UUID, action TEXT, occurred_at TIMESTAMPTZ);
         CREATE TABLE migrations (version INTEGER);
         INSERT INTO users VALUES (1, 'a@example.test', 'A', 'local', TRUE, TRUE),

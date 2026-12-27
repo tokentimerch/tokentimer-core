@@ -67,6 +67,16 @@ accepts a leaf-plus-intermediate PEM only when that intermediate is already
 in `LocalMachine\CA`. The same PEM fails with `CERT_E_CHAINING`
 (`0x800b010a`) when the intermediate is present only in the PEM.
 
+## State paths for acme.sh
+
+Keep the agent state path free of spaces. The generic Windows archive uses
+`C:\ProgramData\TokenTimerAgent\state`. The test package with bundled Node.js fixes
+the state path at `C:\Program Files\TokenTimerAgent\state`. Starting with agent 0.24.0,
+use acme.sh 3.1.2 (pinned in Windows CI) or 3.1.3 for paths with spaces.
+Versions 3.1.4 through 3.1.8 report “The --home or --config-home path can not
+contain spaces” even if you move the client. Check the
+[version matrix](../operations/compatibility.md#supported-platform--tool-version-matrix).
+
 ## Windows Certificate Store
 
 On a Windows agent that declares `windows-store-only-acme-v1` and
@@ -74,10 +84,7 @@ On a Windows agent that declares `windows-store-only-acme-v1` and
 choose **Windows Certificate Store only** in the guided setup, or send an issue
 job whose target is `{"type":"windows-cert-store","reference":"<dns name>","store":"My"}`.
 For a manual Windows Store issue job, select the ACME client that matches the
-configured command profile. The default is certbot. Keep the agent state path free
-of spaces for acme.sh. From agent 0.24.0, acme.sh 3.1.2 and 3.1.3 also work
-with spaces. Versions 3.1.4 through 3.1.8 reject them. See the
-[version matrix](../operations/compatibility.md#supported-platform--tool-version-matrix).
+configured command profile. The default is certbot.
 The certificate and its protected key are installed in `LocalMachine\My`. No
 IIS site, HTTPS binding or web server reload is needed, and automatic renewal
 stays off until you enable it explicitly. The payload carries `target`, `sans`,

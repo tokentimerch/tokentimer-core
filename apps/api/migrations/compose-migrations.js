@@ -234,6 +234,29 @@ function composeMigrations(migrations, recorded = []) {
     extensions.splice(extensions.length - late.length, late.length,
       ...appliedLate, ...late.filter((entry) => !appliedLate.includes(entry)));
   }
+  // Compact previews could append the automation migrations, then the admin
+  // marker, before the ACME receipts arrived. Preserve only that exact prefix.
+  // The normal history checks still validate the complete ledger below.
+  const receipts = byName.get("certops_acme_file_issuance_receipts");
+  const restore = rows.findIndex((row) => row.name === "certops_identity_restore");
+  if (receipts?.version === 140 && restore >= 0 && rows[restore].version < 139) {
+    const beforeReceipts = [
+      [141, "workspace_automation_tokens"],
+      [142, "automation_renewal_requests"],
+      [148, "system_admin_membership_origin"],
+    ];
+    let last;
+    for (const [index, [version, name]] of beforeReceipts.entries()) {
+      const row = rows[restore + 1 + index];
+      if (row?.name !== name || row.version !== rows[restore].version + 1 + index ||
+          byName.get(name)?.version !== version) break;
+      last = byName.get(name);
+    }
+    if (last) {
+      extensions.splice(extensions.indexOf(receipts), 1);
+      extensions.splice(extensions.indexOf(last) + 1, 0, receipts);
+    }
+  }
   const ssoPreview = composeSsoPreview(migrations, recorded, tail, extensions, byName);
   if (ssoPreview) return ssoPreview;
   // A reviewed #714 preview may have applied its index before PagerDuty

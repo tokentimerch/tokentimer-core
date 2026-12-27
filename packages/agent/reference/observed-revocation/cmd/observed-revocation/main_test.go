@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,8 +12,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -223,6 +227,76 @@ func TestInspectListsAddressesWithoutTrustOrVerdict(t *testing.T) {
 	}
 	if err := run(strings.NewReader(`{"leaf":"","mode":"fetch"}`), &bytes.Buffer{}, now); err == nil {
 		t.Fatal("accepted an unknown mode")
+	}
+}
+
+func TestInspectReportsTheIssuerWithoutResolvingApprovedOrigins(t *testing.T) {
+	var resolved atomic.Bool
+	previous := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		resolved.Store(true)
+		return nil, errors.New("inspection must stay local")
+	}}
+	t.Cleanup(func() { net.DefaultResolver = previous })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	issue := func(n int64, name, origin string, parent *x509.Certificate, signer *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey, string) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(n), Subject: pkix.Name{CommonName: name},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true}
+		if name != "leaf" {
+			tpl.IsCA, tpl.KeyUsage = true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign
+		}
+		if origin != "" {
+			tpl.CRLDistributionPoints = []string{origin + "/current.crl"}
+		}
+		if parent == nil {
+			parent, signer = tpl, key
+		}
+		raw, err := x509.CreateCertificate(rand.Reader, tpl, parent, &key.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert, key, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))
+	}
+	const leafOrigin, issuerOrigin = "http://leaf.example.test", "http://issuer.example.test"
+	root, rootKey, rootPEM := issue(1, "root", "", nil, nil)
+	issuer, issuerKey, issuerPEM := issue(2, "issuer", issuerOrigin, root, rootKey)
+	_, _, leafPEM := issue(3, "leaf", leafOrigin, issuer, issuerKey)
+	for _, group := range []string{"intermediates", "systemIntermediates"} {
+		input, err := json.Marshal(map[string]any{"mode": "inspect", "leaf": leafPEM, group: []string{issuerPEM}, "roots": []string{rootPEM}, "allowedOrigins": []string{leafOrigin, issuerOrigin}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		if err := run(bytes.NewReader(input), &output, now); err != nil {
+			t.Fatal(err)
+		}
+		var got response
+		if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Load() || got.Reason != "" || got.ChainStatus != "unknown" || len(got.Endpoints) != 2 {
+			t.Fatalf("%s: DNS lookup %t, result %+v", group, resolved.Load(), got)
+		}
+		want := map[string]string{leafOrigin: "leaf", issuerOrigin: "issuer"}
+		for _, item := range got.Endpoints {
+			if item.Source != want[item.Origin] || item.Approval != "approved" || item.Outcome != "not_contacted" {
+				t.Fatalf("unexpected endpoint: %+v", item)
+			}
+			delete(want, item.Origin)
+		}
+		if len(want) > 0 {
+			t.Fatalf("missing endpoints: %v", want)
+		}
 	}
 }
 
