@@ -7,6 +7,7 @@ const path = require("node:path");
 
 const recover = "recover-workspace-admin";
 const report = "workspace-access-report";
+const formerAdminReport = "former-system-admin-access";
 
 function runWithFailure(command, code) {
   // Run the CLI as the main module. Only the checked-out database client is
@@ -29,7 +30,7 @@ function runWithFailure(command, code) {
     require("node:module").runMain();
   `;
   const cwd = path.resolve(__dirname, "../../apps/api");
-  const args = command === report ? [] : [
+  const args = command !== recover ? [] : [
     "--workspace", "00000000-0000-4000-8000-000000000001", "--user", "1", "--reason", "No owner after upgrade",
   ];
   const result = spawnSync(process.execPath, ["-e", setup, path.join(cwd, "scripts", command + ".js"), ...args], {
@@ -51,6 +52,11 @@ test("a disconnected recovery client reports how to check the result without dis
 test("a disconnected report client returns a single error and no partial JSON", () => {
   assert.equal(runWithFailure(report, "57P01"),
     "Workspace access report failed (57P01). Nothing was changed.");
+});
+
+test("a disconnected former system admin report returns a single error and no partial JSON", () => {
+  assert.equal(runWithFailure(formerAdminReport, "57P01"),
+    "Former system admin report failed (57P01). Nothing was changed.");
 });
 
 for (const code of ["55P03", "40P01"]) {
