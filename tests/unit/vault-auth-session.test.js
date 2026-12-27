@@ -77,6 +77,29 @@ async function withVault(handler, run) {
   }
 }
 
+describe("Vault not-found evidence", () => {
+  it("classifies a confirmed absence while keeping metadata error bodies redacted", async () => {
+    await withVault((req, res) => {
+      const body = req.url.endsWith("/absent") ? { errors: [] } : { errors: ["unavailable"] };
+      json(res, 404, body);
+    }, async ({ address }) => {
+      for (const [name, confirmed] of [["absent", true], ["unavailable", false]]) {
+        await assert.rejects(() => vaultRequest({
+          address,
+          token: "fixture",
+          path: `/v1/secret/metadata/${name}`,
+          redactResponseBody: true,
+        }), error => {
+          assert.equal(error.status, 404);
+          assert.equal(error.vaultConfirmedAbsent === true, confirmed);
+          assert.equal(Object.hasOwn(error, "body"), false);
+          return true;
+        });
+      }
+    });
+  });
+});
+
 describe("parseVaultAuthFromBody", () => {
   it("accepts token mode with optional namespace", () => {
     const parsed = parseVaultAuthFromBody({

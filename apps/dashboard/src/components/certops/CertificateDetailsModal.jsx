@@ -3,6 +3,7 @@ import {
   ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
+import { CertificateRevocationSection } from './RevocationOrigins.jsx';
 import Section from '../DashboardDetailsSection.jsx';
 import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
@@ -52,12 +53,14 @@ import {
 import CertificateDeployments from './CertificateDeployments.jsx';
 import CertificateInstances from './CertificateInstances.jsx';
 import CertificateTimeline from './CertificateTimeline.jsx';
+import IssuerRevocationPanel from './IssuerRevocationPanel.jsx';
 import CertificateObservationHistory from './CertificateObservationHistory.jsx';
 import KeyLocalityPlaces from './KeyLocalityPlaces.jsx';
 import RenewalBadge from './RenewalBadge.jsx';
 import RenewalScheduleFacts from './RenewalScheduleFacts.jsx';
 import RenewalPathBadge from './RenewalPathBadge.jsx';
 import { jobSubjectHref } from './certopsResourceLinks.js';
+import { useCertOpsCanManage } from './useCertOps.js';
 import {
   expiryDescriptor,
   AMBIGUOUS_CERTIFICATE_LINK_MESSAGE,
@@ -187,6 +190,7 @@ function DetailRow({
 // Collapsed by default; lives at the end of Certificate operations.
 function CertificateDiagnostics({
   certificate,
+  identityId,
   canCompare,
   uncheckedRevocation,
   workspaceId,
@@ -226,6 +230,15 @@ function CertificateDiagnostics({
                 fingerprint={certificate.fingerprintSha256}
               />
             ) : null}
+          </DetailRow>
+        ) : null}
+        {hasValue(identityId) ? (
+          <DetailRow label='Certificate identity UUID' {...rowProps}>
+            <CopyableId
+              id={identityId}
+              size='sm'
+              color='dashboard.modal.text'
+            />
           </DetailRow>
         ) : null}
         {hasValue(certificate?.id) ? (
@@ -346,6 +359,7 @@ export default function CertificateDetailsModal({
   isOpen,
   onClose,
   isViewer,
+  canManageRevocation = !isViewer,
   contactGroups = [],
   workspaceContacts = [],
   onTokenUpdated,
@@ -371,6 +385,7 @@ export default function CertificateDetailsModal({
     primaryButtonProps,
     tokens: modalTokens,
   } = useDashboardModalProps();
+  const canManage = useCertOpsCanManage();
   const editFieldId = useId();
   const [saving, setSaving] = useState(false);
   const [hasObservationHistory, setHasObservationHistory] = useState(false);
@@ -465,8 +480,10 @@ export default function CertificateDetailsModal({
       (observation.verdict === 'not_configured' &&
         !revocationNeedsAttention(observedRevocationDescriptor(observation))));
   const showRevocation = hasRevocation && !uncheckedRevocation;
+  const certificateIdentityId = identityId || certificate?.identityId;
   const hasDiagnostics =
     uncheckedRevocation ||
+    hasValue(certificateIdentityId) ||
     hasAnyValue(certificate?.fingerprintSha256, certificate?.id);
   const hasCertificateOperations =
     hasDiagnostics ||
@@ -763,17 +780,32 @@ export default function CertificateDetailsModal({
           {ambiguousLink ? (
             <Box mb={4} role='status'>
               <Text fontSize='sm' color='dashboard.modal.muted'>
-                {AMBIGUOUS_CERTIFICATE_LINK_MESSAGE}
+                {canManage
+                  ? AMBIGUOUS_CERTIFICATE_LINK_MESSAGE
+                  : 'This asset is linked to multiple managed certificates.'}
               </Text>
-              <Link
-                as={RouterLink}
-                to={`/certops/certificates${token.workspace_id ? `?workspace=${encodeURIComponent(token.workspace_id)}` : ''}`}
-                fontSize='sm'
-                color='blue.400'
-              >
-                Choose a certificate in Certificate Management
-              </Link>
+              {canManage ? (
+                <Link
+                  as={RouterLink}
+                  to={`/certops/certificates${token.workspace_id ? `?workspace=${encodeURIComponent(token.workspace_id)}` : ''}`}
+                  fontSize='sm'
+                  color='blue.400'
+                >
+                  Choose a certificate in Certificate Management
+                </Link>
+              ) : null}
             </Box>
+          ) : null}
+          {certificate?.topologyRedacted ? (
+            <Text
+              mb={4}
+              fontSize='sm'
+              color='dashboard.modal.muted'
+              role='status'
+            >
+              Server names, paths and agent messages are visible to workspace
+              managers.
+            </Text>
           ) : null}
 
           <Box minW={0}>
@@ -1060,6 +1092,18 @@ export default function CertificateDetailsModal({
               </Section>
             ) : null}
 
+            {hasRevocation && !isEditing ? (
+              <CertificateRevocationSection
+                certificate={certificate}
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                canManage={canManageRevocation}
+                enclosed={compactTableSections}
+                onRefresh={certOps.refresh}
+              />
+            ) : null}
+
             {hasCertificateOperations ? (
               <Section
                 title='Certificate operations'
@@ -1078,6 +1122,7 @@ export default function CertificateDetailsModal({
                         certificate?.fingerprintSha256,
                       ])}
                       certificate={certificate}
+                      identityId={certificateIdentityId}
                       canCompare={isOpen && !isEditing}
                       uncheckedRevocation={uncheckedRevocation}
                       workspaceId={
@@ -1197,7 +1242,7 @@ export default function CertificateDetailsModal({
                 </Box>
               </Section>
             ) : null}
-            {certificate?.id || identityId ? (
+            {canManage && (certificate?.id || identityId) ? (
               <CertificateDeployments
                 workspaceId={
                   workspaceId || certOps.workspaceId || token.workspace_id
@@ -1205,7 +1250,7 @@ export default function CertificateDetailsModal({
                 managedCertificateId={
                   identityId ? managedCertificateId : certificate?.id
                 }
-                identityId={identityId || certificate?.identityId}
+                identityId={certificateIdentityId}
                 isOpen={isOpen}
                 registration={
                   !isEditing && !currentRegistration?.changed
@@ -1256,6 +1301,14 @@ export default function CertificateDetailsModal({
               </Box>
             ) : null}
 
+            {certificate?.id ? (
+              <IssuerRevocationPanel
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                certificateId={certificate.id}
+              />
+            ) : null}
             {certificate?.id ? (
               <CertificateTimeline
                 compact

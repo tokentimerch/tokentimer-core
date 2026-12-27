@@ -201,7 +201,16 @@ describe('Import preview freshness', () => {
     );
     const rules = screen.getByRole('group', { name: 'Rules by path prefix' });
     expect(rules).toBeInTheDocument();
+    expect(rules).toHaveTextContent(
+      /current version’s creation date.*even if the credential stays the same/
+    );
+    expect(rules).toHaveTextContent(
+      /actual rotations.*custom_metadata\.last_rotated_at.*YYYY-MM-DD.*seconds and a time zone.*UTC/
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    expect(
+      screen.getByLabelText('Rotation rule 1 date source')
+    ).toHaveDisplayValue('Last recorded rotation');
     fireEvent.change(screen.getByLabelText('Rotation rule 1 path prefix'), {
       target: { value: 'secret/production' },
     });
@@ -215,6 +224,9 @@ describe('Import preview freshness', () => {
     fireEvent.change(screen.getByLabelText('Rotation rule 2 date source'), {
       target: { value: 'updated_time' },
     });
+    expect(
+      screen.getByLabelText('Rotation rule 2 date source')
+    ).toHaveDisplayValue('KV version created');
     const include = {
       kv: false,
       pki: true,

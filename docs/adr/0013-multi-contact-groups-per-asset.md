@@ -244,6 +244,23 @@ group tables.
    5. If the default itself is missing from JSONB, it is dropped like
       any other stale id. A fully empty result means no group: no
       channels, no digest candidates from this asset.
+   6. *(Added 2026-12-25.)* If none of the remaining groups can alert
+      anybody, the default replaces them, provided that it can. A group
+      cannot alert anybody when it has no contact with an address and no
+      existing webhook, when its only channel is switched off or not
+      configured, or when recipient verification refuses all its contacts.
+      The rule is `unreachableContactGroups` in
+      `packages/recipient-verification/groupReach.js`. It is evaluated at
+      enqueue and again at delivery, and never changes the assignment. A
+      failure that can pass, such as an SMTP or webhook error, does not
+      count: it follows the normal retries. When the default cannot alert
+      anybody either, the asset keeps its own groups, so that the blocked
+      alert names the group to repair. One group that works is enough to
+      keep the default out, even if its thresholds differ. An alert already
+      sent to the default stays closed for that threshold. A blocked expiry
+      alert that nobody received can move to the default once automatically.
+      Other blocked alerts require manual requeue. A reached threshold stays
+      suppressed when email being disabled is the only obstacle.
 
    **Thresholds (expiry windows).** Each resolved group's effective
    threshold list is its `thresholds[]` when that array is present and
@@ -390,6 +407,26 @@ group tables.
    `contact_group_ids` JSONB on the same row (decision 1). Workspace
    contacts, webhook URL lists, and the JSONB group documents are
    unchanged.
+
+9. **Agent-discovered certificates copy the agent's groups once.**
+
+   *(Added 2026-12-24.)* When an agent observation creates a token, that
+   token receives the agent's current membership, read from
+   `certops_agent_contact_groups` for the authenticated agent row, in the
+   admission transaction. Ids that no longer exist in the workspace are
+   left out. So are groups with no recipient left: no contact of the
+   workspace with an address for the channel, and no existing webhook. An
+   empty result keeps the workspace default, so that an abandoned group
+   does not leave every new certificate without an alert. Channel settings and
+   recipient verification affect delivery separately. If none of the
+   assigned groups can alert anyone, the default group can receive the
+   alert and include the asset in its digest without changing the stored
+   membership. Temporary failures use the regular retries. Reusing a
+   token never changes its membership: rediscovery, rotation, a second
+   agent and a later change of the agent's groups all leave it as it is.
+   `CONTACT_GROUP_PLURAL_WRITES=false` limits requests, not this copy of a
+   stored set. Manual import, endpoint monitors, cert-manager and agent
+   issuance keep their own assignment rules.
 
 ### Schema implication
 

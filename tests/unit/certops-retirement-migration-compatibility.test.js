@@ -51,6 +51,60 @@ test("retirement preview keeps an already applied rotation tail before recovery"
   }
 });
 
+test("compact previews preserve automation and membership history that predates ACME receipts", () => {
+  const sso = [...ledger.filter((row) => row.version <= 114), { version: 115, name: "shared_sso_schema" }];
+  const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
+  const oldRegistry = migrations.filter(({ version }) => version !== 140 && version <= 148);
+  for (const initial of [preview, sso]) {
+    const before = identities(composeMigrations(oldRegistry, initial));
+    const start = before.findIndex(({ name }) => name === "workspace_automation_tokens");
+    assert.deepEqual(before.slice(start).map(({ name }) => name), [
+      "workspace_automation_tokens", "automation_renewal_requests", "system_admin_membership_origin",
+    ]);
+    for (let count = 1; count <= 3; count++) {
+      const applied = before.slice(0, start + count);
+      const plan = identities(composeMigrations(migrations, applied));
+      assert.deepEqual(plan.slice(0, applied.length), applied);
+      assert.equal(plan[applied.length].name, "certops_acme_file_issuance_receipts");
+      validateMigrationHistory(plan);
+      assert.deepEqual(identities(composeMigrations(migrations, plan)), plan);
+    }
+    const swapped = before.slice();
+    swapped[start] = { ...before[start], name: before[start + 1].name };
+    swapped[start + 1] = { ...before[start + 1], name: before[start].name };
+    assert.throws(() => composeMigrations(migrations, swapped), /Unsupported Core/);
+    assert.throws(() => composeMigrations(migrations, before.filter((_, i) => i !== start + 1)), /Unsupported Core/);
+  }
+});
+
+test("an upgraded preview receives migrations 143 to 147 before or after 148 and 149", () => {
+  const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
+  const reserved = [143, 144, 145, 146, 147];
+  const present = new Set(migrations.map(({ version }) => version));
+  // Stand-ins until the reserved migrations are part of the registry.
+  const registry = [...migrations, ...[...reserved, 149].filter((version) => !present.has(version))
+    .map((version) => ({ version, name: `reserved_${version}`, sql: "SELECT 1" }))];
+  const nameOf = (number) => registry.find(({ version }) => version === number).name;
+  const available = (versions) => registry.filter(({ version }) => version < 143 || versions.includes(version));
+  const base = identities(composeMigrations(available([]), [...preview, ...appended]));
+  const append = (rows, versions) => [...rows, ...versions.map((number, index) =>
+    ({ version: rows.at(-1).version + 1 + index, name: nameOf(number) }))];
+  for (const releases of [[reserved, [148], [149]], [[148], reserved, [149]], [[148], [149], reserved]]) {
+    let applied = base;
+    const released = [];
+    for (const added of releases) {
+      released.push(...added);
+      const complete = append(applied, added);
+      // An interrupted upgrade resumes with the same plan.
+      for (let count = applied.length; count <= complete.length; count++) {
+        assert.deepEqual(identities(composeMigrations(available(released), complete.slice(0, count))), complete);
+      }
+      applied = complete;
+    }
+  }
+  assert.throws(() => composeMigrations(registry, append(base, [148, 144])), /Unsupported Core/);
+});
+
 const storeDefinitions = [
   [115,"store_issuance_explicit_renewal_consent"],
   [116,"certops_acme_store_enrollment_identity"],
@@ -123,7 +177,8 @@ test("retirement preview retains a recorded Store receipt deadline and appends I
       "certops_adcs_preflight_lookup_index", "auto_sync_creation_expiration", "shared_sso_schema",
       "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []),
       "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector",
-      "certops_identity_restore", "workspace_automation_tokens", "automation_renewal_requests"];
+      "certops_identity_restore", "certops_acme_file_issuance_receipts", "workspace_automation_tokens", "automation_renewal_requests",
+      "system_admin_membership_origin"];
     const expected = [...recorded, ...at(missing, 110 + tail.length)];
     validateMigrationHistory(recorded);
     assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
@@ -182,8 +237,10 @@ test("retirement preview with the preflight index retains its ledger when secure
     { version: soloApproval ? 132 : 131, name: "certops_agent_log_disabled_reason" },
     { version: soloApproval ? 133 : 132, name: "certops_store_only_connector" },
     { version: soloApproval ? 134 : 133, name: "certops_identity_restore" },
-    { version: soloApproval ? 135 : 134, name: "workspace_automation_tokens" },
-    { version: soloApproval ? 136 : 135, name: "automation_renewal_requests" },
+    { version: soloApproval ? 135 : 134, name: "certops_acme_file_issuance_receipts" },
+    { version: soloApproval ? 136 : 135, name: "workspace_automation_tokens" },
+    { version: soloApproval ? 137 : 136, name: "automation_renewal_requests" },
+    { version: soloApproval ? 138 : 137, name: "system_admin_membership_origin" },
   ]);
   assert.deepEqual(composeMigrations(registry, after), after);
   const forged = after.map((row) => ({ ...row }));
@@ -222,7 +279,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 141, 142].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 140, 141, 142, 148].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

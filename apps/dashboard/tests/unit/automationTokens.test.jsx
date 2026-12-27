@@ -37,6 +37,37 @@ describe('workspace automation token creation', () => {
     apiClient.get.mockResolvedValue({ data: { tokens: [] } });
   });
 
+  it('counts token names in Unicode characters', async () => {
+    render(page());
+    const input = await screen.findByRole('textbox', { name: /token name/i });
+    const create = screen.getByRole('button', { name: 'Create token' });
+    fireEvent.change(input, { target: { value: '🔑🔑' } });
+    expect(create).toBeDisabled();
+    fireEvent.change(input, { target: { value: '🔑'.repeat(100) } });
+    expect(create).toBeEnabled();
+    expect(input).toHaveAccessibleDescription('3 to 100 characters');
+    fireEvent.change(input, { target: { value: '🔑'.repeat(101) } });
+    expect(create).toBeDisabled();
+    expect(input).toBeInvalid();
+    expect(input).toHaveAccessibleDescription(/Current length: 101/);
+  });
+
+  it('explains a rejected name and lets the operator retry without refreshing', async () => {
+    apiClient.post.mockRejectedValueOnce({
+      response: { status: 400, data: { error: 'Provide a valid name' } },
+    });
+    render(page());
+    const input = await screen.findByRole('textbox', { name: /token name/i });
+    fireEvent.change(input, { target: { value: 'Rejected name' } });
+    const create = screen.getByRole('button', { name: 'Create token' });
+    fireEvent.click(create);
+    expect(await screen.findByText('Provide a valid name')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Refresh token list' })
+    ).not.toBeInTheDocument();
+    expect(create).toBeEnabled();
+  });
+
   it('shows the destination, submits safe defaults, and clears the secret when changing workspace', async () => {
     apiClient.post.mockResolvedValue({
       data: {

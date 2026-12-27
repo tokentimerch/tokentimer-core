@@ -112,6 +112,10 @@ export function WorkspaceProvider({ children, accountId = null }) {
   useEffect(() => {
     const path = location.pathname || '';
     if (isPublicWorkspacePath(path)) return;
+    // Management validates the link against every page. A first-page fallback
+    // here could silently open another workspace before that check completes.
+    if (path === '/workspaces' && searchParamsRef.current.get('workspace'))
+      return;
 
     let cancelled = false;
     const epochAtStart = selectionEpochRef.current;

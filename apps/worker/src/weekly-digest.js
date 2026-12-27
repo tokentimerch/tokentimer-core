@@ -32,6 +32,7 @@ import {
   resolveContactGroupsForAsset,
 } from "./shared/contactGroups.js";
 import { loadAssignedGroupIdsForAssets } from "./shared/replaceAssetContactGroups.js";
+import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import {
   invertDigestCandidates,
   hasPendingAcceptedWeeklyDigests,
@@ -577,12 +578,14 @@ function isCandidateForGroup(
   assignedByToken,
   defaultGroupId,
   contactGroups,
+  unreachableGroups,
 ) {
   const assigned = assignedByToken.get(String(token.token_id ?? token.id));
   const resolved = resolveContactGroupsForAsset({
     contactGroups,
     assignedIds: assigned,
     defaultContactGroupId: defaultGroupId,
+    unreachableGroups,
   });
   return resolved.some((group) => String(group.id) === String(groupId));
 }
@@ -895,6 +898,15 @@ async function deliverWeeklyDigests() {
         tokens,
       );
 
+      const unreachableGroups = await groupReach.unreachableContactGroups(
+        client,
+        {
+          workspaceId: ws.workspace_id,
+          contactGroups: ws.contact_groups,
+          webhookUrls: ws.webhook_urls,
+        },
+      );
+
       const contactIds = [];
       const seenContactIds = new Set();
       for (const group of digestGroups) {
@@ -944,6 +956,7 @@ async function deliverWeeklyDigests() {
             assignedByToken,
             defaultGroupId,
             ws.contact_groups,
+            unreachableGroups,
           ),
         );
         groupCandidateCount.set(groupId, candidateTokens.length);

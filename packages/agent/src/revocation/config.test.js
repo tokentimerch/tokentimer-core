@@ -101,3 +101,17 @@ test("Windows trust enumeration reads Root, CA and Disallowed and validates thei
   assert.equal(stores.ca.size, 1);
   await assert.rejects(() => freshWindowsIntermediates({ run: () => ({ stdout: JSON.stringify({ CA: [], Disallowed: [] }) }) }), /unavailable/);
 });
+
+test("counts normalized origins, preserving different schemes and non-default ports", () => {
+  const { allowedOrigins } = validateObservedRevocation({ enabled: true,
+    allowedOrigins: ["https://pki.example", "https://PKI.example:443/", "http://pki.example/", "https://pki.example:8443"] });
+  assert.deepEqual(allowedOrigins, ["https://pki.example", "http://pki.example", "https://pki.example:8443"]);
+});
+
+test("reports the trust limit separately from a missing trust store", async () => {
+  const config = { enabled: true, trustAnchorFiles: [], intermediateFiles: [] };
+  const load = count => loadTrustMaterial(config, { platform: "linux", systemRoots: () => Array.from({ length: count }, (_, i) => "test-root-" + i) });
+  assert.equal((await load(512)).systemRoots.length, 512);
+  await assert.rejects(load(513), { code: "CERTOPS_TRUST_LIMITS_EXCEEDED" });
+  await assert.rejects(load(0), /unavailable/);
+});

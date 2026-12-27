@@ -110,6 +110,9 @@ import {
 } from 'react-icons/fi';
 import TestWhatsappButton from '../components/TestWhatsappButton.jsx';
 import ThresholdDaysEditor from '../components/ThresholdDaysEditor.jsx';
+import ContactGroupRemovalImpact, {
+  useContactGroupRemovalImpact,
+} from '../components/ContactGroupRemovalImpact.jsx';
 import {
   DEFAULT_ALERT_THRESHOLDS,
   getGroupThresholdInheritHint,
@@ -962,6 +965,12 @@ export default function AlertPreferences({
     direction: 'asc',
   });
   const [contactDeleteTarget, setContactDeleteTarget] = useState(null);
+  const removalImpact = useContactGroupRemovalImpact(
+    workspaceId,
+    contactDeleteTarget
+      ? { contactId: contactDeleteTarget.id }
+      : { webhookName: webhookDeleteTarget?.webhook?.name }
+  );
   const [newContactFirstName, setNewContactFirstName] = useState('');
   const [newContactLastName, setNewContactLastName] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
@@ -1973,7 +1982,7 @@ export default function AlertPreferences({
         contact_groups: next,
         default_contact_group_id: makeGroupDefault
           ? id
-          : current.default_contact_group_id || next[0]?.id || null,
+          : current.default_contact_group_id || null,
       });
       const confirmed = await workspaceAPI.getAlertSettings(workspaceId);
       assertGroupPersisted(confirmed, group, {
@@ -2007,50 +2016,69 @@ export default function AlertPreferences({
     }
   }
 
-  async function deleteGroup(id) {
-    const next = contactGroups.filter(g => g.id !== id);
-    const wasDefault = defaultContactGroupId === id;
-    const newDefaultId = wasDefault ? next[0]?.id || '' : defaultContactGroupId;
-    const newDefaultName = wasDefault && next[0]?.name ? next[0].name : '';
-
-    setContactGroups(next);
-    setDefaultContactGroupId(newDefaultId);
+  async function makeSelectedGroupDefault() {
+    if (!workspaceId || !selectedGroupId) return;
     try {
-      const nextSelected = newDefaultId || next[0]?.id || '';
-      setSelectedGroupId(nextSelected);
-      if (nextSelected) {
-        const g = next.find(x => String(x.id) === String(nextSelected));
-        if (g) startEditGroup(g);
-        else resetGroupEditor();
-      } else {
-        resetGroupEditor();
+      const current = await workspaceAPI.getAlertSettings(workspaceId);
+      if (!current.contact_groups?.some(g => g.id === selectedGroupId)) {
+        setContactGroups(current.contact_groups || []);
+        setDefaultContactGroupId(current.default_contact_group_id || '');
+        setSelectedGroupId(current.default_contact_group_id || '');
+        showError('This contact group no longer exists');
+        return;
       }
-    } catch (_) {}
-    try {
-      if (!workspaceId) return;
       await workspaceAPI.updateAlertSettings(workspaceId, {
-        contact_groups: next,
-        default_contact_group_id: newDefaultId || null,
+        default_contact_group_id: selectedGroupId,
       });
-      // Always reassign tokens from deleted group to default group (or first remaining group)
-      const targetGroupId = newDefaultId || next[0]?.id;
-      if (targetGroupId) {
-        try {
-          await apiClient.post(
-            `/api/v1/workspaces/${workspaceId}/tokens/reassign-contact-group`,
-            {
-              from_group_id: id,
-              to_group_id: targetGroupId,
-            }
-          );
-        } catch (_) {}
+      const confirmed = await workspaceAPI.getAlertSettings(workspaceId);
+      setContactGroups(confirmed.contact_groups || []);
+      setDefaultContactGroupId(confirmed.default_contact_group_id || '');
+      if (confirmed.default_contact_group_id !== selectedGroupId) {
+        setSelectedGroupId(confirmed.default_contact_group_id || '');
+        showError('Could not confirm the new default contact group');
+        return;
       }
-      if (wasDefault && next.length > 0) {
-        setDefaultReassignedName(newDefaultName);
+      showSuccess('Default contact group updated');
+    } catch (e) {
+      showError(e.message || 'Failed to update default contact group');
+    }
+  }
+
+  async function deleteGroup(id) {
+    if (!workspaceId) return;
+    try {
+      const current = await workspaceAPI.getAlertSettings(workspaceId);
+      const groups = current.contact_groups || [];
+      const activeDefault = current.default_contact_group_id;
+      const remaining = groups.filter(g => g.id !== id);
+      const wasDefault = activeDefault === id;
+      let confirmed = current;
+      if (remaining.length !== groups.length) {
+        await workspaceAPI.updateAlertSettings(workspaceId, {
+          contact_groups: remaining,
+          default_contact_group_id: wasDefault ? null : activeDefault || null,
+        });
+        confirmed = await workspaceAPI.getAlertSettings(workspaceId);
+      }
+      const savedGroups = confirmed.contact_groups || [];
+      const savedDefault = confirmed.default_contact_group_id || '';
+      setContactGroups(savedGroups);
+      setDefaultContactGroupId(savedDefault);
+      if (savedGroups.some(g => g.id === id)) {
+        showError('Could not confirm the contact group was deleted');
+        return;
+      }
+      setSelectedGroupId(savedDefault || savedGroups[0]?.id || '');
+      resetGroupEditor();
+      if (wasDefault) {
+        const replacement = savedGroups.find(g => g.id === savedDefault);
+        setDefaultReassignedName(replacement?.name || '');
         setDefaultReassignedOpen(true);
       }
       showSuccess('Contact group deleted');
-    } catch (_) {}
+    } catch (e) {
+      showError(e.message || 'Failed to delete contact group');
+    }
   }
 
   // Persist a provided webhook list immediately (used by remove)
@@ -3833,6 +3861,12 @@ export default function AlertPreferences({
                         {(contactGroups || []).map(g => (
                           <option key={g.id} value={g.id}>
                             {g.name}
+                            {!g.email_contact_ids?.length &&
+                            !g.whatsapp_contact_ids?.length &&
+                            !g.webhook_names?.length &&
+                            !g.webhook_name
+                              ? ' (no recipients)'
+                              : ''}
                           </option>
                         ))}
                         <option
@@ -3896,22 +3930,7 @@ export default function AlertPreferences({
                           selectedGroupId === defaultContactGroupId ||
                           isViewer
                         }
-                        onClick={async () => {
-                          try {
-                            if (!workspaceId || !selectedGroupId) return;
-                            await workspaceAPI.updateAlertSettings(
-                              workspaceId,
-                              {
-                                default_contact_group_id: selectedGroupId,
-                                contact_groups: contactGroups,
-                              }
-                            );
-                            setDefaultContactGroupId(selectedGroupId);
-                            showSuccess('Default contact group updated');
-                          } catch (_) {
-                            showError('Failed to update default contact group');
-                          }
-                        }}
+                        onClick={makeSelectedGroupDefault}
                       >
                         Make this group default
                       </Button>
@@ -5170,6 +5189,10 @@ export default function AlertPreferences({
                   longer receive alerts. This change is saved immediately.
                 </AlertDescription>
               </Alert>
+              <ContactGroupRemovalImpact
+                state={removalImpact}
+                dashboard={dashboard}
+              />
 
               {webhookDeleteTarget?.webhook ? (
                 <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -5236,6 +5259,7 @@ export default function AlertPreferences({
               <Button
                 minW={{ base: '100%', sm: '128px' }}
                 onClick={confirmWebhookDelete}
+                isDisabled={removalImpact.status === 'loading'}
                 {...dangerButtonProps}
               >
                 Delete Webhook
@@ -5284,6 +5308,10 @@ export default function AlertPreferences({
                   immediately.
                 </AlertDescription>
               </Alert>
+              <ContactGroupRemovalImpact
+                state={removalImpact}
+                dashboard={dashboard}
+              />
 
               {contactDeleteTarget ? (
                 <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -5363,6 +5391,7 @@ export default function AlertPreferences({
               <Button
                 minW={{ base: '100%', sm: '128px' }}
                 onClick={confirmContactDelete}
+                isDisabled={removalImpact.status === 'loading'}
                 {...dangerButtonProps}
               >
                 Remove Contact
@@ -5389,13 +5418,13 @@ export default function AlertPreferences({
               Delete this contact group?
             </DashboardModalTitle>
             <DashboardModalDescription>
-              Reassign tokens and remove this group permanently.
+              Remove this group permanently.
             </DashboardModalDescription>
           </AlertDialogHeader>
           <AlertDialogBody {...bodyProps}>
             <Text color={modalTokens.subtleText}>
-              Deleting this contact group will reassign any tokens using it to
-              the current default group. This action cannot be undone.
+              Assets and agents with no other groups will use the workspace
+              default if one is available. This action cannot be undone.
             </Text>
           </AlertDialogBody>
           <AlertDialogFooter {...footerProps}>

@@ -22,6 +22,7 @@ import {
 } from '@chakra-ui/react';
 import { FiHelpCircle, FiPlus, FiTrash2 } from 'react-icons/fi';
 import { sanitizeFilterRules } from '../FilterRulesEditor';
+import { ROTATION_DATE_LABELS } from '../../utils/vaultRotation.js';
 
 const MODES = [
   {
@@ -384,10 +385,11 @@ export function VaultRotationRules({
               value={rule.dateSource}
               onChange={e => change(index, { dateSource: e.target.value })}
             >
-              <option value='custom_metadata.last_rotated_at'>
-                custom_metadata.last_rotated_at
-              </option>
-              <option value='updated_time'>updated_time</option>
+              {Object.entries(ROTATION_DATE_LABELS).map(([source, label]) => (
+                <option key={source} value={source}>
+                  {label}
+                </option>
+              ))}
             </Select>
           </Box>
           <IconButton
@@ -404,11 +406,23 @@ export function VaultRotationRules({
           />
         </SimpleGrid>
       ))}
-      <Text fontSize='xs' color={helpTextColor}>
-        The first matching prefix wins.{' '}
-        <Code fontSize='inherit'>updated_time</Code> can change without a
-        rotation.
-      </Text>
+      <Box fontSize='xs' color={helpTextColor} overflowWrap='anywhere'>
+        <Text>
+          The first matching prefix wins. Add specific prefixes first.
+        </Text>
+        <Text>
+          KV version created uses the current version’s creation date. Writing a
+          new version changes this date even if the credential stays the same.
+          Metadata edits alone keep the date.
+        </Text>
+        <Text>
+          To track actual rotations, choose Last recorded rotation and set{' '}
+          <Code fontSize='inherit'>custom_metadata.last_rotated_at</Code> each
+          time you rotate the credential. Use YYYY-MM-DD or an ISO 8601
+          timestamp with seconds and a time zone. Future dates are invalid.
+          TokenTimer uses the UTC date.
+        </Text>
+      </Box>
     </VStack>
   );
 }
@@ -416,18 +430,10 @@ export function VaultRotationRules({
 export function vaultRotationReviewDetail(rotation) {
   if (!rotation) return null;
   if (rotation.reason === 'no_rule') return 'No matching rotation rule';
-  if (rotation.reason === 'missing_date')
-    return 'Missing ' + rotation.dateSource;
-  if (rotation.reason === 'invalid_date')
-    return 'Invalid ' + rotation.dateSource;
-  return (
-    rotation.dateSource +
-    ' · ' +
-    rotation.referenceDate +
-    ' · ' +
-    rotation.months +
-    ' mo'
-  );
+  const source = ROTATION_DATE_LABELS[rotation.dateSource] || 'Source date';
+  if (rotation.reason === 'missing_date') return `${source} · Not recorded`;
+  if (rotation.reason === 'invalid_date') return `${source} · Invalid date`;
+  return `${source} · ${rotation.referenceDate} · ${rotation.months} mo`;
 }
 
 const VAULT_PATH_SCHEME = 'vault:';

@@ -630,7 +630,7 @@ export default function DashboardShell({
         />
       </Box>
       <Portal>
-        <MenuList {...menuListProps} minW='280px'>
+        <MenuList {...menuListProps} minW='280px' maxW='min(420px, 100vw)'>
           {dashboardNotifications.length === 0 ? (
             <Box px={3} py={2}>
               <Text fontSize='sm' color={mutedTextColor}>
@@ -694,7 +694,8 @@ export default function DashboardShell({
                         >
                           {notification.text}
                         </Text>
-                        {notification.category === 'auto_sync' &&
+                        {(notification.category === 'auto_sync' ||
+                          notification.type === 'contact_group_unreachable') &&
                           notification.message && (
                             <Text
                               color={mutedTextColor}

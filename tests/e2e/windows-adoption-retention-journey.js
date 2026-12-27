@@ -42,6 +42,7 @@ const renewalFailurePrefixes = [
   ["CNG CSR generation failed (exit code ", "cng-csr"],
   ["ACME_CERTIFICATE_KEY_MISMATCH:", "acme-key-mismatch"],
   ["acme step failed with exit code ", "acme-order"],
+  ["acme step failed:", "acme-order"],
   ["acme step reported success but produced no certificate file:", "acme-certificate-missing"],
   ["issuer returned ", "issuer-outcome"],
   ["CNG certificate acceptance failed (exit code ", "cng-accept"],

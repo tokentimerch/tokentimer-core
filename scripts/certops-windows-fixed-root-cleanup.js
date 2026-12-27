@@ -3,7 +3,7 @@
  * A matching run token, external receipt, native root file ID and internal
  * receipt are mandatory. Never adopts a pre-existing service or install root. */
 const assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { canonicalRoot, assertCanonicalOwnership } = require("../tests/e2e/helpers/certops-windows-fixed-root");
+const { canonicalRoot, assertCanonicalOwnership, assertOwnedWorkDir } = require("../tests/e2e/helpers/certops-windows-fixed-root");
 const { assertCleanupSafe } = require("../tests/e2e/helpers/certops-windows-cli-oplock");
 function main() {
   assert.equal(process.platform, "win32");
@@ -14,8 +14,7 @@ function main() {
   if (!fs.existsSync(receiptFile)) return; // No completed ownership publication: do not adopt anything.
   const receipt = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
   assert.equal(receipt.token, token); assert.equal(receipt.root, canonicalRoot);
-  const workDir = path.resolve(receipt.workDir || "");
-  assert.ok(workDir.startsWith(runnerRoot + path.sep) && path.basename(workDir).startsWith("certops-fixed-root-"));
+  const workDir = assertOwnedWorkDir(receipt.workDir);
   const assertDrained = () => { assertCleanupSafe(canonicalRoot); assertCleanupSafe(workDir); };
   assertDrained(); // Refuse before stopping any service or removing either root.
   if (!fs.existsSync(canonicalRoot)) return; // Successful producer already removed its exact root.

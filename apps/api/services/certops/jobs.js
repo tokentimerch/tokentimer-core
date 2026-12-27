@@ -195,6 +195,9 @@ const JOB_OPERATIONS = Object.freeze([
   "reconcile-from-store",
   "reload",
   "revoke",
+  "revoke-from-issuer",
+  // Read-only status check of an issuer revocation request.
+  "verify-issuer-revocation",
   "noop",
   "protocol_smoke",
   "distribute-trust",
@@ -280,6 +283,28 @@ const JOB_LOG_EVENT_TYPES = Object.freeze([
   "approval.invalidated",
 ]);
 const JOB_LOG_EVENT_TYPE_SET = new Set(JOB_LOG_EVENT_TYPES);
+
+// Derive origin from the workspace-scoped request, even after revocation.
+// Keep machine jobs unattributed to a human and never return creator or token IDs.
+const AUTOMATION_REQUEST_CREATORS = `
+  ARRAY(
+    SELECT t.created_by
+      FROM operator_action_requests r
+      JOIN workspace_automation_tokens t
+        ON t.workspace_id = r.workspace_id AND t.id = r.automation_token_id
+     WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+       AND r.automation_token_id IS NOT NULL
+  ) AS automation_request_creators`;
+
+function automationRequestOrigin(row, viewerUserId) {
+  if (!row.automation_request_creators?.length) return {};
+  return {
+    requestedViaAutomationToken: true,
+    isAutomationTokenCreator: viewerUserId != null && row.automation_request_creators.some(
+      id => id != null && String(id) === String(viewerUserId),
+    ),
+  };
+}
 
 const SAFE_JOB_SELECT_FIELDS = `
   id,
@@ -797,6 +822,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
   ]),
   reload: new Set(["reloadService", "verifyHost", "verifyPort"]),
   revoke: new Set(),
+  "revoke-from-issuer": new Set(),
+  "verify-issuer-revocation": new Set(),
   // AD CS continuation carries the same Windows key custody marker as the
   // original renew. The scheduler copies that payload forward.
   "continue-enrollment": new Set(["keyMode"]),
@@ -883,7 +910,7 @@ function validateIssueDeploymentTargets(payload, operation) {
 // from the control plane's issuer and enrollment records (ADR-0014). Signed
 // dispatch spreads the stored payload, so a client-supplied value would be
 // signed as if the control plane had resolved it. Refused even when null.
-const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof"]);
+const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof", "certbotAccountEvidence"]);
 
 function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = false } = {}) {
   for (const fieldName of DISPATCH_ATTACHED_FIELD_NAMES) {
@@ -1457,7 +1484,8 @@ async function resolveManagedCertificateJobDefaults({
             mc.deployed_agent_id,
             mc.public_metadata->'controllerObservation'->>'agentId'
               AS discovery_agent_id,
-            cp.status AS profile_status
+            cp.status AS profile_status,
+            cp.issuer_id AS profile_issuer_id
        FROM managed_certificates mc
        LEFT JOIN certificate_profiles cp
          ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id
@@ -1523,6 +1551,13 @@ async function resolveManagedCertificateJobDefaults({
         "job cannot be created for it",
       CERTOPS_RENEWAL_AUTO_RENEW_DISABLED,
     );
+  }
+
+  // The ACME store creator binds renewals to the original agent. Include
+  // that same routing in a preview, including certificates issued by an agent.
+  if (source === "api" && operation === "renew" && payload?.target?.type === "windows-cert-store" &&
+      row.profile_status && !row.profile_issuer_id && row.deployed_agent_id) {
+    return { autoAssignedAgentId: row.deployed_agent_id };
   }
 
   // Windows store/IIS observations already persist the reporting agent's row
@@ -1749,7 +1784,7 @@ async function preflightManualRenewalRouting({ client, workspaceId, certificateI
   return resolveExecutorKindAndRouting({}, "api", payload, autoAssignedAgentId);
 }
 
-function jobFromRow(row) {
+function jobFromRow(row, viewerUserId = null) {
   if (!row) return null;
   const job = {
     id: row.id,
@@ -1763,6 +1798,7 @@ function jobFromRow(row) {
     requestedByUserId: row.requested_by_user_id,
     requestedByApiTokenId: row.requested_by_api_token_id,
     requestedByConnectionId: row.requested_by_connection_id ?? null,
+    ...automationRequestOrigin(row, viewerUserId),
     idempotencyKey: row.idempotency_key,
     creationRequestHash: row.creation_request_hash,
     subjectType: row.subject_type,
@@ -1883,16 +1919,16 @@ function jobLogFromRow(row) {
   };
 }
 
-async function getJobById(db, workspaceId, jobId) {
+async function getJobById(db, workspaceId, jobId, viewerUserId) {
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE workspace_id = $1
         AND id = $2
       LIMIT 1`,
     [workspaceId, jobId],
   );
-  return jobFromRow(result.rows[0] || null);
+  return jobFromRow(result.rows[0] || null, viewerUserId);
 }
 
 async function getJobByIdempotencyKey(db, workspaceId, idempotencyKey) {
@@ -1970,6 +2006,27 @@ async function createCertificateJob(options) {
     "operation",
   );
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
+  if (operation === "revoke-from-issuer" &&
+      (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
+       options.requestedByApiTokenId || options.requestedByConnectionId || !options.assignedAgentId ||
+       options.source !== "api" || options.mode !== "real" || options.subjectType !== "managed_certificate")) {
+    throw serviceError("Issuer revocation requires a confirmed workspace session and an exact issuance receipt", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  const issuerRevocationCheck = operation === "verify-issuer-revocation";
+  if (issuerRevocationCheck &&
+      (options.allowIssuerRevocationCheck !== true || !options.client || !options.assignedAgentId ||
+       options.source !== "control-plane" || options.mode !== "real" || options.subjectType !== "external" ||
+       !SUBJECT_ID_UUID_PATTERN.test(options.subjectId || "") || Object.keys(options.payload || {}).length > 0)) {
+    throw serviceError("Issuer revocation checks are created only for an existing revocation request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (operation !== "revoke-from-issuer" && options.payload &&
+      Object.keys(options.payload).some(key => key.startsWith("issuerRevocation"))) {
+    throw serviceError("Issuer revocation fields require the dedicated request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (options.payload?.certbotAccount !== undefined &&
+      (options.allowCertbotAccount !== true || operation !== "issue" || !options.client)) {
+    throw serviceError("Certbot account evidence requires the dedicated issuance service", CERTOPS_JOB_OPERATION_INVALID);
+  }
   // protocol_smoke is diagnostic-only and must never enter through the
   // general-purpose job-creation path: allowing it here would let a
   // protocol_smoke job pick up an approval gate, a per-CA cap check, a
@@ -2038,9 +2095,10 @@ async function createCertificateJob(options) {
   // workspace lock may still pass the column value as a hint; an explicit
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
-  // other approval-flow concept.
+  // other approval-flow concept. An issuer revocation check is exempt because
+  // it only reads public status for a request that was already authorized.
   const workspaceForcesApproval =
-    operation !== "protocol_smoke" &&
+    operation !== "protocol_smoke" && !issuerRevocationCheck &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,
@@ -2535,6 +2593,7 @@ async function getCertificateJobById(options) {
     db,
     normalizeWorkspaceId(options.workspaceId),
     normalizeRequiredId(options.jobId),
+    options.viewerUserId,
   );
   if (!job) return null;
   const [withPending] = await attachJobPendingReasons({
@@ -2704,6 +2763,7 @@ async function listCertificateJobs(options) {
 
   const search = normalizeJobSearchQuery(options.q);
   if (search) {
+    const canReadTopology = options.canReadTopology === true ? "TRUE" : "FALSE";
     params.push(escapeIlikePattern(search.q));
     const idx = params.length;
     let fingerprintIdx = null;
@@ -2739,10 +2799,10 @@ async function listCertificateJobs(options) {
            AND mc.id::text = certificate_jobs.subject_id
            AND (
              COALESCE(mc.common_name, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
-             OR COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'${mcFingerprintMatch}
+             OR (${canReadTopology} AND COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\')${mcFingerprintMatch}
            )
       )
-      OR EXISTS (
+      OR (${canReadTopology} AND EXISTS (
         SELECT 1 FROM certops_agents a
          WHERE a.workspace_id = certificate_jobs.workspace_id
            AND a.id IN (certificate_jobs.claimed_by_agent_id, certificate_jobs.assigned_agent_id)
@@ -2751,7 +2811,7 @@ async function listCertificateJobs(options) {
              OR COALESCE(a.hostname, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
              OR COALESCE(a.agent_id, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
            )
-      )
+      ))
       OR EXISTS (
         SELECT 1 FROM certops_trust_anchors ta
          WHERE ta.workspace_id = certificate_jobs.workspace_id
@@ -2776,7 +2836,7 @@ async function listCertificateJobs(options) {
 
   params.push(limit, offset);
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE ${conditions.join(" AND ")}
       ORDER BY created_at DESC, id ASC
@@ -2787,7 +2847,7 @@ async function listCertificateJobs(options) {
   const withPending = await attachJobPendingReasons({
     db,
     workspaceId,
-    jobs: result.rows.map(jobFromRow),
+    jobs: result.rows.map(row => jobFromRow(row, options.viewerUserId)),
     env: options.env,
   });
   const items = await attachUserDisplayNames({
@@ -3025,6 +3085,8 @@ async function listCertificateJobLog(options) {
 }
 
 module.exports = {
+  AUTOMATION_REQUEST_CREATORS,
+  automationRequestOrigin,
   CERTOPS_JOB_INVALID,
   CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
   CERTOPS_CERTIFICATE_NOT_FOUND,

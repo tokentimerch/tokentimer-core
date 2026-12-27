@@ -158,7 +158,7 @@ export const onboardingActions = {
   async listContacts(workspaceId) {
     try {
       const res = await apiClient.get(`${ws(workspaceId)}/contacts`);
-      return res.data?.items || [];
+      return res.data || { items: [] };
     } catch (e) {
       return rethrow(e);
     }
