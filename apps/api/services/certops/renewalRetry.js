@@ -13,8 +13,9 @@ const RETRY_DELAYS_HOURS = Object.freeze([1, 3, 6, 12, 24, 24, 24]);
 
 /**
  * The host is unchanged and no certificate was issued: the ACME client reported
- * a failure, or the lease expired before an agent started. A client that was
- * killed or timed out can report no exit code or a signal-style code (128+).
+ * a failure or never started, or the lease expired before an agent started.
+ * A client that was killed or timed out can report no exit code or a
+ * signal-style code (128+).
  * Its order may have completed. That case and later failures stay manual,
  * because each new attempt would order one more certificate. Shared
  * publications and Windows store jobs resume their original order.
@@ -31,7 +32,8 @@ const SAFE_FAILURE_SQL = `(
        AND e.created_by_agent_id IS NOT NULL
        AND e.evidence_type = 'validation.failed'
        AND e.metadata->>'step' = 'acme'
-       AND e.metadata->>'exitCode' ~ '^([1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])$'))
+       AND (e.metadata->>'exitCode' ~ '^([1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])$'
+            OR e.metadata->>'clientStarted' = 'false')))
 )`;
 
 const retryKey = (initialKey, attempt) => `${initialKey}:retry:${attempt}`;

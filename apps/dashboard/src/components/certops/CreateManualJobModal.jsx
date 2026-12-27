@@ -36,6 +36,17 @@ import {
   createJob,
 } from './certopsJobsApi.js';
 import AcmeStoreIssueDialog from './AcmeStoreIssueDialog.jsx';
+import AcmeValidationFields from './AcmeValidationFields.jsx';
+import {
+  DNS_01,
+  EMPTY_VALIDATION,
+  HTTP_01,
+  WEBROOT_NOT_DECLARED,
+  hasWildcardConflict,
+  isValidationComplete,
+  lacksWebroot,
+  validationPayload,
+} from './acmeChallenge.js';
 import {
   createControllerProvisionIntent,
   getCertificate,
@@ -403,8 +414,7 @@ export default function CreateManualJobModal({
   const [fieldSans, setFieldSans] = useState('');
   const [fieldCommandRef, setFieldCommandRef] = useState('');
   const [fieldCaEndpoint, setFieldCaEndpoint] = useState('');
-  const [fieldDnsZone, setFieldDnsZone] = useState('');
-  const [fieldDnsProvider, setFieldDnsProvider] = useState('');
+  const [fieldValidation, setFieldValidation] = useState(EMPTY_VALIDATION);
   const [fieldCertPath, setFieldCertPath] = useState('');
   const [fieldReason, setFieldReason] = useState('');
   const [requiresApproval, setRequiresApproval] = useState(false);
@@ -624,8 +634,7 @@ export default function CreateManualJobModal({
     setFieldSans('');
     setFieldCommandRef('');
     setFieldCaEndpoint('');
-    setFieldDnsZone('');
-    setFieldDnsProvider('');
+    setFieldValidation(EMPTY_VALIDATION);
     setFieldCertPath('');
     setFieldReason('');
     setRequiresApproval(false);
@@ -760,8 +769,19 @@ export default function CreateManualJobModal({
     (!subjectId.trim() || Boolean(subjectType)) &&
     (!subjectRequiredForOperation || Boolean(subjectType && subjectId.trim()));
 
+  const sansList = fieldSans
+    .split(/[\n,]+/)
+    .map(value => value.trim())
+    .filter(Boolean);
+  const requestedNames = [fieldTarget, ...sansList];
+  const isHttp01Issue =
+    isIssue &&
+    !isControllerIssue &&
+    payloadMode === 'fields' &&
+    fieldValidation.challenge === HTTP_01;
+
   // Agent-executed issue reads its shape from the payload fields (ACME
-  // command, CA, DNS-01 zone/provider, deploy path); controller-executed
+  // command, CA, domain validation, deploy path); controller-executed
   // issue never touches the payload at all (see handleSubmit) and is
   // validated by controllerFieldsMet instead.
   const fieldsRequiredForIssueMet =
@@ -772,8 +792,9 @@ export default function CreateManualJobModal({
       fieldTarget.trim() &&
       fieldCommandRef.trim() &&
       fieldCaEndpoint.trim() &&
-      fieldDnsZone.trim() &&
-      fieldDnsProvider.trim() &&
+      isValidationComplete(fieldValidation) &&
+      !hasWildcardConflict(fieldValidation, requestedNames) &&
+      (!isHttp01Issue || assignedAgentId) &&
       fieldCertPath.trim()
     );
 
@@ -829,7 +850,7 @@ export default function CreateManualJobModal({
   };
 
   // Structured fields cover the common execution payload shape (target,
-  // SANs, ACME command/CA, DNS-01 zone/provider, deploy path) so an operator
+  // SANs, ACME command/CA, domain validation, deploy path) so an operator
   // does not have to hand-write JSON for the everyday case; the JSON
   // textarea stays available for anything the fields do not cover (custom
   // metadata, less common execution keys, etc). renew is the one operation
@@ -847,15 +868,15 @@ export default function CreateManualJobModal({
     if (fieldTarget.trim()) {
       payload.target = { type: 'domain', reference: fieldTarget.trim() };
     }
-    const sans = fieldSans
-      .split(/[\n,]+/)
-      .map(value => value.trim())
-      .filter(Boolean);
-    if (sans.length) payload.sans = sans;
+    if (sansList.length) payload.sans = sansList;
     if (fieldCommandRef.trim()) payload.commandRef = fieldCommandRef.trim();
     if (fieldCaEndpoint.trim()) payload.caEndpoint = fieldCaEndpoint.trim();
-    if (fieldDnsZone.trim()) payload.dnsZone = fieldDnsZone.trim();
-    if (fieldDnsProvider.trim()) payload.dnsProvider = fieldDnsProvider.trim();
+    Object.assign(
+      payload,
+      validationPayload(
+        isIssue ? fieldValidation : { ...fieldValidation, challenge: DNS_01 }
+      )
+    );
     if (fieldCertPath.trim()) payload.certPath = fieldCertPath.trim();
     return payload;
   };
@@ -1562,11 +1583,15 @@ export default function CreateManualJobModal({
                 </>
               )}
               {hidesAgentField ? null : (
-                <FormControl>
+                <FormControl isRequired={isHttp01Issue}>
                   <FormLabel fontSize='sm'>Agent</FormLabel>
                   <Select
                     size='sm'
-                    placeholder='Any eligible agent (default)'
+                    placeholder={
+                      isHttp01Issue
+                        ? 'Select the agent on the web server'
+                        : 'Any eligible agent (default)'
+                    }
                     isDisabled={Boolean(renewalTarget)}
                     value={assignedAgentId}
                     onChange={event => setAssignedAgentId(event.target.value)}
@@ -1580,6 +1605,12 @@ export default function CreateManualJobModal({
                   {renewalTarget ? (
                     <FormHelperText>
                       Pinned to the agent on this registration.
+                    </FormHelperText>
+                  ) : isHttp01Issue ? (
+                    <FormHelperText>
+                      {lacksWebroot(agent)
+                        ? WEBROOT_NOT_DECLARED
+                        : 'HTTP-01 runs on the host that serves the webroot.'}
                     </FormHelperText>
                   ) : (
                     <FormHelperText>
@@ -1670,12 +1701,12 @@ export default function CreateManualJobModal({
                         </FormControl>
                         <FormHelperText>
                           Optional. The only overridable field for a renew job:
-                          target, SANs, ACME command, CA, DNS-01 zone/provider,
-                          and deploy path always come from the
-                          certificate&apos;s stored renewal profile and cannot
-                          be set here. An AD CS profile does not renew through
-                          this form. The renewal sweep creates that enrollment
-                          from the profile on Renewals.
+                          target, SANs, ACME command, CA, domain validation, and
+                          deploy path always come from the certificate&apos;s
+                          stored renewal profile and cannot be set here. An AD
+                          CS profile does not renew through this form. The
+                          renewal sweep creates that enrollment from the profile
+                          on Renewals.
                         </FormHelperText>
                       </VStack>
                     ) : (
@@ -1723,15 +1754,15 @@ export default function CreateManualJobModal({
                           </FormControl>
                           <FormControl isRequired={isIssue}>
                             <FormLabel fontSize='xs' mb={0.5}>
-                              DNS provider
+                              Cert file path
                             </FormLabel>
                             <Input
                               size='sm'
-                              value={fieldDnsProvider}
+                              value={fieldCertPath}
                               onChange={event =>
-                                setFieldDnsProvider(event.target.value)
+                                setFieldCertPath(event.target.value)
                               }
-                              placeholder='e.g. cloudflare'
+                              placeholder='e.g. /etc/ssl/example.com.pem'
                               autoComplete='off'
                             />
                           </FormControl>
@@ -1750,39 +1781,17 @@ export default function CreateManualJobModal({
                             autoComplete='off'
                           />
                         </FormControl>
-                        <SimpleGrid columns={2} spacing={2}>
-                          <FormControl isRequired={isIssue}>
-                            <FormLabel fontSize='xs' mb={0.5}>
-                              DNS zone
-                            </FormLabel>
-                            <Input
-                              size='sm'
-                              value={fieldDnsZone}
-                              onChange={event =>
-                                setFieldDnsZone(event.target.value)
-                              }
-                              placeholder='e.g. example.com'
-                              autoComplete='off'
-                            />
-                          </FormControl>
-                          <FormControl isRequired={isIssue}>
-                            <FormLabel fontSize='xs' mb={0.5}>
-                              Cert file path
-                            </FormLabel>
-                            <Input
-                              size='sm'
-                              value={fieldCertPath}
-                              onChange={event =>
-                                setFieldCertPath(event.target.value)
-                              }
-                              placeholder='e.g. /etc/ssl/example.com.pem'
-                              autoComplete='off'
-                            />
-                          </FormControl>
-                        </SimpleGrid>
+                        <AcmeValidationFields
+                          value={fieldValidation}
+                          onChange={setFieldValidation}
+                          names={requestedNames}
+                          allowHttp01={isIssue}
+                          isRequired={isIssue}
+                          labelSize='xs'
+                        />
                         <FormHelperText>
                           {isIssue
-                            ? 'Required for issue: target, command ref, CA endpoint, DNS zone, DNS provider, and cert path.'
+                            ? 'Required for issue: target, command ref, cert path, CA endpoint, and domain validation.'
                             : 'Optional. Fills the same execution payload keys a deploy/reload job reads. Switch to JSON for anything not listed here.'}
                         </FormHelperText>
                       </VStack>
@@ -1805,7 +1814,7 @@ export default function CreateManualJobModal({
                       <FormHelperText>
                         {payloadError ||
                           (isIssue
-                            ? 'Required: target, commandRef, caEndpoint, dnsZone, dnsProvider, and certPath. sans defaults to [target] when omitted.'
+                            ? 'Required: target, commandRef, caEndpoint, certPath, and either dnsZone with dnsProvider or challengeType http-01 with webrootRef and an agent. sans defaults to [target] when omitted.'
                             : isRenew
                               ? "Optional. Only 'reason' is accepted here; every other execution field comes from the certificate's stored renewal profile."
                               : 'Optional. Free-form JSON merged into the job payload.')}

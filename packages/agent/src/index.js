@@ -133,7 +133,9 @@ const {
   resolveJobIssuerKind,
   assertIssuanceOutcome,
   createAcmeIssuer,
+  webrootRefusal,
 } = require("./issuers");
+const { HTTP01_CAPABILITY, findChallengeProblem, hasUsableWebroot, selectWebroot } = require("./acme/http01-job");
 const { createAdcsWindowsIisExecutors } = require("./adcs-windows-iis");
 const { executeAdcsPreflight } = require("./issuers/adcs-preflight");
 const {
@@ -457,8 +459,8 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
         "adcs-store-proof-only-v1",
       ]
     : AGENT_TRUST_STORE_PREREQUISITES.candidate
-      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])]
-      : ["evidence-claim-binding-v1", "job-log-stream-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1"] : [])],
+      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1", HTTP01_CAPABILITY] : [])]
+      : ["evidence-claim-binding-v1", "job-log-stream-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1", HTTP01_CAPABILITY] : [])],
 );
 
 /**
@@ -502,13 +504,15 @@ function agentLogStreamEnabled(env = process.env) {
  * job-log-stream-v1 follows the same rule for TT_AGENT_LOG_STREAM=off: the
  * agent must not advertise a stream it will refuse to open, or the control
  * plane opens a pending stream that later looks abandoned.
+ *
+ * acme-http01-webroot-v1 also needs a webroot that this host allows.
  */
-function resolveDeclaredCapabilities(requireSignedAgentId, env = process.env) {
-  const base = agentLogStreamEnabled(env)
-    ? AGENT_DECLARED_CAPABILITIES
-    : AGENT_DECLARED_CAPABILITIES.filter(
-      (capability) => capability !== JOB_LOG_STREAM_CAPABILITY,
-    );
+function resolveDeclaredCapabilities(requireSignedAgentId, env = process.env, { webrootConfigured = false } = {}) {
+  const base = AGENT_DECLARED_CAPABILITIES.filter(
+    (capability) =>
+      (capability !== JOB_LOG_STREAM_CAPABILITY || agentLogStreamEnabled(env)) &&
+      (capability !== HTTP01_CAPABILITY || webrootConfigured),
+  );
   return requireSignedAgentId
     ? Object.freeze([...base, AGENT_ID_BINDING_CAPABILITY])
     : Object.freeze([...base]);
@@ -2506,6 +2510,10 @@ async function executeJob({
 }) {
   const { execution } = executionContext;
   const action = job.action;
+  const challengeProblem = findChallengeProblem(job, {
+    qualified: AGENT_DECLARED_CAPABILITIES.includes(HTTP01_CAPABILITY),
+  });
+  if (challengeProblem) return { status: "blocked", errorMessage: challengeProblem };
   if (job.certbotAccount && !AGENT_DECLARED_CAPABILITIES.includes("certbot-account-evidence-v1")) {
     return { status: "blocked", errorMessage: "certbot account evidence is not qualified in this build" };
   }
@@ -2853,6 +2861,7 @@ async function executeJob({
       action,
       client: claimBoundClient,
       policyEngine,
+      executionContext,
       observedAt,
     });
   }
@@ -2995,6 +3004,7 @@ async function executeDryRunPlan({
   action,
   client,
   policyEngine,
+  executionContext,
   observedAt,
 }) {
   const plannedSteps = {
@@ -3147,6 +3157,19 @@ async function executeDryRunPlan({
           errorMessage: boundErrorMessage(zoneVerdict.detail),
         };
       }
+    }
+    if (job.challengeType !== undefined && preflightIssues.length === 0) {
+      const sansResolved = resolveJobSans(job);
+      const http01 = sansResolved?.error
+        ? { ok: false, detail: sansResolved.error }
+        : selectWebroot({
+            job,
+            domains: sansResolved?.sans ?? [job.target.reference],
+            acmeKind: SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot",
+            policyEngine,
+            executionContext,
+          });
+      if (http01 && !http01.ok) return { ...resultForUnissuedOutcome(webrootRefusal(http01, jobId)), keyRotated: null };
     }
   }
 
@@ -3324,6 +3347,14 @@ async function executeRenewJob({
     }
   }
 
+  const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
+  const http01 = selectWebroot({ job, domains, acmeKind, policyEngine, executionContext });
+  if (http01 && !http01.ok) {
+    const refusal = webrootRefusal(http01, jobId);
+    await reportIssuanceEvidence(client, jobId, refusal);
+    return resultForUnissuedOutcome(refusal);
+  }
+
   if (typeof job.commandRef !== "string" || job.commandRef.length === 0) {
     return {
       status: "failed",
@@ -3369,7 +3400,6 @@ async function executeRenewJob({
     }
   }
 
-  const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
   let certbotAccount = null;
   if (job.certbotAccount) {
     try {
@@ -3391,6 +3421,7 @@ async function executeRenewJob({
     preferredChain: resolveJobPreferredChain(job),
     certbotAccountId: certbotAccount?.accountId,
     eabCredentials,
+    http01: http01 && { webroot: http01.webroot, protectedPaths: http01.protectedPaths },
     // ACME account/state nests under the agent config/state dir. keysDir
     // defaults to <configDir>/keys, so its parent is that state dir.
     stateDir: path.dirname(execution.keysDir),
@@ -7407,7 +7438,9 @@ async function registerIfNeeded({
     nodeVersion: process.version,
     declaredTargetSelectors: config.declaredTargetSelectors,
     declaredCommandProfileNames: config.declaredCommandProfileNames,
-    declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId),
+    declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId, env, {
+      webrootConfigured: hasUsableWebroot(config),
+    }),
     registrationId,
     supportedDnsProviders: listConfiguredDnsProviderIds(config.dnsProviders),
   }), config.protocolVersion);
@@ -7532,6 +7565,7 @@ function buildExecutionContext({ config, acmeExecFileImpl, windowsExecFileImpl, 
     clockEstimator,
     pinnedSigningKey: config.pinnedSigningKey,
     acmeAccounts: config.acmeAccounts || null,
+    acmeWebroots: config.acmeWebroots || null,
     issuerRevocationMappings: config.issuerRevocationMappings || null,
     observedRevocation: config.observedRevocation || null,
     materialStores: config.materialStores || null,
@@ -7779,7 +7813,9 @@ async function runAgent(_argv, { signal: externalSignal } = {}) {
         // plane honours by clearing the stored set; resolveDeclaredCapabilities
         // never returns an empty set, only the base set or the base set plus
         // agent-id-binding-v1.
-        declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId),
+        declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId, process.env, {
+          webrootConfigured: hasUsableWebroot(config),
+        }),
         // Observe-only processes never claim jobs; publish both profile additions
         // and explicit removals here so their declarations cannot remain stale.
         ...(Array.isArray(config.declaredCommandProfileNames)

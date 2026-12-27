@@ -712,9 +712,13 @@ export default function RenewalProfilesPanel({
                               fontSize='xs'
                               color={muted}
                             />
-                          ) : renewal.dns?.provider ? (
+                          ) : renewal.challenge || renewal.dns?.provider ? (
                             <CertOpsTruncatedText
-                              value={renewal.dns.provider}
+                              value={
+                                renewal.challenge
+                                  ? `HTTP-01: ${renewal.challenge.webrootRef}`
+                                  : renewal.dns.provider
+                              }
                               fontSize='xs'
                               color={muted}
                             />

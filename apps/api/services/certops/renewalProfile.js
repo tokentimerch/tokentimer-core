@@ -11,9 +11,11 @@
  * later edit of the live profile cannot change what was approved.
  *
  * Zero-custody: only public/non-secret references (CA URL, account/EAB
- * refs, DNS provider+zone names, paths, command refs). Never private keys
+ * refs, DNS provider+zone or webroot names, paths, command refs). Never private keys
  * or credential material.
  */
+
+const { HTTP01_CHALLENGE, findHttp01Problem } = require("./acmeChallenge");
 
 const CERTOPS_RENEWAL_PROFILE_INVALID = "CERTOPS_RENEWAL_PROFILE_INVALID";
 const CERTOPS_RENEWAL_PROFILE_INCOMPLETE =
@@ -367,6 +369,28 @@ function validateTarget(value, fieldName) {
   return result;
 }
 
+function validateHttp01Challenge(raw, sans) {
+  const { challenge } = raw;
+  if (
+    !challenge || typeof challenge !== "object" || Array.isArray(challenge) ||
+    challenge.type !== HTTP01_CHALLENGE ||
+    Object.keys(challenge).some((key) => !["type", "webrootRef"].includes(key))
+  ) {
+    throw profileError("renewalProfile.challenge is invalid");
+  }
+  const targets = Array.isArray(raw.deploymentTargets) ? raw.deploymentTargets : [];
+  const problem = findHttp01Problem({
+    webrootRef: challenge.webrootRef,
+    acmeKind: raw.acme.kind,
+    names: sans,
+    targetTypes: [raw.target, ...targets].map((target) => target?.type),
+    hasDns: raw.dns !== undefined,
+    hasPublication: Boolean(raw.publicationDestination),
+  });
+  if (problem) throw profileError(`renewalProfile.challenge is invalid: ${problem}`);
+  return { type: HTTP01_CHALLENGE, webrootRef: challenge.webrootRef };
+}
+
 /**
  * Validate and normalize a renewal profile object. Returns a frozen-shape
  * plain object suitable for JSONB persistence (immutable snapshot).
@@ -474,17 +498,25 @@ function validateRenewalProfile(raw) {
     COMMAND_REF_PATTERN,
   );
 
-  const dns = raw.dns;
-  if (!dns || typeof dns !== "object" || Array.isArray(dns)) {
-    throw profileError("renewalProfile.dns is invalid");
+  // DNS-01 is the default. A profile names either a DNS provider and zone or
+  // an HTTP-01 challenge, never both.
+  let validation;
+  if (raw.challenge === undefined) {
+    const dns = raw.dns;
+    if (!dns || typeof dns !== "object" || Array.isArray(dns)) {
+      throw profileError("renewalProfile.dns is invalid");
+    }
+    const dnsProvider = requireString(
+      dns.provider,
+      "dns.provider",
+      64,
+      DNS_PROVIDER_PATTERN,
+    );
+    const dnsZone = requireString(dns.zone, "dns.zone", 255);
+    validation = { dns: { provider: dnsProvider, zone: dnsZone } };
+  } else {
+    validation = { challenge: validateHttp01Challenge(raw, sans) };
   }
-  const dnsProvider = requireString(
-    dns.provider,
-    "dns.provider",
-    64,
-    DNS_PROVIDER_PATTERN,
-  );
-  const dnsZone = requireString(dns.zone, "dns.zone", 255);
 
   if (
     !Array.isArray(raw.deploymentTargets) ||
@@ -571,10 +603,7 @@ function validateRenewalProfile(raw) {
       kind: acme.kind,
       commandRef,
     },
-    dns: {
-      provider: dnsProvider,
-      zone: dnsZone,
-    },
+    ...validation,
     deploymentTargets,
     target,
     verification: {
@@ -706,8 +735,9 @@ function executionFieldsFromRenewalProfile(profile) {
     keyAlgorithm: profile.keyAlgorithm,
     keySize: profile.keySize,
     keyRotation: profile.keyRotationPolicy.rotateOnRenew,
-    dnsProvider: profile.dns.provider,
-    dnsZone: profile.dns.zone,
+    ...(profile.challenge
+      ? { challengeType: profile.challenge.type, webrootRef: profile.challenge.webrootRef }
+      : { dnsProvider: profile.dns.provider, dnsZone: profile.dns.zone }),
     target: {
       type: profile.target.type,
       reference: profile.target.reference,
