@@ -87,6 +87,9 @@ export function refreshOutcome(before, after, draft) {
   const pending = report =>
     planRevocationChange(report, applyRevocationDraft(report, draft)).changed;
   if (before.reportedAt === after.reportedAt) return 'waiting';
+  const current = new Set(after.origins.map(item => item.origin));
+  if (Object.keys(draft.origins).some(origin => !current.has(origin)))
+    return 'unconfirmed';
   if (pending(after)) return 'missing';
   return pending(before) ? 'applied' : null;
 }
