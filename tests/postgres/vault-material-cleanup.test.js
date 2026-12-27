@@ -46,6 +46,7 @@ async function scan(
   run = null,
   workspace = workspaceId,
   include = { kv: true, pki: false },
+  { categories, filterRules } = {},
 ) {
   const response = await request(app)
     .post("/api/v1/integrations/vault/scan")
@@ -56,6 +57,8 @@ async function scan(
       token: "synthetic-vault-token",
       include,
       pathPrefix,
+      categories,
+      filterRules,
       ...(run ? { auto_sync_run: runs.runContext(run) } : {}),
     });
   assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -419,12 +422,17 @@ describe(
       );
       assert.equal((await inventory()).length, 2);
       materialPresent = false;
-      const complete = await scan();
+      const complete = await scan("", null, workspaceId, undefined, {
+        categories: ["cert", "key_secret"],
+      });
       assert.equal(complete.summary[0].complete, true);
-      assert.equal(
-        (await importScan(complete, { cleanup: true })).deleted_count,
-        1,
-      );
+      assert.equal(complete.summary[0].vaultCleanupVerified, undefined);
+      const persisted = await getScan({ scanId: complete.scan_id, workspaceId, provider: "vault" });
+      assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupVerified, true);
+      assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupExcludedByFilter, undefined);
+      const cleaned = await importScan(complete, { cleanup: true });
+      assert.equal(cleaned.cleanup_status, "completed");
+      assert.equal(cleaned.deleted_count, 1);
       assert.equal((await inventory()).length, 1);
       assert.equal(
         (await importScan(complete, { cleanup: true })).deleted_count,
@@ -432,6 +440,33 @@ describe(
         "Scan IDs remain single-use",
       );
     });
+
+    for (const { description, options } of [
+      { description: "reduced category selection", options: { categories: ["cert"] } },
+      {
+        description: "object rule with all categories selected",
+        options: {
+          categories: ["cert", "key_secret"],
+          filterRules: [{ action: "include", matchType: "exact", field: "name", value: "unused fixture name" }],
+        },
+      },
+    ]) {
+      it(`retains inventory after a Vault scan with ${description}`, async () => {
+        await importScan(await scan());
+        const before = await inventory();
+        assert.equal(before.length, 2);
+        const filtered = await scan("", null, workspaceId, undefined, options);
+        assert.deepEqual(filtered.items, []);
+        assert.equal(filtered.summary[0].complete, true);
+        assert.equal(filtered.summary[0].vaultCleanupExcludedByFilter, undefined);
+        const persisted = await getScan({ scanId: filtered.scan_id, workspaceId, provider: "vault" });
+        assert.equal(persisted.cleanup_scope.subScopes[0].vaultCleanupExcludedByFilter, true);
+        const attempted = await importScan(filtered, { cleanup: true });
+        assert.equal(attempted.cleanup_status, "skipped_unavailable");
+        assert.equal(attempted.deleted_count, 0);
+        assert.deepEqual(await inventory(), before);
+      });
+    }
 
     it("a scan ID from another workspace cannot authorize destructive cleanup", async () => {
       await importScan(await scan());

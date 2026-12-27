@@ -29,7 +29,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Expired assistant approval requests release an unstarted Windows store renewal, so operators can request another renewal for the same certificate.
-- **Vault and OpenBao scans.** A confirmed deletion or destruction of the current KV version no longer stops other items from being imported. If a listed item cannot be verified, the [scheduled example](examples/ci/README.md#schedule-a-vault-scan-and-import) still stops before import.
+- **Vault and OpenBao scans.** A confirmed deletion or destruction of the current KV version lets the scan finish. Cleanup requires a complete, unfiltered scan from this release and applies only within the scanned scope. **Operator guidance:** Restore any Vault version you want to keep before rescanning for cleanup. [Scheduled Vault imports](examples/ci/README.md#schedule-a-vault-scan-and-import)
 - **Vault and OpenBao rotation deadlines.** Metadata-only edits no longer postpone a deadline based on **KV version created**. **Operator action:** rescan and review [rotation rules](docs/configuration/vault.md#rotation-rules) before reimporting. Corrected deadlines can be earlier.
 - Reimporting an asset preserves its description, contacts, use, cost and renewal details when the scan supplies no replacement.
 - After a long outage, an agent with many undelivered job results no longer loads all of them into memory, which could stop it before it delivered them.
