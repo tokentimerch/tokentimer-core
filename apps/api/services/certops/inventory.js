@@ -216,7 +216,9 @@ function certificateDomainsFor(certificate) {
   }
   const commonName =
     typeof certificate.commonName === "string" ? certificate.commonName.trim() : "";
-  if (commonName) domains.push(commonName);
+  // Discovery may use an organization or fingerprint label when the certificate
+  // has no name. That label can be displayed but never identifies a domain.
+  if (commonName && certificate.commonNameIsDisplayLabel !== true) domains.push(commonName);
   return Array.from(new Set(domains));
 }
 
@@ -978,7 +980,7 @@ async function ensureManagedCertificateToken(
   return tokenId;
 }
 
-async function syncAcceptedCertificateToken(client, row) {
+async function syncAcceptedCertificateToken(client, row, submittedCertificate) {
   const record = toInventoryRecord(row);
   if (record?.tokenId && record.fingerprintSha256 && record.notAfter &&
       !isRetiredCertificateStatus(record.status)) {
@@ -988,7 +990,12 @@ async function syncAcceptedCertificateToken(client, row) {
       client,
       workspaceId: record.workspaceId,
       tokenId: record.tokenId,
-      certificate: { ...record, subject: row.subject },
+      certificate: {
+        ...record,
+        subject: row.subject,
+        commonNameIsDisplayLabel: submittedCertificate.commonNameIsDisplayLabel === true &&
+          fingerprintSha256For(submittedCertificate) === record.fingerprintSha256,
+      },
     });
   }
   return record;
@@ -1101,7 +1108,7 @@ async function upsertManagedCertificate(client, certificate, options, chainIndex
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1192,7 +1199,7 @@ async function refreshManagedCertificateById(
       CERTOPS_CERTIFICATE_NOT_FOUND,
     );
   }
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1333,7 +1340,7 @@ async function upsertManagedCertificateByMonitorSource(
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 // Only these two sources are ever produced by the agent-observation pipeline
