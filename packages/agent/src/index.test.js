@@ -2178,11 +2178,12 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
     assert.match(deployResult.errorMessage, /certificatePem/);
   });
 
-  for (const [scenario, reference, reloaded, defaultMatches, keep] of [
+  for (const [scenario, reference, reloaded, defaultMatches, keep, rejectsName = false] of [
     ["matching named site", "www.valid.example.com", true, false, true],
     ["stale named site despite a matching default", "www.valid.example.com", false, true, false],
     ["guessed wildcard name belongs to another site", "*.example.test", false, true, true],
     ["neither the guessed nor default site matches", "*.example.test", false, false, false],
+    ["the server rejects the guessed name", "*.example.test", false, true, false, true],
   ]) {
     it(`checks the deployed site on a server with several sites (${scenario})`, async () => {
       const fixture = (name) => fs.readFileSync(path.join(__dirname, "verify", "fixtures", name), "utf8");
@@ -2200,6 +2201,7 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
         key: fixture(defaultMatches ? "leaf.key.pem" : "wrong-san.key.pem"),
         SNICallback: (name, done) => {
           names.push(name);
+          if (rejectsName) return done(new Error("The test server requires a configured name"));
           done(null, name === requested
             ? tls.createSecureContext({
                 cert: reloaded ? fs.readFileSync(certPath) : previousPem,
@@ -2234,9 +2236,11 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
         assert.equal(outcome.status, keep ? "succeeded" : "failed");
         assert.equal(fs.readFileSync(certPath, "utf8"), keep ? newPem : previousPem);
         assert.equal(names[0], requested);
-        assert.equal(connections - names.length, wildcard ? 1 : 0);
+        assert.equal(connections - names.length, wildcard && !rejectsName ? 1 : 0);
         const { errorMessage } = client.calls.reportResult.at(-1);
-        if (!keep) {
+        if (rejectsName) {
+          assert.match(errorMessage, /could not verify the live endpoint.*TLS connection failed.*rolled back/);
+        } else if (!keep) {
           assert.ok(errorMessage.includes("deployed certificate for " + requested));
           assert.match(errorMessage, /fingerprint mismatch.*rolled back/);
         }
@@ -2245,6 +2249,48 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
       }
     });
   }
+
+  it("restores all changed certificates if the last deployed file disappears before verification", async () => {
+    const client = createRecordingClient();
+    const fixtures = path.join(__dirname, "verify", "fixtures");
+    const previousPem = fs.readFileSync(path.join(fixtures, "selfsigned.crt.pem"), "utf8");
+    const newPem = fs.readFileSync(path.join(fixtures, "leaf.crt.pem"), "utf8");
+    const certPaths = ["first.pem", "second.pem"].map((file) => path.join(workDir, file));
+    for (const certPath of certPaths) fs.writeFileSync(certPath, previousPem);
+    const reportEvidence = client.reportEvidence;
+    let deployed = 0;
+    client.reportEvidence = async (params) => {
+      await reportEvidence(params);
+      const installed = params.evidenceItems.some((item) => item.eventType === "deployment.updated" &&
+        item.metadata.some(({ name, value }) => name === "step" && value === "deploy"));
+      if (installed && ++deployed === certPaths.length) fs.unlinkSync(certPaths.at(-1));
+    };
+
+    const outcome = await executeDeployJob({
+      job: {
+        certificatePem: newPem,
+        target: { type: "domain", reference: "valid.example.com" },
+        deploymentTargets: certPaths.map((certPath, index) => ({
+          type: "endpoint",
+          reference: `site-${index}`,
+          certPath,
+        })),
+      },
+      jobId: "job-verify-missing-certificate",
+      policyEngine: permissiveEngine(["valid.example.com"]),
+      client,
+      executionContext: makeExecutionContext(),
+      log: silentLog,
+    });
+
+    assert.equal(deployed, certPaths.length);
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.errorMessage, /verify step failed: could not read a valid certificate.*rolled back/);
+    for (const certPath of certPaths) assert.equal(fs.readFileSync(certPath, "utf8"), previousPem);
+    const evidence = client.calls.reportEvidence.flatMap(({ evidenceItems }) => evidenceItems);
+    assert.ok(evidence.some((item) => item.eventType === "validation.failed" &&
+      item.metadata.some(({ name, value }) => name === "step" && value === "verify")));
+  });
 
   it("rejects an unauthorized verify destination after deploy and rolls back to the previous certificate", async () => {
     const client = createRecordingClient();
