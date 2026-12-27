@@ -108,6 +108,7 @@ tests/integration/inventory-name-length-67-upgrade.test.js
 tests/integration/certops-inventory.test.js
 tests/integration/certops-identity-invariants.test.js
 tests/integration/certops-identity-routes.test.js
+tests/integration/certops-revocation-origins.test.js
 tests/integration/certops-inventory-import-helpers.test.js
 tests/integration/certops-controller-observations.test.js
 tests/integration/certops-controller-provisioning.test.js

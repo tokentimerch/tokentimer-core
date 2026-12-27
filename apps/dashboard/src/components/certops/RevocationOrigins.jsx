@@ -35,6 +35,7 @@ import {
   MAX_APPROVED_ORIGINS,
   NO_DRAFT,
   applyRevocationDraft,
+  approvedOrigins,
   endpointKindLabel,
   planRevocationChange,
   refreshOutcome,
@@ -84,7 +85,8 @@ function EndpointList({ endpoints, total }) {
   if (!endpoints.length && total === 0)
     return (
       <Text fontSize='sm'>
-        The agent found no CRL or OCSP address in this certificate or its chain.
+        The agent found no CRL or OCSP address in the certificates it could
+        read. More addresses may appear after the agent checks the full chain.
       </Text>
     );
   return (
@@ -258,9 +260,8 @@ function ChangeInstructions({ agent, plan }) {
             {os === 'windows' ? 'Stopped' : 'activating'}:
           </strong>{' '}
           an error in the file keeps the agent stopped, and its renewals with
-          it. The log names the error and a line: look there and on the line
-          above. Correct the file or put the copy back, then repeat steps 3 and
-          4.
+          it. If the log gives a line number, check that line and the one above.
+          Correct the file or put the copy back, then repeat steps 3 and 4.
         </li>
       </Box>
       <CopyBlock
@@ -284,6 +285,16 @@ function RefreshOutcome({ outcome, agent, pending }) {
         It reported the new setting at {reported}.
       </StatusPanel>
     );
+  if (outcome === 'unconfirmed')
+    return (
+      <StatusPanel
+        status='warning'
+        title='The agent could not confirm this change'
+      >
+        The latest report omits an address you changed. Wait for a complete scan
+        or check the file on the agent before using the draft again.
+      </StatusPanel>
+    );
   if (outcome === 'missing')
     return (
       <StatusPanel
@@ -305,22 +316,34 @@ function RefreshOutcome({ outcome, agent, pending }) {
   );
 }
 
-function AgentOrigins({ agent, showCertificate }) {
+function AgentOrigins({ agent, showCertificate, truncated }) {
   const switchId = useId();
   const [report, setReport] = useState(agent);
   const [draft, setDraft] = useState(NO_DRAFT);
   const [outcome, setOutcome] = useState(null);
+  const [draftReport, setDraftReport] = useState(null);
+  const conflicting =
+    Number.isInteger(agent.approvedOriginCount) &&
+    approvedOrigins(agent).length > agent.approvedOriginCount;
+  const incomplete = conflicting || truncated;
   // A refresh brings a new object, even when the agent has not reported again.
   if (report !== agent) {
-    const result = refreshOutcome(report, agent, draft);
+    const result = incomplete
+      ? null
+      : refreshOutcome(draftReport || report, agent, draft);
     setReport(agent);
     setOutcome(result);
-    if (result === 'applied' || result === null) setDraft(NO_DRAFT);
+    if (!incomplete && (result === 'applied' || result === null)) {
+      setDraft(NO_DRAFT);
+      setDraftReport(null);
+    }
   }
-  const { enabled, selected } = applyRevocationDraft(agent, draft);
-  const plan = planRevocationChange(agent, { enabled, selected });
+  const basis = outcome === 'unconfirmed' && draftReport ? draftReport : agent;
+  const { enabled, selected } = applyRevocationDraft(basis, draft);
+  const plan = planRevocationChange(basis, { enabled, selected });
   const change = next => {
     setOutcome(null);
+    setDraftReport(agent);
     setDraft(next);
   };
   const toggle = (origin, approved) =>
@@ -339,6 +362,13 @@ function AgentOrigins({ agent, showCertificate }) {
           ? ' This agent is offline, so the information may be out of date.'
           : ''}
       </Text>
+      {outcome && !incomplete ? (
+        <RefreshOutcome
+          outcome={outcome}
+          agent={agent}
+          pending={plan.changed}
+        />
+      ) : null}
       {!agent.reportsAddresses && agent.approvedOriginCount === null ? (
         <StatusPanel
           status='info'
@@ -361,9 +391,21 @@ function AgentOrigins({ agent, showCertificate }) {
               />
             </Box>
           ) : null}
+          {incomplete ? (
+            <StatusPanel
+              status='warning'
+              title='Check the addresses on this agent'
+            >
+              {truncated
+                ? 'The server returned a partial list. Some addresses may be missing.'
+                : 'The report lists more approved addresses than the agent counts.'}{' '}
+              Check config.json on the agent before changing approvals.
+            </StatusPanel>
+          ) : null}
           <FormControl display='flex' alignItems='center' gap={3}>
             <Switch
               id={switchId}
+              isDisabled={incomplete}
               isChecked={enabled}
               onChange={event =>
                 change({ ...draft, enabled: event.target.checked })
@@ -391,7 +433,7 @@ function AgentOrigins({ agent, showCertificate }) {
                 Check that its installation is complete and up to date, then
                 restart it.
               </StatusPanel>
-            ) : agent.origins.length === 0 ? (
+            ) : agent.origins.length === 0 && !incomplete ? (
               <Text fontSize='sm'>
                 No certificate on this agent advertises an HTTP CRL or OCSP
                 address.
@@ -404,6 +446,7 @@ function AgentOrigins({ agent, showCertificate }) {
                     <Checkbox
                       key={item.origin}
                       alignItems='start'
+                      isDisabled={incomplete}
                       isChecked={selected.includes(item.origin)}
                       onChange={event =>
                         toggle(item.origin, event.target.checked)
@@ -440,13 +483,13 @@ function AgentOrigins({ agent, showCertificate }) {
               </VStack>
             )}
           </Box>
-          {plan.tooMany ? (
+          {incomplete ? null : plan.tooMany ? (
             <StatusPanel status='warning' title='Too many addresses'>
               An agent accepts at most {MAX_APPROVED_ORIGINS} approved
               addresses. Clear some of them.
             </StatusPanel>
           ) : plan.changed ? (
-            <ChangeInstructions agent={agent} plan={plan} />
+            <ChangeInstructions agent={basis} plan={plan} />
           ) : (
             <Text fontSize='sm' color='dashboard.modal.muted'>
               Change a selection to prepare the agent configuration.
@@ -454,13 +497,6 @@ function AgentOrigins({ agent, showCertificate }) {
           )}
         </>
       )}
-      {outcome ? (
-        <RefreshOutcome
-          outcome={outcome}
-          agent={agent}
-          pending={plan.changed}
-        />
-      ) : null}
     </VStack>
   );
 }
@@ -541,8 +577,11 @@ export function RevocationOriginsPanel({
     <VStack align='stretch' spacing={4} data-testid='revocation-origins'>
       {!state.error && !agent ? (
         <Text fontSize='sm'>
-          {agentId ? 'This agent has not' : 'No agent has'} reported revocation
-          information yet. An agent scans its certificates when it starts.
+          {state.truncated
+            ? 'The server returned a partial list. This agent may be outside it.'
+            : fingerprintSha256
+              ? 'No agent reports addresses for this certificate directly. For a CA, check the addresses on a certificate it issued.'
+              : 'No revocation report is available for this selection. An agent scans its certificates when it starts.'}
         </Text>
       ) : null}
       {agents.length > 1 ? (
@@ -566,6 +605,7 @@ export function RevocationOriginsPanel({
           key={agent.agentId}
           agent={agent}
           showCertificate={Boolean(fingerprintSha256)}
+          truncated={state.truncated}
         />
       ) : null}
       {state.truncated ? (

@@ -6,6 +6,7 @@ import {
 } from './toast.js';
 import { logger, redactLogValue } from './logger.js';
 import { resetIdentity } from './analytics.js';
+import { clearAccessReview } from './accessReview.js';
 import { clearSessionLastWorkspaceId } from './lastWorkspacePreference.js';
 import { integrationImportWarning } from './integrationImportWarning.js';
 
@@ -741,6 +742,7 @@ export const authAPI = {
       hasObservedLoggedInSession = false;
       resetCsrfToken();
       clearSessionLastWorkspaceId();
+      clearAccessReview();
     }
   },
 

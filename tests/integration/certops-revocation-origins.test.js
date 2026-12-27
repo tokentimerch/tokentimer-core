@@ -121,6 +121,22 @@ describe("Revocation origins on real PostgreSQL", function () {
     });
   }
 
+  for (const quota of [5, 0]) {
+    it("keeps a verified revocation and refreshes policy on a newer unverified good scan, quota " + quota, async () => {
+      const workspaceId = await workspace(quota), { send } = await agent(workspaceId);
+      await send(report("revoked", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }));
+      const next = report("good", { origins: 0, addresses: [address()] });
+      next.find(item => item.name === "observedRevocationCheckedAt").value = new Date(Date.now() + 120000).toISOString();
+      await send(next);
+      const status = (await listCertificateIdentities({ client: db, workspaceId, limit: 1 })).items[0].observedRevocation;
+      assert.equal(status.verdict, "revoked");
+      const { items } = await origins(workspaceId, fingerprint);
+      assert.equal(items[0].approvedOriginCount, 0);
+      assert.equal(items[0].origins[0].approval, "not_approved");
+      assert.equal(items[0].certificateEndpoints[0].approval, "not_approved");
+    });
+  }
+
   it("never exposes responder addresses through certificate reads or stored evidence", async () => {
     const workspaceId = await workspace(5), { send } = await agent(workspaceId);
     await send(report("good", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }));
@@ -220,6 +236,21 @@ describe("Revocation origins on real PostgreSQL", function () {
     await send(report("good", { origins: 1, addresses: [address({ u: `${renewed}/ca.crl`, o: renewed, a: "approved", r: "answered" })] }), "/etc/ssl/new.pem");
     assert.deepEqual(await read(), [[renewed, "approved"]]);
   });
+
+
+  for (const quota of [5, 0]) {
+    it("discards conflicting approvals from a silent source with an unchanged count, quota " + quota, async () => {
+      const workspaceId = await workspace(quota), { send } = await agent(workspaceId);
+      const next = "http://new.internal.example", replaced = "0".repeat(64);
+      await send(report("good", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }), "/etc/ssl/old.pem");
+      await db.query("UPDATE certificate_instances SET source='agent_windows', observed_fingerprint_sha256=$2 WHERE workspace_id=$1", [workspaceId, replaced]);
+      await db.query("UPDATE certops_slot_observations SET source='agent_windows', fingerprint_sha256=$2 WHERE workspace_id=$1", [workspaceId, replaced]);
+      await send(report("good", { origins: 1, addresses: [address({ o: next, a: "approved", r: "answered" })] }), "/etc/ssl/new.pem");
+      const { items: [item] } = await origins(workspaceId, replaced);
+      assert.deepEqual(item.origins.map(({ origin, approval }) => [origin, approval]), [[next, "approved"]]);
+      assert.deepEqual(item.certificateEndpoints, []);
+    });
+  }
 
   it("never describes a certificate with an approval from a past scan", async () => {
     const workspaceId = await workspace(5), { send } = await agent(workspaceId), replaced = "0".repeat(64);
