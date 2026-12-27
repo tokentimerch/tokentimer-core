@@ -231,6 +231,8 @@
         "names": [
           "follows origin discovery, approval, removal, and deactivation for managed certificates",
           "follows origin discovery, approval, removal, and deactivation for unmanaged certificates",
+          "keeps a verified revocation and refreshes policy on a newer unverified good scan, quota 5",
+          "keeps a verified revocation and refreshes policy on a newer unverified good scan, quota 0",
           "never exposes responder addresses through certificate reads or stored evidence",
           "lists internal hosts with an underscore or a final dot",
           "never offers an origin that the agent configuration refuses",
@@ -240,6 +242,8 @@
           "keeps two workspaces apart when their agents share an identifier, later report in an instance",
           "drops the approval of a replaced file when the allowlist keeps its size",
           "drops the approvals of a certificate store that is no longer scanned",
+          "discards conflicting approvals from a silent source with an unchanged count, quota 5",
+          "discards conflicting approvals from a silent source with an unchanged count, quota 0",
           "never describes a certificate with an approval from a past scan",
           "separates addresses that are not known from no address",
           "ignores hostile addresses without losing the observation"
