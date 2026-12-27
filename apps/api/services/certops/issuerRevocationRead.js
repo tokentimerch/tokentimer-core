@@ -12,7 +12,7 @@ const REASONS = Object.freeze({
   workspace_paused: "Certificate Operations is paused for this workspace.",
   role_required: "Only a workspace admin or manager can request a revocation.",
   certificate_not_active: "Only an active certificate can be revoked from here.",
-  receipt_missing: "TokenTimer has no proof of which Certbot account issued this certificate. Map the account of this registration on its Linux agent; the next renewal records it.",
+  receipt_missing: "No issuance receipt is available. The packaged agent does not yet support CA revocation. Contact the CA directly to revoke this certificate.",
   receipt_ambiguous: "Several issuance records exist for this certificate, so the issuing account is not certain.",
   agent_unavailable: "The Linux agent that issued this certificate is no longer available.",
   agent_capability_missing: "The agent that issued this certificate has not recently declared support for CA revocation.",
@@ -21,6 +21,11 @@ const REASONS = Object.freeze({
 const WAITING = new Set(["pending", "pending_approval"]);
 const RUNNING = new Set(["claimed", "running"]);
 const SUBMISSION_STATES = { accepted: "accepted", rejected: "rejected", unknown: "no_reply", refused_before_send: "not_sent" };
+const REFUSAL_CODES = new Map([
+  ["refused", new Set(["issuer_policy_unavailable", "issuer_identity_mismatch", "issuer_account_unavailable", "issuer_origin_denied"])],
+  ["pre_send_failure", new Set(["issuer_account_unavailable", "issuer_ca_unreachable", "issuer_pre_send_failure"])],
+  ["ca_rejected", new Set(["issuer_ca_rejected"])],
+]);
 
 function describeCertificate(pem, fingerprintSha256) {
   const none = { fingerprintSha256, commonName: null, serialNumber: null, issuer: null, notAfter: null };
@@ -86,6 +91,7 @@ async function loadRequests(db, workspaceId, registrationId) {
   const { rows } = await db.query(
     `SELECT j.id, j.status, j.payload, j.requested_by_user_id, j.created_at, j.completed_at, j.error_code, j.error_message,
             j.issuer_revocation_started_at, j.issuer_revocation_release,
+            j.result_metadata->>'issuerRevocationSubmissionOutcome' AS submission_outcome,
             r.certificate_pem, r.fingerprint_sha256, a.status AS agent_status,
             s.submission_state, s.recorded_at,
             to_jsonb(review) AS review, review.confirmed_at, review.approved_at, review.cleared_at,
@@ -131,10 +137,17 @@ function approvalOf(row, cleared, names) {
 // A finished request without a recorded answer may have reached the CA as soon
 // as the agent confirmed its first lease.
 function caResponseOf(row) {
-  if (row.submission_state) return { state: SUBMISSION_STATES[row.submission_state], at: dateToIso(row.recorded_at) };
+  if (row.submission_state) {
+    // A generic agent error can contain host or account details. Only expose a known code for this outcome.
+    const reasonCode = REFUSAL_CODES.get(row.submission_outcome)?.has(row.error_message) ? row.error_message : null;
+    return { state: SUBMISSION_STATES[row.submission_state], at: dateToIso(row.recorded_at), reasonCode };
+  }
+  if (row.status === "failed" && !row.issuer_revocation_started_at) {
+    return { state: "not_sent", at: dateToIso(row.completed_at), reasonCode: null };
+  }
   const finished = !WAITING.has(row.status) && !RUNNING.has(row.status);
-  return finished && (row.issuer_revocation_started_at || row.status === "orphaned_unknown_effect")
-    ? { state: "no_reply", at: dateToIso(row.completed_at) } : { state: "none", at: null };
+  const uncertain = finished && (row.issuer_revocation_started_at || row.status === "orphaned_unknown_effect");
+  return { state: uncertain ? "no_reply" : "none", at: uncertain ? dateToIso(row.completed_at) : null, reasonCode: null };
 }
 
 async function readIssuerRevocation({ workspaceId, registrationId, viewerUserId, env = process.env,
@@ -152,7 +165,7 @@ async function readIssuerRevocation({ workspaceId, registrationId, viewerUserId,
   );
   if (!registration) throw failure("Certificate not found", "CERTOPS_CERTIFICATE_NOT_FOUND", 404);
 
-  const policy = await loadPolicy(db, workspaceId, env, { lock: "none" });
+  const policy = await loadPolicy(db, workspaceId, { lock: "none" });
   const canWrite = await hasActiveJobApprover(db, workspaceId, viewerUserId);
   const issuance = registration.fingerprint_sha256 && await loadIssuance(
     db, workspaceId, registrationId, registration.fingerprint_sha256, { lock: "none" });
@@ -202,7 +215,9 @@ async function readIssuerRevocation({ workspaceId, registrationId, viewerUserId,
         state: row.verification_state ?? "not_started",
         startedAt: dateToIso(row.verification_started_at), deadlineAt: dateToIso(row.deadline_at),
         // Automatic checks stop at the deadline, so none runs at that moment.
-        nextCheckAt: row.next_check_at < row.deadline_at ? dateToIso(row.next_check_at) : null, checkInProgress: row.check_in_progress,
+        agentRetired: row.agent_status === "retired",
+        nextCheckAt: row.agent_status !== "retired" && row.next_check_at < row.deadline_at ? dateToIso(row.next_check_at) : null,
+        checkInProgress: row.check_in_progress,
         confirmedAt: dateToIso(row.revocation_confirmed_at),
         lastObservation: row.verdict ? {
           verdict: row.verdict, chainStatus: row.chain_status, checkedAt: dateToIso(row.checked_at),
