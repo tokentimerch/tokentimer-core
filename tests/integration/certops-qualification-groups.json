@@ -777,6 +777,8 @@
           "observation fence: never deletes a token observed after the cleanup-driving scan started",
           "never touches legacy tokens with no provenance attribution",
           "narrows Vault cleanup to the scanned mount, sparing an unscanned mount",
+          "keeps all Vault items when the persisted scope predates current scanner evidence",
+          "narrows Vault cleanup to mount-relative path segments",
           "does not confuse a KV secret at a PKI-shaped path with an actual PKI certificate",
           "survives a rediscovery race: an older scan's cleanup must not delete a token a newer, concurrent scan just rediscovered"
         ]
@@ -790,7 +792,10 @@
           "rejects empty items when cleanup is present but disabled (no regression)",
           "Vault import route: accepts empty items + enabled cleanup with a valid scan_id and runs cleanup",
           "Vault import route: attributes a newly imported item to the scan that discovered it",
-          "Vault import route: rejects empty items with no cleanup requested (no regression)"
+          "skips cleanup after persisting the filtered Vault scope",
+          "skips cleanup after persisting the incomplete Vault scope",
+          "Vault import route: rejects empty items with no cleanup requested (no regression)",
+          "requires a matching Vault metadata scan for the general import route"
         ]
       }
     ]
