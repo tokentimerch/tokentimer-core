@@ -44,6 +44,8 @@ If the original host is recoverable with its protected state intact, repair that
 
 Upgrade the control plane before agents. Download and verify the new package, then re-run the platform installer using the original settings. On Linux, reapply the original write-path, CA, trust-store and service reload options. The installer keeps a custom [memory limit](linux/installer.md#memory-limit). Preserve the original state directory and verify the same agent appears in the fleet. The installer still asks for a bootstrap token on an upgrade: a registered agent keeps its credential and does not use it, so paste any value that starts with `ttboot_` (or set `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN=ttboot_unused`). Preserve config, credentials, signing pins, keys, and journals. Confirm a fresh heartbeat and compatibility before dispatching real work.
 
+**Linux rollback.** Before returning to an agent older than 0.24.0, clear any custom memory limit. Run the current installer with your original options and `--memory-max default`, then run the older installer without `--memory-max`. If you already rolled back, repeat these steps in the same order. Otherwise, the older service retains the limit and can stop when a child process exceeds it.
+
 <a id="forced-agent-retirement-and-in-flight-work"></a>
 <a id="clean-exit-on-retirement-exit-code-86"></a>
 
