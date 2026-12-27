@@ -204,10 +204,11 @@ async function describeSystemAdmins(client, schema) {
 // accepted invitation. The audit trail separates the two while it is retained.
 async function findManagersWithoutRecordedOrigin(client, schema) {
   const { rows } = await client.query(
-    `WITH accepted AS MATERIALIZED (
-       SELECT DISTINCT workspace_id, subject_user_id
+    `WITH latest_invitation_or_removal AS MATERIALIZED (
+       SELECT DISTINCT ON (workspace_id, subject_user_id) workspace_id, subject_user_id, action
          FROM audit_events
-        WHERE action = 'WORKSPACE_MEMBERSHIP_ACCEPTED'
+        WHERE action IN ('WORKSPACE_MEMBERSHIP_ACCEPTED', 'MEMBER_REMOVED')
+        ORDER BY workspace_id, subject_user_id, occurred_at DESC, id DESC
      )
      SELECT m.user_id, COALESCE(u.is_admin, FALSE) AS is_system_admin,
             COUNT(*)::int AS workspace_count,
@@ -218,8 +219,9 @@ async function findManagersWithoutRecordedOrigin(client, schema) {
         AND m.invited_by IS NULL
         ${schema.membershipSource ? "AND m.source = 'manual'" : ""}
         AND NOT EXISTS (
-          SELECT 1 FROM accepted a
+          SELECT 1 FROM latest_invitation_or_removal a
            WHERE a.workspace_id = m.workspace_id
+             AND a.action = 'WORKSPACE_MEMBERSHIP_ACCEPTED'
              AND a.subject_user_id = m.user_id)
       GROUP BY m.user_id, u.is_admin
       ORDER BY m.user_id`,
