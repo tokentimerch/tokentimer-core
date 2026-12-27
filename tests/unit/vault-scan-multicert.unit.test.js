@@ -376,6 +376,7 @@ describe("Vault KV scan behavior", () => {
           hasErrors: false,
           permissionDenied: false,
           sourceKind: "vault-kv",
+          vaultCleanupVerified: true,
           dimensions: { mount: "secret/", pathPrefix: null, vaultPathPrefixMountRelative: true, categories: null },
         },
       ]);
@@ -583,6 +584,8 @@ describe("Vault KV scan behavior", () => {
           hasErrors: false,
           permissionDenied: false,
           sourceKind: "vault-kv",
+          vaultCleanupVerified: true,
+          vaultCleanupExcludedByFilter: true,
           dimensions: { mount: "secret/", pathPrefix: null, vaultPathPrefixMountRelative: true, categories: ["cert"] },
         },
       ]);
@@ -837,7 +840,12 @@ describe("Vault KV scan behavior", () => {
         ]) {
           const result = await scan({ [`LIST ${listedPath}`]: response }, include);
           expect(result.summary[0]).to.include({ complete });
-          if (!complete) expect(result.summary[0]).to.have.property("error");
+          if (complete) {
+            expect(result.summary[0]).to.have.property("vaultCleanupVerified", true);
+          } else {
+            expect(result.summary[0]).to.have.property("error");
+            expect(result.summary[0]).to.not.have.property("vaultCleanupVerified");
+          }
           expect(result.items).to.deep.equal([]);
         }
       });

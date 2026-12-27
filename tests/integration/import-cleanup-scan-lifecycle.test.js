@@ -159,6 +159,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
           sourceKind: "vault-kv",
           dimensions: { mount: "secret/" },
           complete: true,
+          vaultCleanupVerified: true,
         },
       ],
     });
@@ -821,7 +822,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
       provider: "vault",
       identityContext: { address: instance },
       items: [],
-      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true }],
+      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true, vaultCleanupVerified: true }],
     });
 
     const { deleted } = await cleanupObsoleteTokens({
@@ -865,6 +866,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
           sourceKind: "vault-kv",
           dimensions: { mount: "secret/" },
           complete: true,
+          vaultCleanupVerified: true,
         },
       ],
     });
@@ -884,7 +886,8 @@ describe("Import cleanup scan lifecycle (real database)", function () {
     { pathPrefix: "kv/kv/app" },
     { pathPrefix: "kv/app", vaultPathPrefixMountRelative: true },
   ]) {
-    it(`narrows Vault cleanup to path segments (${prefixScope.vaultPathPrefixMountRelative ? "mount-relative" : "legacy"})`, async () => {
+    const verified = prefixScope.vaultPathPrefixMountRelative === true;
+    it(verified ? "narrows Vault cleanup to mount-relative path segments" : "keeps all Vault items when the persisted scope predates current scanner evidence", async () => {
       const instance = `vault-scoped-${crypto.randomUUID()}.example.test`;
       const createToken = (name, path, mount = "kv/") => createProvenanceToken({
         name, provider: "vault", instance, ownerKey: instance, kind: "vault-kv",
@@ -898,14 +901,24 @@ describe("Import cleanup scan lifecycle (real database)", function () {
       const scan = await persistScan({
         workspaceId, provider: "vault", identityContext: { address: instance },
         items: [{ sourceKind: "vault-kv", sourceObjectId: "kv/kv/app/current", dimensions: {} }],
-        subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "kv/", ...prefixScope }, complete: true }],
+        subScopes: [{
+          sourceKind: "vault-kv", dimensions: { mount: "kv/", ...prefixScope }, complete: true,
+          ...(verified ? { vaultCleanupVerified: true } : {}),
+        }],
       });
       const result = await cleanupObsoleteTokens({
         workspaceId, actorUserId: ownerId,
         cleanup: { enabled: true, provider: "vault", scanId: scan.scanId },
       });
-      expect(result.deleted.map(({ id }) => id)).to.have.members([obsolete.id, obsoleteChild.id]);
-      for (const token of [stillPresent, neighboring, unscannedMount]) {
+      const kept = [stillPresent, neighboring, unscannedMount];
+      if (verified) {
+        expect(result.deleted.map(({ id }) => id)).to.have.members([obsolete.id, obsoleteChild.id]);
+      } else {
+        expect(result.status).to.equal("skipped_unavailable");
+        expect(result.deleted).to.deep.equal([]);
+        kept.push(obsolete, obsoleteChild);
+      }
+      for (const token of kept) {
         expect(await tokenStillExists(token.id)).to.equal(true);
       }
     });
@@ -934,7 +947,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
       identityContext: { address: instance },
       items: [],
       subScopes: [
-        { sourceKind: "vault-pki", dimensions: { mount: "pki/" }, complete: true },
+        { sourceKind: "vault-pki", dimensions: { mount: "pki/" }, complete: true, vaultCleanupVerified: true },
       ],
     });
 
@@ -1023,7 +1036,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
       },
     );
     await finalizeScan(scanB.id, [
-      { sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true },
+      { sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true, vaultCleanupVerified: true },
     ]);
 
     // Scan A finalizes (still having recorded zero items) and its cleanup
@@ -1036,7 +1049,7 @@ describe("Import cleanup scan lifecycle (real database)", function () {
       observedAt: scanA.startedAt,
     });
     await finalizeScan(scanA.id, [
-      { sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true },
+      { sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true, vaultCleanupVerified: true },
     ]);
 
     const { deleted } = await cleanupObsoleteTokens({

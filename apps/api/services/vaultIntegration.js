@@ -916,10 +916,9 @@ async function scanVault({
         });
         const items = rawItems.filter(keepByCategory);
         results.push(...items);
-        // A mount sub-scope is only "complete" (usable as a cleanup basis)
-        // when nothing was truncated by the item cap and no per-secret read
-        // failed -- either would make "not rediscovered" ambiguous between
-        // "actually gone" and "we just didn't get to check".
+        // A complete listing establishes scan coverage. Cleanup also checks
+        // whether the persisted inventory includes every observed object.
+        const complete = !truncated && !hasErrors && !hasExcludedPaths;
         summary.push({
           mount: m.path,
           type: m.type,
@@ -928,7 +927,9 @@ async function scanVault({
           truncated,
           hasErrors,
           permissionDenied: Boolean(permissionDenied),
-          complete: !truncated && !hasErrors && !hasExcludedPaths,
+          complete,
+          ...(complete ? { vaultCleanupVerified: true } : {}),
+          ...(categorySet ? { vaultCleanupExcludedByFilter: true } : {}),
           ...(metadataOnly ? { kvMetadataOnly: true } : {}),
           ...(hasExcludedPaths ? { hasExcludedPaths: true } : {}),
           dimensions: {
@@ -978,6 +979,7 @@ async function scanVault({
         });
         const items = rawItems.filter(keepByCategory);
         results.push(...items);
+        const complete = !truncated && !hasErrors;
         summary.push({
           mount: m.path,
           type: m.type,
@@ -986,7 +988,9 @@ async function scanVault({
           truncated,
           hasErrors,
           permissionDenied: Boolean(permissionDenied),
-          complete: !truncated && !hasErrors,
+          complete,
+          ...(complete ? { vaultCleanupVerified: true } : {}),
+          ...(categorySet ? { vaultCleanupExcludedByFilter: true } : {}),
           dimensions: {
             mount: m.path,
             categories: categorySet ? [...categorySet].sort() : null,

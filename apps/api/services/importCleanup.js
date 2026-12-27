@@ -87,10 +87,17 @@ const PARENT_SCOPED_KINDS = new Set([
   "gitlab-deploy-token", "gitlab-trigger-token",
 ]);
 
+function vaultCleanupEvidenceIsMissing(scope) {
+  return scope.vaultCleanupVerified !== true || scope.vaultCleanupExcludedByFilter === true;
+}
+
 function isCompleteCleanupScope(scope) {
   if (scope?.complete !== true) return false;
-  if (scope.sourceKind === "vault-kv") {
-    return scope.kvMetadataOnly !== true && vaultKvCleanupPathPrefix(scope.dimensions) !== undefined;
+  if (scope.sourceKind === "vault-kv" || scope.sourceKind === "vault-pki") {
+    // Historical scans and filtered inventories cannot establish absence.
+    if (vaultCleanupEvidenceIsMissing(scope)) return false;
+    return scope.sourceKind === "vault-pki" ||
+      (scope.kvMetadataOnly !== true && vaultKvCleanupPathPrefix(scope.dimensions) !== undefined);
   }
   if (scope.sourceKind === "gitlab-pat") {
     // Older scan records could claim PAT coverage while excluding live tokens.
@@ -105,11 +112,14 @@ function isCompleteCleanupScope(scope) {
 }
 
 function isCompleteAutoSyncScope(scope) {
-  // The built-in filter may intentionally omit PATs during a successful run.
-  // This scope contributes to run status but grants no deletion authority.
-  return isCompleteCleanupScope(scope) || (scope?.complete === true &&
-    ((scope.sourceKind === "gitlab-pat" && scope.gitLabPatCleanupExcludedByFilter === true) ||
-      (scope.sourceKind === "vault-kv" && scope.kvMetadataOnly === true)));
+  if (scope?.complete !== true) return false;
+  // A scan can complete discovery without authorizing deletion.
+  if (scope.sourceKind === "vault-kv") {
+    return scope.kvMetadataOnly === true || vaultKvCleanupPathPrefix(scope.dimensions) !== undefined;
+  }
+  if (scope.sourceKind === "vault-pki") return true;
+  return isCompleteCleanupScope(scope) ||
+    (scope.sourceKind === "gitlab-pat" && scope.gitLabPatCleanupExcludedByFilter === true);
 }
 
 // A sub-scope's dimension filter narrows which candidate tokens fall inside
@@ -213,12 +223,17 @@ async function cleanupObsoleteTokens({
       // not be replayable either, since replay-ability is exactly the
       // property claiming exists to remove.
       await client.query("COMMIT");
-      logger.info("Cleanup ran but no sub-scope was complete; nothing deleted", {
+      const needsFreshVaultScan = cleanup.provider === "vault" && subScopes.some((scope) =>
+        (scope?.sourceKind === "vault-kv" || scope?.sourceKind === "vault-pki") &&
+        isCompleteAutoSyncScope(scope) && scope.kvMetadataOnly !== true && vaultCleanupEvidenceIsMissing(scope));
+      const status = needsFreshVaultScan ? "skipped_unavailable" : "skipped_incomplete";
+      logger.info("Cleanup skipped because no sub-scope could establish absence", {
         workspaceId,
         provider: cleanup.provider,
         scanId: cleanup.scanId,
+        status,
       });
-      return { deleted, status: "skipped_incomplete" };
+      return { deleted, status };
     }
 
     for (const subScope of completeSubScopes) {

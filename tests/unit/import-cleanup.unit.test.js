@@ -112,6 +112,21 @@ describe("importCleanup.validateCleanupRequest", () => {
 });
 
 describe("importCleanup.isCompleteCleanupScope", () => {
+  for (const sourceKind of ["vault-kv", "vault-pki"]) {
+    it(`requires current unfiltered Vault coverage for ${sourceKind} cleanup`, () => {
+      const historical = { sourceKind, complete: true, dimensions: { mount: "example/" } };
+      const verified = { ...historical, vaultCleanupVerified: true };
+      const filtered = { ...verified, vaultCleanupExcludedByFilter: true };
+      assert.strictEqual(isCompleteCleanupScope(historical), false);
+      assert.strictEqual(isCompleteCleanupScope({ ...historical, vaultCleanupVerified: "true" }), false);
+      assert.strictEqual(isCompleteCleanupScope(filtered), false);
+      assert.strictEqual(isCompleteCleanupScope(verified), true);
+      assert.strictEqual(isCompleteCleanupScope({ ...verified, complete: false }), false);
+      assert.strictEqual(isCompleteAutoSyncScope(historical), true);
+      assert.strictEqual(isCompleteAutoSyncScope(filtered), true);
+    });
+  }
+
   it("counts deliberately excluded PATs as scanned without permitting cleanup", () => {
     const excluded = {
       sourceKind: "gitlab-pat",
@@ -200,7 +215,7 @@ describe("importCleanup.buildDimensionFilterSql", () => {
   });
 
   it("does not authorize Vault cleanup without a proven mount and path", () => {
-    const scope = { sourceKind: "vault-kv", complete: true };
+    const scope = { sourceKind: "vault-kv", complete: true, vaultCleanupVerified: true };
     assert.strictEqual(isCompleteCleanupScope({ ...scope, dimensions: {} }), false);
     assert.strictEqual(isCompleteCleanupScope({ ...scope, dimensions: { mount: "secret/", pathPrefix: "100%" } }), false);
     assert.strictEqual(isCompleteCleanupScope({ ...scope, dimensions: { mount: "secret/", pathPrefix: "apps/team" } }), true);

@@ -200,7 +200,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
       provider: "vault",
       identityContext: { address: instance },
       items: [],
-      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true }],
+      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true, vaultCleanupVerified: true }],
     });
     const obsolete = await createProvenanceToken({
       name: "route-vault-secret-gone",
@@ -274,6 +274,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
 
     expect(res.status).to.equal(201);
     expect(res.body.created_count).to.equal(1);
+    expect(res.body.cleanup_status).to.equal("skipped_unavailable");
 
     const row = await TestUtils.execQuery(
       `SELECT source_provider, source_instance, source_owner_key, source_kind, source_object_id
@@ -286,6 +287,33 @@ describe("Import cleanup contract at the HTTP route layer", function () {
     expect(row.rows[0].source_kind).to.equal("vault-kv");
     expect(row.rows[0].source_object_id).to.equal(objectId);
   });
+
+  for (const { description, scope, expectedStatus } of [
+    {
+      description: "filtered",
+      scope: { vaultCleanupVerified: true, vaultCleanupExcludedByFilter: true },
+      expectedStatus: "skipped_unavailable",
+    },
+    {
+      description: "incomplete",
+      scope: { complete: false },
+      expectedStatus: "skipped_incomplete",
+    },
+  ]) {
+    it(`skips cleanup after persisting the ${description} Vault scope`, async () => {
+      const { scan } = await makeCompleteScan("vault", "vault-pki", {
+        dimensions: { mount: "pki/" }, ...scope,
+      });
+      const res = await request(BASE)
+        .post(`/api/v1/integrations/vault/import?workspace_id=${workspaceId}`)
+        .set("Cookie", adminSession.cookie)
+        .send({ items: [], cleanup: { enabled: true, provider: "vault", scanId: scan.scanId } });
+
+      expect(res.status).to.equal(201);
+      expect(res.body.cleanup_status).to.equal(expectedStatus);
+      expect(res.body.deleted_count).to.equal(0);
+    });
+  }
 
   it("Vault import route: rejects empty items with no cleanup requested (no regression)", async () => {
     const res = await request(BASE)

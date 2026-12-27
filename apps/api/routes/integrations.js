@@ -346,6 +346,7 @@ router.post(
         categories: Array.isArray(categories) ? categories : null,
       });
       applyScanFilterRulesToResult(filterRules, result);
+      const hasObjectFilter = Array.isArray(filterRules) && filterRules.length > 0;
 
       // Persist this scan as the backend-authoritative record of what was
       // covered, so a later import's cleanup request can be driven by
@@ -379,6 +380,10 @@ router.post(
               dimensions: s.dimensions || { mount: s.mount },
               complete: s.complete === true,
               ...(s.kvMetadataOnly ? { kvMetadataOnly: true } : {}),
+              ...(s.vaultCleanupVerified === true ? { vaultCleanupVerified: true } : {}),
+              ...(hasObjectFilter || s.vaultCleanupExcludedByFilter === true
+                ? { vaultCleanupExcludedByFilter: true }
+                : {}),
               reason: s.error ? "error" : s.truncated ? "truncated" : s.hasErrors ? "read_errors" : s.hasExcludedPaths ? "protected_material_paths" : null,
             })),
           });
@@ -395,6 +400,10 @@ router.post(
         });
       }
 
+      for (const scope of result.summary || []) {
+        delete scope.vaultCleanupVerified;
+        delete scope.vaultCleanupExcludedByFilter;
+      }
       res.json(withQuota(publicScanResult(result)));
       try {
         if (req.user || req.automationToken) {
