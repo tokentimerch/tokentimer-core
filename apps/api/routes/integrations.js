@@ -33,7 +33,7 @@ const {
 } = require("../src/shared/contactGroups");
 const { assertContactGroupIds } = require("../src/shared/assertContactGroupIds");
 
-const { scanVault } = require("../services/vaultIntegration");
+const { scanVault, VAULT_ASSET_CATEGORIES } = require("../services/vaultIntegration");
 const {
   isVaultAuthError,
   parseVaultAuthFromBody,
@@ -284,7 +284,6 @@ router.post(
       const filterRulesError = validateFilterRules(filterRules);
       if (filterRulesError)
         return res.status(400).json(withQuota({ error: filterRulesError }));
-      const VAULT_ASSET_CATEGORIES = ["cert", "key_secret"];
       if (
         categories !== undefined &&
         categories !== null &&

@@ -15,6 +15,8 @@ const {
   maskVaultAddress,
 } = require("./vaultAuth");
 
+const VAULT_ASSET_CATEGORIES = Object.freeze(["cert", "key_secret"]);
+
 // Material publication objects contain private keys. Reserve this exact UUID
 // namespace before any Vault data request, even with overprivileged scanners.
 function isMaterialBundlePath(value) {
@@ -829,6 +831,8 @@ async function scanVault({
     Array.isArray(categories) && categories.length > 0
       ? new Set(categories.map((c) => String(c)))
       : null;
+  const hasCategoryFilter = categorySet !== null &&
+    VAULT_ASSET_CATEGORIES.some((category) => !categorySet.has(category));
   const keepByCategory = (item) =>
     !categorySet || categorySet.has(String(item.category));
 
@@ -929,7 +933,7 @@ async function scanVault({
           permissionDenied: Boolean(permissionDenied),
           complete,
           ...(complete ? { vaultCleanupVerified: true } : {}),
-          ...(categorySet ? { vaultCleanupExcludedByFilter: true } : {}),
+          ...(hasCategoryFilter ? { vaultCleanupExcludedByFilter: true } : {}),
           ...(metadataOnly ? { kvMetadataOnly: true } : {}),
           ...(hasExcludedPaths ? { hasExcludedPaths: true } : {}),
           dimensions: {
@@ -990,7 +994,7 @@ async function scanVault({
           permissionDenied: Boolean(permissionDenied),
           complete,
           ...(complete ? { vaultCleanupVerified: true } : {}),
-          ...(categorySet ? { vaultCleanupExcludedByFilter: true } : {}),
+          ...(hasCategoryFilter ? { vaultCleanupExcludedByFilter: true } : {}),
           dimensions: {
             mount: m.path,
             categories: categorySet ? [...categorySet].sort() : null,
@@ -1032,6 +1036,7 @@ async function scanVault({
 }
 
 module.exports = {
+  VAULT_ASSET_CATEGORIES,
   scanVault,
   listMounts,
 };
