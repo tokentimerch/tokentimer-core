@@ -38,6 +38,8 @@ If the default group cannot receive the alert either, the asset is **Blocked** u
 
 Before you remove a contact or webhook, the dashboard shows which groups would no longer reach anybody and how many assets, agents and certificate distributions depend on them.
 
+An empty group keeps its assignments until you delete the group. To repair it, open **Workspace preferences → Contact groups**, select the group marked **no recipients**, and add a contact or webhook. If the empty group is the default, repair it or choose a working default.
+
 <a id="restart"></a>
 
 ## Apply environment changes

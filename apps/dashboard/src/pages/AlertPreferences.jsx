@@ -3861,6 +3861,12 @@ export default function AlertPreferences({
                         {(contactGroups || []).map(g => (
                           <option key={g.id} value={g.id}>
                             {g.name}
+                            {!g.email_contact_ids?.length &&
+                            !g.whatsapp_contact_ids?.length &&
+                            !g.webhook_names?.length &&
+                            !g.webhook_name
+                              ? ' (no recipients)'
+                              : ''}
                           </option>
                         ))}
                         <option

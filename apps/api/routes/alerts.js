@@ -614,14 +614,6 @@ router.put(
         });
       }
 
-      // Ensure settings row exists, with defaults for delivery window if creating
-      await pool.query(
-        `INSERT INTO workspace_settings (workspace_id, delivery_window_start, delivery_window_end, delivery_window_tz)
-         VALUES ($1, '00:00', '23:59', 'UTC')
-         ON CONFLICT (workspace_id) DO NOTHING`,
-        [workspaceId],
-      );
-
       // Load current settings to build before/after summaries
       let currentGroups = [];
       try {
@@ -643,6 +635,7 @@ router.put(
       const params = [];
       let p = 1;
       let updatedGroupIds = null; // Track new group IDs for stale token cleanup
+      let savedGroups = currentGroups;
       if (Array.isArray(alert_thresholds)) {
         const norm = normalizeAlertThresholdsList(alert_thresholds);
         fields.push(`alert_thresholds = $${p++}`);
@@ -782,6 +775,12 @@ router.put(
         for (const g of contact_groups) {
           const id = g && g.id ? String(g.id) : null;
           const name = g && typeof g.name === "string" ? g.name.trim() : "";
+          if (!name && savedIds.has(id)) {
+            return res.status(400).json({
+              error: "An existing contact group needs a name.",
+              code: "VALIDATION_ERROR",
+            });
+          }
           if (!id || !name) continue;
 
           // Process new format: email_contact_ids and whatsapp_contact_ids
@@ -955,6 +954,7 @@ router.put(
         }
         fields.push(`contact_groups = $${p++}`);
         params.push(JSON.stringify(normGroups));
+        savedGroups = normGroups;
         updatedGroupIds = normGroups.map((g) => g.id);
 
         // Validate default group if provided
@@ -985,6 +985,14 @@ router.put(
           selectDefaultContactGroupId(currentGroups, default_contact_group_id),
         );
       }
+
+      // Initialize settings after validating the request and reading any groups it replaces.
+      await pool.query(
+        `INSERT INTO workspace_settings (workspace_id, delivery_window_start, delivery_window_end, delivery_window_tz)
+         VALUES ($1, '00:00', '23:59', 'UTC')
+         ON CONFLICT (workspace_id) DO NOTHING`,
+        [workspaceId],
+      );
 
       if (fields.length > 0) {
         await pool.query(
@@ -1122,12 +1130,8 @@ router.put(
 
               // Build detailed change description by comparing groups
               const describeChanges = async () => {
-                const before = Array.isArray(currentGroups)
-                  ? currentGroups
-                  : [];
-                const after = Array.isArray(contact_groups)
-                  ? contact_groups
-                  : before;
+                const before = currentGroups;
+                const after = savedGroups;
 
                 // Fetch contact details for readable names
                 const contactMap = new Map();
@@ -1279,64 +1283,6 @@ router.put(
                 cgTo = "Error describing changes";
               }
 
-              // After lists: use updated values if provided, else current
-              const _afterGroups = Array.isArray(contact_groups)
-                ? (function computeNorm() {
-                    const norm = [];
-                    for (const g of contact_groups) {
-                      const id = g && g.id ? String(g.id) : null;
-                      const name =
-                        g && typeof g.name === "string" ? g.name.trim() : "";
-                      if (!id || !name) continue;
-                      let emails = [];
-                      try {
-                        if (Array.isArray(g.emails)) {
-                          emails = g.emails
-                            .map((e) =>
-                              String(e || "")
-                                .trim()
-                                .toLowerCase(),
-                            )
-                            .filter((e) => isValidEmail(e));
-                        }
-                      } catch (_err) {
-                        logger.debug("Non-critical operation failed", {
-                          error: _err.message,
-                        });
-                      }
-                      const uniqueEmails = Array.from(new Set(emails));
-                      let webhookNames = [];
-                      try {
-                        if (Array.isArray(g.webhook_names)) {
-                          webhookNames = Array.from(
-                            new Set(
-                              g.webhook_names
-                                .map((n) => String(n || "").trim())
-                                .filter(Boolean),
-                            ),
-                          );
-                        } else if (g && g.webhook_name) {
-                          const single = String(g.webhook_name).trim();
-                          if (single) webhookNames = [single];
-                        }
-                      } catch (_err) {
-                        logger.debug("Non-critical operation failed", {
-                          error: _err.message,
-                        });
-                      }
-                      const hasEmails = uniqueEmails.length > 0;
-                      const hasWebhook = webhookNames.length > 0;
-                      if (!hasEmails && !hasWebhook) continue;
-                      norm.push({
-                        id,
-                        name,
-                        emails: uniqueEmails,
-                        ...(hasWebhook ? { webhook_names: webhookNames } : {}),
-                      });
-                    }
-                    return norm;
-                  })()
-                : currentGroups;
             }
           } catch (_err) {
             logger.debug("Non-critical operation failed", {
