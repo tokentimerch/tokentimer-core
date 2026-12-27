@@ -1718,10 +1718,15 @@ function manualRenewalJobCreator({
         JOIN certificate_profiles cp ON cp.workspace_id=mc.workspace_id AND cp.id=mc.profile_id
         WHERE mc.workspace_id=$1 AND mc.id=$2::uuid`, [workspaceId, certificateId])).rows[0];
       if (source && !source.issuer_id) {
+        // Renewals reuse the preview reason. Replays of an older request
+        // without an override must retain its Windows store default.
+        const reason = !overrides.reason && existing?.payload?.reason === "manual-renewal"
+          ? existing.payload.reason
+          : payload.reason;
         return require("./acmeStoreIssuance").createAcmeStoreRenewalTx({ ...options, client,
           operation: "renew", subjectType: "managed_certificate", subjectId: certificateId,
           assignedAgentId: existing?.assignedAgentId || assignedAgentId || source.deployed_agent_id,
-          payload: options.payload || {}, transactionOwned: true, returnOutcome: true });
+          payload: { reason }, transactionOwned: true, returnOutcome: true });
       }
     }
 

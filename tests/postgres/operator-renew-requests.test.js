@@ -111,6 +111,35 @@ async function seedRenewable(workspace, label) {
   return { managedId: cert.rows[0].id, identityId: identity.rows[0].id, fingerprint, profileId: profileRow.rows[0].id };
 }
 
+async function seedWindowsStoreAgent() {
+  const agentId = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+       credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
+     VALUES($1, $2, $3, 'ACME', '0.18.0', '1.0.0', $4, $5, 'active', 'win32', $6, $7, NOW())`,
+    [agentId, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
+      crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
+      JSON.stringify(["windows-store-only-acme-v1", "evidence-claim-binding-v1"])],
+  );
+  return agentId;
+}
+
+async function seedWindowsStoreRenewable(label, agentId) {
+  const cert = await seedRenewable(workspaceId, label);
+  const renewalProfile = {
+    ...profile(), target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
+    deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
+  };
+  await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
+    [cert.profileId, JSON.stringify({ renewalProfile })]);
+  await pool.query(
+    `UPDATE managed_certificates SET source='agent_issuance', status='active', source_ref=$3,
+       key_mode='os-store-managed', deployed_agent_id=$2 WHERE id=$1`,
+    [cert.managedId, agentId, crypto.randomUUID()],
+  );
+  return cert;
+}
+
 function buildApp() {
   const server = express();
   server.use(express.json());
@@ -180,6 +209,9 @@ async function restoreRoles() {
 async function setWorkspaceWrites(value) {
   await pool.query("UPDATE workspaces SET operator_writes_enabled = $2 WHERE id = $1", [workspaceId, value]);
 }
+async function setApproval(enabled) {
+  await pool.query("UPDATE workspaces SET certops_require_approval_always = $2 WHERE id = $1", [workspaceId, enabled]);
+}
 
 describe("operator renew requests on PostgreSQL", { concurrency: false }, () => {
   before(async () => {
@@ -213,9 +245,6 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     const other = await makeToken(["renew"]);
     const scan = await makeToken(["scan"]);
     const raw = token.plaintextToken;
-    const setApproval = enabled => pool.query(
-      "UPDATE workspaces SET certops_require_approval_always = $2 WHERE id = $1", [workspaceId, enabled],
-    );
     await setWorkspaceWrites(false);
     process.env.MCP_OPERATOR_INTERFACE_ENABLED = "false";
     process.env.MCP_OPERATOR_WRITES_ENABLED = "false";
@@ -365,33 +394,14 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     const token = await createAutomationToken({
       workspaceId, userId: manager, options: { name: "Store renewals", scopes: ["renew"], days: 30, track: false },
     });
-    const agentId = crypto.randomUUID();
-    await pool.query(
-      `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
-         credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
-       VALUES($1, $2, $3, 'ACME', '0.18.0', '1.0.0', $4, $5, 'active', 'win32', $6, $7, NOW())`,
-      [agentId, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
-        crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
-        JSON.stringify(["windows-store-only-acme-v1", "evidence-claim-binding-v1"])],
-    );
-    const renewalProfile = {
-      ...profile(), target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
-      deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
-    };
+    const agentId = await seedWindowsStoreAgent();
     try {
       const assistant = await newConnection(manager);
       for (const [source, base, secret] of [
         ["token", `/api/v1/workspaces/${workspaceId}/automation-renewals`, token.plaintextToken],
         ["assistant", "/api/v1/operator/renewals", assistant.credential],
       ]) {
-        const cert = await seedRenewable(workspaceId, `store-${source}`);
-        await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
-          [cert.profileId, JSON.stringify({ renewalProfile })]);
-        await pool.query(
-          `UPDATE managed_certificates SET source='agent_issuance', status='active', source_ref=$3,
-             key_mode='os-store-managed', deployed_agent_id=$2 WHERE id=$1`,
-          [cert.managedId, agentId, crypto.randomUUID()],
-        );
+        const cert = await seedWindowsStoreRenewable(`store-${source}`, agentId);
         const plan = async () => {
           const response = await post(`${base}/preview`, { identityId: cert.identityId }, secret);
           assert.equal(response.status, 201, JSON.stringify(response.body));
@@ -459,6 +469,67 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       }
     } finally {
       await clearInFlight();
+    }
+  });
+
+  it("honors workspace approval for assistant renewals targeting the Windows store", async () => {
+    const assistant = await newConnection(manager);
+    const agentId = await seedWindowsStoreAgent();
+    await clearInFlight();
+    try {
+      await setApproval(true);
+      const reviewedCert = await seedWindowsStoreRenewable("store-reviewed", agentId);
+      const reviewed = await mustFile(assistant.credential, reviewedCert.identityId);
+      assert.equal(reviewed.state, "pending_approval");
+      const route = `/api/v1/workspaces/${workspaceId}/certops/jobs/${reviewed.jobId}`;
+      const review = await request(app).get(`${route}/approval-review`).set(as(approver));
+      assert.equal(review.status, 200, JSON.stringify(review.body));
+      assert.equal(review.body.review.current, true);
+      assert.equal(review.body.review.canApprove, true);
+      const self = await request(app).post(`${route}/approve`).set(as(manager)).send({ reason: "Reviewed" });
+      assert.equal(self.status, 403);
+      assert.equal(self.body.code, "CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN");
+      const accepted = await request(app).post(`${route}/approve`).set(as(approver))
+        .send({ reviewHash: review.body.review.reviewHash, reason: "Reviewed" });
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+      assert.equal((await jobRow(reviewed.jobId)).approved_by_user_id, approver);
+
+      await setApproval(false);
+      const queuedCert = await seedWindowsStoreRenewable("store-queued", agentId);
+      const queued = await mustFile(assistant.credential, queuedCert.identityId);
+      assert.equal(queued.state, "pending");
+      const direct = await jobRow(queued.jobId);
+      assert.equal(direct.status, "pending");
+      assert.equal(direct.approved_by_user_id, null);
+      assert.equal(direct.approved_at, null);
+      assert.equal((await pool.query("SELECT 1 FROM certops_job_approvals WHERE job_id = $1", [queued.jobId])).rowCount, 0);
+    } finally {
+      await clearInFlight();
+      await setApproval(true);
+    }
+  });
+
+  it("replays a Windows store renewal created with the previous default reason", async () => {
+    const { createAcmeStoreRenewalTx } = require("../../apps/api/services/certops/acmeStoreIssuance");
+    const { manualRenewalJobCreator } = require("../../apps/api/services/certops/jobs");
+    const agentId = await seedWindowsStoreAgent();
+    const cert = await seedWindowsStoreRenewable("store-legacy-replay", agentId);
+    const options = {
+      workspaceId, source: "api", assignedAgentId: agentId, requestedByUserId: manager,
+      idempotencyKey: crypto.randomUUID(), payload: {}, transactionOwned: true, returnOutcome: true,
+    };
+    try {
+      await setApproval(false);
+      const before = await run(client => createAcmeStoreRenewalTx({
+        ...options, client, operation: "renew", subjectType: "managed_certificate", subjectId: cert.managedId,
+      }));
+      assert.equal(before.job.payload.reason, "manual-renewal");
+      const replay = await run(client => manualRenewalJobCreator({ certificateId: cert.managedId })({ ...options, client }));
+      assert.equal(replay.job.id, before.job.id);
+      assert.equal(await countJobs(cert.managedId), 1);
+    } finally {
+      await clearInFlight();
+      await setApproval(true);
     }
   });
 
