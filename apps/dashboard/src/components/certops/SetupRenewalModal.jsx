@@ -279,11 +279,24 @@ export default function SetupRenewalModal({
         }),
     ...validationPayload(resolvedValidation),
   };
+  const fileDeployment = certificate?.keyMode !== 'os-store-managed';
   const certificateNames = [
-    certificate?.commonName,
-    ...(Array.isArray(certificate?.subjectAltNames)
-      ? certificate.subjectAltNames
-      : []),
+    ...new Set(
+      [
+        certificate?.commonName,
+        ...(Array.isArray(certificate?.subjectAltNames)
+          ? certificate.subjectAltNames
+          : []),
+      ]
+        .filter(name => typeof name === 'string' && name.trim())
+        .map(name =>
+          name
+            .trim()
+            .replace(/^DNS:\s*/i, '')
+            .replace(/\.$/, '')
+            .toLowerCase()
+        )
+    ),
   ];
   const wildcardConflict = hasWildcardConflict(
     resolvedValidation,
@@ -315,6 +328,7 @@ export default function SetupRenewalModal({
   const canSubmit =
     Boolean(workspaceId) &&
     Boolean(certificate?.id) &&
+    (!fileDeployment || certificateNames.length > 0) &&
     !submitting &&
     !loadingPresets &&
     (usingPreset ? Boolean(selectedPreset) : true) &&
@@ -331,7 +345,12 @@ export default function SetupRenewalModal({
       const { job } = await setUpCertificateRenewal(
         workspaceId,
         certificate.id,
-        { payload: resolvedFields }
+        {
+          payload: {
+            ...resolvedFields,
+            ...(fileDeployment ? { sans: certificateNames } : {}),
+          },
+        }
       );
       onSetUp?.(job);
       if (job?.id) {
@@ -413,6 +432,17 @@ export default function SetupRenewalModal({
             />
           ) : (
             <VStack align='stretch' spacing={4}>
+              {fileDeployment ? (
+                <Box>
+                  <Text fontSize='sm' fontWeight='medium'>
+                    Names to renew
+                  </Text>
+                  <Text fontSize='sm' overflowWrap='anywhere'>
+                    {certificateNames.join(', ') ||
+                      'No names recorded. Refresh certificate discovery before setting up renewal.'}
+                  </Text>
+                </Box>
+              ) : null}
               {loadingPresets ? (
                 <HStack spacing={2} color={muted} py={4} justify='center'>
                   <Spinner size='sm' />

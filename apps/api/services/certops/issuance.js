@@ -776,5 +776,7 @@ module.exports = {
   ISSUANCE_SOURCE,
   ISSUANCE_STATUS,
   createCertificateIssuanceJob,
+  MAX_SANS,
+  normalizeDnsName,
   normalizeIssuanceRequest,
 };

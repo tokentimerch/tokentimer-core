@@ -1209,6 +1209,7 @@ describe('CertOpsCertificates renewal setup and detach', () => {
       certState({
         certificates: [
           certificate({
+            subjectAltNames: ['DNS:example.test', 'DNS:*.Example.test'],
             renewal: { state: 'not-configured', profileId: null },
           }),
         ],
@@ -1224,6 +1225,9 @@ describe('CertOpsCertificates renewal setup and detach', () => {
       name: /Set up automatic renewal/,
     });
     expect(dialog).toBeInTheDocument();
+    expect(
+      screen.getByText('example.test, *.example.test')
+    ).toBeInTheDocument();
 
     // No existing renewal profiles (see beforeEach), so the modal falls back
     // to manual entry directly; wait for that async check to settle before
@@ -1252,6 +1256,7 @@ describe('CertOpsCertificates renewal setup and detach', () => {
         certificate().id,
         expect.objectContaining({
           payload: expect.objectContaining({
+            sans: ['example.test', '*.example.test'],
             commandRef: 'certbot-csr',
             dnsProvider: 'cloudflare',
             caEndpoint: 'https://acme-v02.api.letsencrypt.org/directory',
@@ -1322,6 +1327,7 @@ describe('CertOpsCertificates renewal setup and detach', () => {
         certificate().id,
         expect.objectContaining({
           payload: {
+            sans: ['example.test'],
             commandRef: 'certbot-csr',
             dnsProvider: 'cloudflare',
             caEndpoint: 'https://acme-v02.api.letsencrypt.org/directory',

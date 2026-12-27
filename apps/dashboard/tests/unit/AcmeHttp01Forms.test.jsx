@@ -208,6 +208,7 @@ describe('renewal setup', () => {
     },
   };
   const http01Payload = {
+    sans: ['www.example.com'],
     commandRef: 'certbot-csr',
     caEndpoint: CA,
     challengeType: 'http-01',
@@ -232,9 +233,14 @@ describe('renewal setup', () => {
     );
   });
 
-  it('copies an HTTP-01 profile', async () => {
+  it('copies validation settings while keeping the discovered names', async () => {
     mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
-    setUp();
+    setUp({
+      subjectAltNames: ['DNS:WWW.example.com', 'DNS:api.example.com'],
+    });
+    expect(
+      await screen.findByText('www.example.com, api.example.com')
+    ).toBeInTheDocument();
     expect(await screen.findByText(/HTTP-01 webroot/)).toHaveTextContent(
       'site'
     );
@@ -243,7 +249,12 @@ describe('renewal setup', () => {
       expect(mocks.setUpCertificateRenewal).toHaveBeenCalledWith(
         'ws-1',
         'cert-1',
-        { payload: http01Payload }
+        {
+          payload: {
+            ...http01Payload,
+            sans: ['www.example.com', 'api.example.com'],
+          },
+        }
       )
     );
   });
