@@ -1,17 +1,26 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import EndpointSslMonitorModal from '../../src/components/EndpointSslMonitorModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
-const { listMonitors, postRequest, showSuccessMessage, breakpoint } =
-  vi.hoisted(() => ({
-    listMonitors: vi.fn(),
-    postRequest: vi.fn(),
-    showSuccessMessage: vi.fn(),
-    breakpoint: vi.fn(),
-  }));
+const {
+  listMonitors,
+  postRequest,
+  showSuccessMessage,
+  breakpoint,
+  toastError,
+  isWorkspaceAdmin,
+} = vi.hoisted(() => ({
+  listMonitors: vi.fn(),
+  postRequest: vi.fn(),
+  showSuccessMessage: vi.fn(),
+  breakpoint: vi.fn(),
+  toastError: vi.fn(),
+  isWorkspaceAdmin: vi.fn(() => false),
+}));
 
 vi.mock('@chakra-ui/react', async importOriginal => ({
   ...(await importOriginal()),
@@ -22,16 +31,27 @@ vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => ({ workspaceId: 'ws-1' }),
 }));
 
-vi.mock('../../src/utils/apiClient', () => ({
+vi.mock('../../src/utils/apiClient', async importOriginal => ({
+  getRequestReference: (await importOriginal()).getRequestReference,
   default: { get: listMonitors, post: postRequest },
   showSuccessMessage,
 }));
 
+vi.mock('../../src/components/certops/useCertOps.js', () => ({
+  useCertOpsIsWorkspaceAdmin: isWorkspaceAdmin,
+}));
+
+vi.mock('react-hot-toast', () => ({ default: { error: toastError } }));
+
 beforeEach(() => {
+  toastError.mockClear();
   postRequest.mockReset();
   listMonitors.mockReset();
   showSuccessMessage.mockClear();
+  isWorkspaceAdmin.mockReturnValue(false);
 });
+
+const requestReference = '0b9a286d-fae1-4871-9aff-e57f3d09f1a4';
 
 const monitor = {
   id: 'monitor-1',
@@ -43,19 +63,22 @@ const monitor = {
   last_health_check_at: '2026-11-19T08:00:00Z',
 };
 
-function renderMonitor(overrides) {
+function renderMonitor(overrides, props, session = null) {
   listMonitors.mockResolvedValue({
     data: { items: [{ ...monitor, ...overrides }] },
   });
   render(
     <ChakraProvider>
       <DashboardThemeProvider>
-        <EndpointSslMonitorModal
-          isOpen
-          onClose={vi.fn()}
-          contactGroups={[]}
-          TOKEN_CATEGORIES={[]}
-        />
+        <SessionContext.Provider value={session}>
+          <EndpointSslMonitorModal
+            isOpen
+            onClose={vi.fn()}
+            contactGroups={[]}
+            TOKEN_CATEGORIES={[]}
+            {...props}
+          />
+        </SessionContext.Provider>
       </DashboardThemeProvider>
     </ChakraProvider>
   );
@@ -118,7 +141,11 @@ describe.each([
     async (_monitoring, healthEnabled, description) => {
       renderMonitor({ health_check_enabled: healthEnabled });
       postRequest.mockRejectedValueOnce({
-        response: { status: 403, data: { code: 'OUTBOUND_POLICY_DENIED' } },
+        response: {
+          status: 403,
+          data: { code: 'OUTBOUND_POLICY_DENIED' },
+          headers: { 'x-request-id': requestReference },
+        },
       });
 
       expect(await screen.findByText('healthy')).toBeVisible();
@@ -133,9 +160,155 @@ describe.each([
       expect(blockedCheck).toHaveAccessibleDescription(description);
       expect(blockedCheck).toBeDisabled();
       expectHealthVisible(!healthEnabled);
+      expect(toastError).toHaveBeenCalledWith(
+        expect.stringContaining(`Request reference ${requestReference}.`)
+      );
     }
   );
 });
+
+it.each([
+  [
+    'an HTTP failure',
+    { status: 'unhealthy', statusCode: 503, error: 'HTTP 503' },
+    'Endpoint returned HTTP 503.',
+  ],
+  [
+    'an unreachable endpoint',
+    { status: 'error', statusCode: null, error: 'Request timeout' },
+    'The endpoint check failed: Request timeout.',
+  ],
+])(
+  'gives the cause and the request reference after %s',
+  async (_name, data, cause) => {
+    breakpoint.mockReturnValue(true);
+    renderMonitor();
+    postRequest.mockResolvedValueOnce({
+      data: { ...data, responseMs: 12 },
+      headers: { 'x-request-id': requestReference },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        `${cause} Verify the endpoint is reachable from TokenTimer, then check again. Request reference ${requestReference}.`
+      )
+    );
+  }
+);
+
+it.each([
+  ['a manager', true, { showDiagnostics: true }, 'unhealthy', true],
+  ['a manager', false, { showDiagnostics: true }, 'unhealthy', true],
+  ['a viewer', true, { showDiagnostics: false }, 'unhealthy', false],
+  ['a viewer', false, { showDiagnostics: false }, 'unhealthy', false],
+  ['a healthy monitor', true, { showDiagnostics: true }, 'healthy', false],
+  ['a healthy monitor', false, { showDiagnostics: true }, 'healthy', false],
+])(
+  'limits the monitor reference to failures that the user can act on: %s (desktop: %s)',
+  async (_name, isDesktop, props, status, visible) => {
+    breakpoint.mockReturnValue(isDesktop);
+    renderMonitor({ last_health_status: status }, props);
+    expect(await screen.findByText(status)).toBeVisible();
+    const reference = screen.queryByText(/Monitor reference monitor-1/);
+    if (visible) expect(reference).toBeVisible();
+    else expect(reference).not.toBeInTheDocument();
+  }
+);
+
+it.each([
+  [
+    'a workspace manager',
+    false,
+    false,
+    'Share this reference and the check time with your administrator.',
+  ],
+  [
+    'a workspace admin',
+    false,
+    true,
+    'Share this reference and the check time with your administrator.',
+  ],
+  [
+    'a System admin who is a workspace manager',
+    true,
+    false,
+    'Search the worker logs for this reference.',
+  ],
+])(
+  'tells %s how to find why a check failed',
+  async (_name, isSystemAdmin, isAdminOfWorkspace, nextStep) => {
+    isWorkspaceAdmin.mockReturnValue(isAdminOfWorkspace);
+    breakpoint.mockReturnValue(true);
+    renderMonitor(
+      { last_health_status: 'error' },
+      { showDiagnostics: true },
+      { isAdmin: isSystemAdmin }
+    );
+    expect(
+      await screen.findByText(/Monitor reference monitor-1/)
+    ).toHaveTextContent(
+      `Monitor reference monitor-1. Verify the endpoint is reachable from TokenTimer. Cause unclear? ${nextStep}`
+    );
+  }
+);
+
+it('gives a recovery step when the endpoint check has no HTTP response', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  postRequest.mockRejectedValueOnce(new Error('Network error'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      'Health check failed. Check your connection to TokenTimer, then try again.'
+    )
+  );
+});
+
+it.each([
+  [
+    'server error',
+    false,
+    500,
+    { error: 'Health check failed' },
+    'Health check failed. Share this request reference with your administrator if the error persists.',
+  ],
+  [
+    'server error',
+    true,
+    500,
+    { error: 'Health check failed' },
+    'Health check failed. If the error persists, search the API logs for this request reference.',
+  ],
+  [
+    'outbound policy',
+    false,
+    403,
+    { code: 'OUTBOUND_POLICY_DENIED' },
+    'Health check blocked by outbound policy. Ask your administrator to review the outbound policy.',
+  ],
+  [
+    'outbound policy',
+    true,
+    403,
+    { code: 'OUTBOUND_POLICY_DENIED' },
+    'Health check blocked by outbound policy. Review the outbound policy.',
+  ],
+])(
+  'gives the request reference and the next step after a %s (System admin: %s)',
+  async (_cause, isSystemAdmin, status, data, advice) => {
+    breakpoint.mockReturnValue(true);
+    renderMonitor({}, {}, { isAdmin: isSystemAdmin });
+    postRequest.mockRejectedValueOnce({
+      response: { status, data, headers: { 'x-request-id': requestReference } },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        `${advice} Request reference ${requestReference}.`
+      )
+    );
+  }
+);
 
 it.each([
   ['completed', '3 endpoint monitors blocked by outbound policy.'],

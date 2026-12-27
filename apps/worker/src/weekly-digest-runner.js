@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { failureMetadata } from "./failure-metadata.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
 import { weeklyDigestJob } from "./weekly-digest.js";
 import { logger } from "./logger.js";
@@ -12,16 +13,10 @@ import {
 async function run() {
   warnIfNodeUseEnvProxyUnsupported();
   logger.info("recipient verification mode", recipientVerification.describeEnforcement());
-  logger.info("Starting weekly digest runner...");
   try {
     await weeklyDigestJob();
-    logger.info("Weekly digest job completed successfully");
     process.exit(0);
-  } catch (error) {
-    logger.error("Weekly digest job failed", {
-      error: error.message,
-      stack: error.stack,
-    });
+  } catch {
 
     // Mark run as failed in metrics
     try {
@@ -29,7 +24,7 @@ async function run() {
       gWeeklyDigestLastRunSuccess.set(0);
       await pushMetrics("weekly-digest");
     } catch (_err) {
-      logger.debug("Non-critical operation failed", { error: _err.message });
+      logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
 
     process.exit(1);

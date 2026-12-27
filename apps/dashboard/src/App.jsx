@@ -185,6 +185,7 @@ const SsoProviderEdit = lazy(() => import('./pages/SsoProviderEdit.jsx'));
 import { useWorkspace } from './utils/WorkspaceContext.jsx';
 import { onboardingPath } from './utils/onboardingPath.js';
 import { ContactGroupWorkspaceProvider } from './utils/ContactGroupCreationContext.jsx';
+import { SessionContext } from './utils/SessionContext.js';
 import {
   AdcsStoreIssueAttemptsProvider,
   useAdcsStoreIssueAttemptStore,
@@ -197,16 +198,18 @@ import {
 } from './utils/lastWorkspacePreference.js';
 
 function AccountWorkspaceProvider({
-  accountId,
+  session,
   adcsStoreIssueAttempts,
   children,
 }) {
   return (
-    <ContactGroupWorkspaceProvider accountId={accountId}>
-      <AdcsStoreIssueAttemptsProvider attempts={adcsStoreIssueAttempts}>
-        {children}
-      </AdcsStoreIssueAttemptsProvider>
-    </ContactGroupWorkspaceProvider>
+    <SessionContext.Provider value={session}>
+      <ContactGroupWorkspaceProvider accountId={session?.id}>
+        <AdcsStoreIssueAttemptsProvider attempts={adcsStoreIssueAttempts}>
+          {children}
+        </AdcsStoreIssueAttemptsProvider>
+      </ContactGroupWorkspaceProvider>
+    </SessionContext.Provider>
   );
 }
 
@@ -2500,7 +2503,7 @@ function App() {
                     </div>
                   ) : (
                     <AccountWorkspaceProvider
-                      accountId={session?.id}
+                      session={session}
                       adcsStoreIssueAttempts={adcsStoreIssueAttempts}
                     >
                       <Suspense
@@ -6071,6 +6074,7 @@ function DashboardView({
       </DashboardShell>
 
       <EndpointSslMonitorModal
+        showDiagnostics={!isViewer}
         isOpen={isDomainModalOpen}
         onClose={onDomainModalClose}
         contactGroups={contactGroups}

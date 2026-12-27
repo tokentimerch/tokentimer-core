@@ -349,7 +349,7 @@ const invalidateCache = urlPrefix => {
   }
 };
 
-function getRequestReference(headers) {
+export function getRequestReference(headers) {
   const requestId =
     typeof headers?.get === 'function'
       ? headers.get('x-request-id')

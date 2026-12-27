@@ -10,6 +10,7 @@
  * a duplicate row, while a new row is created once the prior incident of the
  * same key has resolved.
  */
+import { failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { randomUUID } from "node:crypto";
 import alertEligibility from "@tokentimer/alert-eligibility";
@@ -114,7 +115,7 @@ export async function raiseOperationalNotification(
     return res.rows[0]?.id || null;
   } catch (err) {
     logger.warn("raiseOperationalNotification failed", {
-      error: err.message,
+      ...failureMetadata(err),
       dedupeKey,
     });
     return null;
@@ -140,7 +141,7 @@ export async function resolveOperationalNotification(
     );
   } catch (err) {
     logger.warn("resolveOperationalNotification failed", {
-      error: err.message,
+      ...failureMetadata(err),
       dedupeKey,
     });
   }
@@ -185,7 +186,7 @@ async function resolveIncidentRecipients(client, { workspaceId, tokenId }) {
     }
   } catch (err) {
     logger.warn("resolveIncidentRecipients failed", {
-      error: err.message,
+      ...failureMetadata(err),
       workspaceId,
       tokenId,
     });
@@ -320,16 +321,15 @@ export async function sendOperationalIncidentEmail(
         delivered = true;
       } else {
         logger.warn("Operational incident email send failed", {
-          error: res.error,
+          ...failureMetadata(res),
           workspaceId,
           notificationId,
-          to,
         });
       }
     }
   } catch (err) {
     logger.warn("sendOperationalIncidentEmail failed", {
-      error: err.message,
+      ...failureMetadata(err),
       notificationId,
       workspaceId,
     });
@@ -348,7 +348,7 @@ export async function sendOperationalIncidentEmail(
         );
       } catch (err) {
         logger.warn("Operational incident email claim release failed", {
-          error: err.message,
+          ...failureMetadata(err),
           notificationId,
         });
       }
@@ -361,7 +361,7 @@ export async function sendOperationalIncidentEmail(
         );
       } catch (err) {
         logger.warn("Operational incident email workspace unlock failed", {
-          error: err.message,
+          ...failureMetadata(err),
           workspaceId,
         });
       }

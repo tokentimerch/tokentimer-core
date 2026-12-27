@@ -11,9 +11,15 @@ import AlertLifecycleTimeline, {
   formatAlertLifecycleEventTime,
   groupAlertLifecycleEvents,
 } from '../../src/components/AlertLifecycleTimeline.jsx';
+import { SessionContext } from '../../src/utils/SessionContext.js';
 
-const { getAlertTimelineMock } = vi.hoisted(() => ({
+const { getAlertTimelineMock, isWorkspaceAdmin } = vi.hoisted(() => ({
   getAlertTimelineMock: vi.fn(),
+  isWorkspaceAdmin: vi.fn(),
+}));
+
+vi.mock('../../src/components/certops/useCertOps.js', () => ({
+  useCertOpsIsWorkspaceAdmin: isWorkspaceAdmin,
 }));
 
 vi.mock('../../src/utils/apiClient', async importOriginal => {
@@ -58,6 +64,7 @@ function renderTimeline(children) {
 describe('AlertLifecycleTimeline', () => {
   beforeEach(() => {
     getAlertTimelineMock.mockReset();
+    isWorkspaceAdmin.mockReturnValue(false);
   });
 
   it('renders current status independently from history groups', async () => {
@@ -190,6 +197,110 @@ describe('AlertLifecycleTimeline', () => {
     expect(screen.getAllByRole('button', { name: /Delivery failed/ })).toHaveLength(
       1
     );
+    expect(screen.queryByText(/Alert reference/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      'a workspace manager',
+      false,
+      false,
+      'Cause unclear? Share this alert reference with your administrator.',
+    ],
+    [
+      'a workspace admin',
+      false,
+      true,
+      'Cause unclear? Share this alert reference with your administrator.',
+    ],
+    [
+      'a System admin who is a workspace manager',
+      true,
+      false,
+      'Cause unclear? Search the worker logs for this alert reference.',
+    ],
+  ])(
+    'tells %s where to retry a failed delivery and how to find its cause',
+    async (_name, isSystemAdmin, isAdminOfWorkspace, findCause) => {
+      isWorkspaceAdmin.mockReturnValue(isAdminOfWorkspace);
+      getAlertTimelineMock.mockResolvedValue({
+        items: [event({ error_message: null })],
+        pagination: { hasMore: false },
+      });
+      renderTimeline(
+        <SessionContext.Provider value={{ isAdmin: isSystemAdmin }}>
+          <AlertLifecycleTimeline tokenId={17} compact showDiagnostics />
+        </SessionContext.Provider>
+      );
+      fireEvent.click(
+        await screen.findByRole('button', { name: /Delivery failed/ })
+      );
+      await waitFor(() =>
+        expect(screen.getByText('Alert reference: 9')).toBeVisible()
+      );
+      expect(screen.getByText(/^Next step/)).toHaveTextContent(
+        'Next step: fix the channel, then open Control Center → Workspace alerting → Queue and select Requeue blocked/failed. This retries every failed or blocked alert in the workspace.'
+      );
+      expect(
+        screen.getByRole('link', { name: 'Control Center' })
+      ).toHaveAttribute('href', '/control-center?workspace=workspace-1');
+      expect(screen.getByText(/^Cause unclear/)).toHaveTextContent(findCause);
+    }
+  );
+
+  it('does not offer a requeue for a delivery stopped by the monthly limit', async () => {
+    getAlertTimelineMock.mockResolvedValue({
+      items: [event({ type: 'delivery_blocked', reason: 'monthly_limit' })],
+      pagination: { hasMore: false },
+    });
+    renderTimeline(
+      <AlertLifecycleTimeline tokenId={17} compact showDiagnostics />
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delivery blocked/ })
+    );
+    await waitFor(() =>
+      expect(screen.getByText('Alert reference: 9')).toBeVisible()
+    );
+    expect(screen.queryByText(/Requeue/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the alert reference and its next step from a viewer', async () => {
+    getAlertTimelineMock.mockResolvedValue({
+      items: [event({ error_message: 'Provider unavailable' })],
+      pagination: { hasMore: false },
+    });
+    renderTimeline(<AlertLifecycleTimeline tokenId={17} compact />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/Provider unavailable/)).toBeVisible()
+    );
+    expect(
+      screen.queryByText(/Alert reference|Next step|Cause unclear/)
+    ).toBeNull();
+  });
+
+  it('lets the operator reload after an alert history request fails', async () => {
+    getAlertTimelineMock
+      .mockRejectedValueOnce(
+        new Error(
+          'Failed to load alert history. Reference: 0b9a286d-fae1-4871-9aff-e57f3d09f1a4'
+        )
+      )
+      .mockResolvedValueOnce({
+        items: [event()],
+        pagination: { hasMore: false },
+      });
+    renderTimeline(<AlertLifecycleTimeline tokenId={17} compact />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '0b9a286d-fae1-4871-9aff-e57f3d09f1a4'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reload history' }));
+    expect(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    ).toBeVisible();
   });
 
   it('uses a date-only label for threshold reached events', () => {
