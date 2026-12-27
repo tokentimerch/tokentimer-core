@@ -351,7 +351,7 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     const request = await ciRenews();
     assert.equal(request.status, "pending_approval");
     await pool.query("UPDATE operator_action_requests SET approval_expires_at=NOW()-INTERVAL '1 minute' WHERE job_id=$1", [request.id]);
-    assert.equal(await endLapsedWindows(pool, workspaceId), 1);
+    assert.equal(await transaction((client) => endLapsedWindows(client, workspaceId)), 1);
     await sweep();
     const next = await newestJob(3);
     assert.equal(next.idempotency_key, first.idempotency_key + ":retry:1");
