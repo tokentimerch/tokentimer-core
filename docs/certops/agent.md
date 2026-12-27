@@ -22,7 +22,7 @@ In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry ru
 
 ## Task guides
 
-- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, and the external HTTP-01 workflow.
+- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, HTTP-01 through a web server directory on Linux, and the external HTTP-01 workflow.
 - [Microsoft AD CS](agent/adcs.md): domain-joined Windows enrollment from an enterprise CA. The agent contacts a CA only when a local enrollment rule names that CA and template. Linux and non-domain hosts do not enroll over DCOM. Use a domain-joined Windows agent, or an ACME gateway.
 - [Shared certificate distribution](vault-first-distribution.md): publish one version and verify file installation or live TLS on each consumer.
 - [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.

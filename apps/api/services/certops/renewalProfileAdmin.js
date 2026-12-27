@@ -95,7 +95,7 @@ const SETTABLE_PROFILE_STATUSES = Object.freeze(["active", "disabled"]);
  *   - deploymentTargets reloadService
  *   - acme.commandRef, acme.kind
  *   - ca.endpoint, ca.accountRef, ca.eabRef
- *   - dns.provider, dns.zone
+ *   - dns.provider, dns.zone, challenge
  *
  * Edits made here are durable against re-derivation. The first successful edit
  * marks the profile operator-owned in public_metadata, and
@@ -150,6 +150,7 @@ const IMMUTABLE_PROFILE_FIELDS = Object.freeze([
   "acme",
   "ca",
   "dns",
+  "challenge",
   "deploymentTargets",
   "target",
   "schemaVersion",
@@ -496,8 +497,8 @@ async function assertIssuerCompatibleWithProfile(client, { workspaceId, issuerId
   }
 }
 
-// Reverse of the check above. AD CS profiles never carry ca, acme, dns, or
-// deploymentTargets, and this API cannot add them (they are immutable here),
+// Reverse of the check above. AD CS profiles never carry ca, acme, dns,
+// challenge or deploymentTargets, and this API cannot add them (they are immutable here),
 // so clearing the issuer would leave a profile the scheduler refuses on its
 // next due renewal.
 function assertProfileRunsAcme(renewalProfile) {
@@ -505,8 +506,9 @@ function assertProfileRunsAcme(renewalProfile) {
     typeof renewalProfile?.ca?.endpoint === "string" &&
     typeof renewalProfile?.acme?.commandRef === "string" &&
     typeof renewalProfile?.acme?.kind === "string" &&
-    typeof renewalProfile?.dns?.provider === "string" &&
-    typeof renewalProfile?.dns?.zone === "string" &&
+    (typeof renewalProfile?.challenge?.webrootRef === "string" ||
+      (typeof renewalProfile?.dns?.provider === "string" &&
+        typeof renewalProfile?.dns?.zone === "string")) &&
     Array.isArray(renewalProfile?.deploymentTargets) &&
     renewalProfile.deploymentTargets.length > 0;
   if (!runnable) {

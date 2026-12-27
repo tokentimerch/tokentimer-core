@@ -385,12 +385,22 @@ export default function RenewalProfileDetailsModal({
             </DashboardModalDataSection>
 
             <DashboardModalDataSection
-              title='DNS-01 challenge'
+              title={
+                renewal.challenge ? 'HTTP-01 challenge' : 'DNS-01 challenge'
+              }
               tokens={tokens}
               icon={Globe2}
             >
-              {renderField('Provider', renewal.dns?.provider)}
-              {renderField('Zone', renewal.dns?.zone, { mono: true })}
+              {renewal.challenge ? (
+                renderField('Webroot name', renewal.challenge.webrootRef, {
+                  mono: true,
+                })
+              ) : (
+                <>
+                  {renderField('Provider', renewal.dns?.provider)}
+                  {renderField('Zone', renewal.dns?.zone, { mono: true })}
+                </>
+              )}
             </DashboardModalDataSection>
 
             {targets.length === 0 ? (

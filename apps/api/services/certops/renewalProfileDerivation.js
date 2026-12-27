@@ -224,9 +224,10 @@ function deriveRenewalProfileFromIssuedCertificate({
       "Issue job payload has no commandRef, so the ACME command profile is unknown",
     );
   }
+  const http01 = payload.challengeType !== undefined || payload.webrootRef !== undefined;
   const dnsProvider = text(payload.dnsProvider);
   const dnsZone = text(payload.dnsZone);
-  if (!dnsProvider || !dnsZone) {
+  if (!http01 && (!dnsProvider || !dnsZone)) {
     throw derivationError(
       "Issue job payload has no dnsProvider/dnsZone, so DNS-01 renewal cannot be reproduced",
     );
@@ -283,7 +284,9 @@ function deriveRenewalProfileFromIssuedCertificate({
       kind: text(payload.acmeKind) || "certbot",
       commandRef,
     },
-    dns: { provider: dnsProvider, zone: dnsZone },
+    ...(http01
+      ? { challenge: { type: payload.challengeType, webrootRef: payload.webrootRef } }
+      : { dns: { provider: dnsProvider, zone: dnsZone } }),
   };
 
   // A Windows (os-store-managed) issuance deploys to a machine certificate
@@ -719,6 +722,7 @@ async function ensureDerivedRenewalProfile({
           : null,
       dnsProvider: profile.dns?.provider ?? null,
       dnsZone: profile.dns?.zone ?? null,
+      webrootRef: profile.challenge?.webrootRef ?? null,
       keyAlgorithm: profile.keyAlgorithm ?? null,
       keySize: profile.keySize ?? null,
     },

@@ -18,6 +18,7 @@ const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
     "certPath",
     "dnsProvider",
     "dnsZone",
+    "webrootRef",
   ],
   CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
   CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],

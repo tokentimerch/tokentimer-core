@@ -17,6 +17,7 @@
 const { isIP } = require("node:net");
 const { pool } = require("../../db/database");
 const { hasFreshCapability } = require("./agentJobEligibility");
+const { WILDCARD_GUIDANCE, hasWildcard, usesHttp01 } = require("./acmeChallenge");
 const { writeAudit } = require("../audit");
 const {
   CERTOPS_OUTBOX_EVENT_NOT_FOUND,
@@ -31,6 +32,7 @@ const {
   createCertificateJob,
   isAgentDeployableKeyMode,
   CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+  CERTOPS_JOB_EXECUTION_FIELD_INVALID,
 } = require("./jobs");
 const {
   WINDOWS_IIS_SITE_PATTERN,
@@ -523,6 +525,14 @@ function renewalSetupJobCreator({
         `Automatic renewal setup is refused: this certificate is deployed to ${locations} locations and only one can be automated today.`,
         CERTOPS_RENEWAL_SETUP_MULTI_LOCATION,
       );
+    }
+
+    // The recorded names decide, because a setup request may omit them.
+    if (
+      usesHttp01(options.payload) &&
+      hasWildcard([certificate.common_name].concat(certificate.subject_alt_names))
+    ) {
+      throw renewalSetupError(WILDCARD_GUIDANCE, CERTOPS_JOB_EXECUTION_FIELD_INVALID, 400);
     }
 
     let windowsTopology = null;
