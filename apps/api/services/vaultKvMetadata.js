@@ -119,7 +119,7 @@ function vaultRetainedDeadline(rotationDeadline, existing) {
   };
 }
 
-async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
+async function annotateVaultRotationPreview(client, workspaceId, scan, items, { allowUnattributedMatch = true } = {}) {
   const candidates = items.filter(item => item.sourceKind === "vault-kv" &&
     (item.kvRotation || item.kvDeadline === "needed"));
   if (!candidates.length) return;
@@ -135,12 +135,12 @@ async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
           AND t.source_kind = 'vault-kv' AND t.source_object_id = i.object_id
         LEFT JOIN LATERAL (
           SELECT category, expiration, source_dimensions FROM tokens
-           WHERE workspace_id = $1 AND source_object_id IS NULL
-             AND name = i.name AND location = i.location LIMIT 1
+           WHERE $7::boolean AND workspace_id = $1 AND source_object_id IS NULL
+             AND name = i.name AND location = i.location ORDER BY id LIMIT 1
         ) legacy ON t.id IS NULL
        WHERE t.id IS NOT NULL OR legacy.category IS NOT NULL`,
     [workspaceId, scan.instance, scan.ownerKey, candidates.map(item => item.sourceObjectId),
-      candidates.map(item => item.name), candidates.map(item => item.location)],
+      candidates.map(item => item.name), candidates.map(item => item.location), allowUnattributedMatch],
   );
   const existingByObject = new Map(rows.map(row => [row.object_id, row]));
   for (const item of candidates) {
