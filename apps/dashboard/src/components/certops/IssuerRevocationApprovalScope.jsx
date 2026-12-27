@@ -3,13 +3,23 @@ import { Alert, AlertIcon, Box, Text, VStack } from '@chakra-ui/react';
 import { getIssuerRevocation } from './certopsIssuerRevocationApi.js';
 import { directoryOriginOf, reasonLabel } from './issuerRevocationFormat.js';
 
-function Row({ label, value }) {
+function Row({ label, value, mono = false }) {
   return (
     <Box>
-      <Text as='dt' fontSize='xs' fontWeight='semibold'>
+      <Text
+        as='dt'
+        fontSize='xs'
+        fontWeight='semibold'
+        color='dashboard.modal.muted'
+      >
         {label}
       </Text>
-      <Text as='dd' fontSize='sm' overflowWrap='anywhere'>
+      <Text
+        as='dd'
+        fontSize='sm'
+        fontFamily={mono ? 'mono' : undefined}
+        overflowWrap='anywhere'
+      >
         {value || '--'}
       </Text>
     </Box>
@@ -58,7 +68,9 @@ export default function IssuerRevocationApprovalScope({ job }) {
     <Box
       as='section'
       aria-label='Immutable approval scope'
-      borderWidth='1px'
+      border='1px solid'
+      borderColor='dashboard.modal.border'
+      overflowWrap='anywhere'
       borderRadius='md'
       p={3}
     >
@@ -69,10 +81,11 @@ export default function IssuerRevocationApprovalScope({ job }) {
         {payload ? (
           <Box as='dl' display='grid' gap={2}>
             <Row
+              mono
               label='Certificate SHA-256'
               value={payload.certificateSha256}
             />
-            <Row label='Issuer SHA-256' value={payload.issuerSha256} />
+            <Row mono label='Issuer SHA-256' value={payload.issuerSha256} />
             <Row
               label='CA directory'
               value={directoryOriginOf(payload.directoryUrl) || 'Not shown'}

@@ -989,8 +989,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         <ModalBody {...bodyProps} data-endpoint-ssl-modal-body='true'>
           <VStack spacing={5} align='stretch'>
             <Text fontSize='sm' color={muted}>
-              Monitor SSL certificates and endpoint health for your URLs. Tokens
-              are auto-created for each SSL certificate detected.
+              TokenTimer creates a token for each SSL certificate it detects.
             </Text>
 
             {domainCheckerImportReport && (

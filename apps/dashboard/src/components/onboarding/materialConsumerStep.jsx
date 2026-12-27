@@ -6,6 +6,7 @@ import {
   Input,
   Select,
   Text,
+  useBreakpointValue,
   VStack,
 } from '@chakra-ui/react';
 import StepFrame from './StepFrame.jsx';
@@ -597,6 +598,7 @@ export function MaterialConsumerStep({ ctx }) {
   return <MaterialConsumerForm key={ctx.workspaceId} ctx={ctx} />;
 }
 function MaterialConsumerForm({ ctx }) {
+  const compact = useBreakpointValue({ base: true, sm: false });
   const saved = certopsProgress(ctx),
     setup = materialSetup(saved);
   const [destination, setDestination] = useState(() =>
@@ -734,10 +736,14 @@ function MaterialConsumerForm({ ctx }) {
           >
             <option value='linux'>Linux endpoint</option>
             <option value='win32'>
-              Windows / IIS (qualification required)
+              {compact
+                ? 'IIS (needs qualification)'
+                : 'Windows / IIS (qualification required)'}
             </option>
             <option value='windows-store'>
-              Windows / machine certificate store
+              {compact
+                ? 'Windows machine store'
+                : 'Windows / machine certificate store'}
             </option>
           </Select>
         </FormControl>

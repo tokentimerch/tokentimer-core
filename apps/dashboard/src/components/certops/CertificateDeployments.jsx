@@ -150,7 +150,7 @@ function JobLink({ workspaceId, jobId, children = 'View job and evidence' }) {
   return jobId ? (
     <Link
       as={RouterLink}
-      color='blue.400'
+      color='dashboard.accent.navActive'
       fontSize='xs'
       to={`/certops/jobs?workspace=${encodeURIComponent(workspaceId)}&job=${encodeURIComponent(jobId)}`}
     >
@@ -588,6 +588,7 @@ function GroupDeployments({
                               <Button
                                 variant='link'
                                 size='xs'
+                                color='dashboard.accent.navActive'
                                 aria-expanded={open}
                                 aria-controls={`consumer-${c.binding_id}`}
                                 onClick={() =>

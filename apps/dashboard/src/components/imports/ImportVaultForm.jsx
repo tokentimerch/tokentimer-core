@@ -618,7 +618,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       </Box>
       <VStack align='stretch' spacing={3}>
         <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-          <Box minW='280px'>
+          <Box minW={{ base: 'full', sm: '280px' }}>
             <Text fontSize='sm' mb={1}>
               {providerLabel} Address
             </Text>
@@ -640,7 +640,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               }}
             />
           </Box>
-          <Box minW='220px'>
+          <Box minW={{ base: 'full', sm: '220px' }}>
             <Text fontSize='sm' mb={1}>
               Authentication
             </Text>
@@ -651,7 +651,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               </HStack>
             </RadioGroup>
           </Box>
-          <Box minW='240px'>
+          <Box minW={{ base: 'full', sm: '240px' }}>
             <Text fontSize='sm' mb={1}>
               Namespace (optional)
             </Text>
@@ -665,7 +665,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Box>
         </HStack>
         {authMode === 'token' ? (
-          <Box minW='320px'>
+          <Box minW={{ base: 'full', sm: '320px' }}>
             <Text fontSize='sm' mb={1}>
               Token
             </Text>
@@ -691,7 +691,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Box>
         ) : (
           <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-            <Box minW='240px'>
+            <Box minW={{ base: 'full', sm: '240px' }}>
               <Text fontSize='sm' mb={1}>
                 Role ID
               </Text>
@@ -701,7 +701,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 onChange={e => setVaultRoleId(e.target.value)}
               />
             </Box>
-            <Box minW='240px'>
+            <Box minW={{ base: 'full', sm: '240px' }}>
               <Text fontSize='sm' mb={1}>
                 Secret ID
               </Text>

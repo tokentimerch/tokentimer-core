@@ -414,7 +414,7 @@ function TokenDetailModal({
           label: 'Expires',
           value: formatDate(token.expiresAt),
           help: expiryStatus.label,
-          accent: expiryStatus.color,
+          accent: expiryStatus.summaryColor,
         },
       ]
     : [];

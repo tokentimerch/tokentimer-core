@@ -10,7 +10,6 @@ import {
   Modal,
   ModalBody,
   ModalCloseButton,
-  ModalContent,
   ModalFooter,
   ModalHeader,
   ModalOverlay,
@@ -18,6 +17,12 @@ import {
   Text,
   VStack,
 } from '@chakra-ui/react';
+import {
+  DashboardModalFrame,
+  DashboardModalTitle,
+  useDashboardModalProps,
+} from '../DashboardModalFrame.jsx';
+import DashboardDetailsSection from '../DashboardDetailsSection.jsx';
 import {
   confirmIssuerRevocation,
   issuerRevocationErrorMessage,
@@ -34,13 +39,23 @@ function newIdempotencyKey() {
   return globalThis.crypto.randomUUID();
 }
 
-function Field({ label, value }) {
+function Field({ label, value, mono = false }) {
   return (
     <Box>
-      <Text as='dt' fontSize='xs' fontWeight='semibold'>
+      <Text
+        as='dt'
+        fontSize='xs'
+        fontWeight='semibold'
+        color='dashboard.modal.muted'
+      >
         {label}
       </Text>
-      <Text as='dd' fontSize='sm' overflowWrap='anywhere'>
+      <Text
+        as='dd'
+        fontSize='sm'
+        fontFamily={mono ? 'mono' : undefined}
+        overflowWrap='anywhere'
+      >
         {value || '--'}
       </Text>
     </Box>
@@ -73,6 +88,8 @@ function RequestForm({
   onClose,
   onDone,
 }) {
+  const { footerProps, outlineButtonProps, dangerButtonProps } =
+    useDashboardModalProps();
   const review = mode === 'review';
   const certificate = review ? request?.certificate : overview?.certificate;
   const fingerprint = certificate?.fingerprintSha256 || '';
@@ -140,13 +157,15 @@ function RequestForm({
       size='lg'
     >
       <ModalOverlay />
-      <ModalContent aria-labelledby='issuer-revocation-dialog-title'>
-        <ModalHeader id='issuer-revocation-dialog-title'>{title}</ModalHeader>
+      <DashboardModalFrame aria-labelledby='issuer-revocation-dialog-title'>
+        <ModalHeader id='issuer-revocation-dialog-title'>
+          <DashboardModalTitle>{title}</DashboardModalTitle>
+        </ModalHeader>
         <ModalCloseButton isDisabled={submitting} />
         <ModalBody>
           <VStack align='stretch' spacing={4}>
             {review ? (
-              <Alert status='info' fontSize='sm'>
+              <Alert borderRadius='md' status='info' fontSize='sm'>
                 <AlertIcon />
                 Review mode: the reason stays as it was requested.
                 {request?.request?.clearedMessage
@@ -156,37 +175,49 @@ function RequestForm({
             ) : null}
 
             {!sameCertificate ? (
-              <Alert status='warning' fontSize='sm'>
+              <Alert borderRadius='md' status='warning' fontSize='sm'>
                 <AlertIcon />
                 The current certificate could not be matched. Close this dialog
                 and review the certificate again.
               </Alert>
             ) : null}
-            <Box as='dl' display='grid' gap={2} fontSize='sm'>
-              <Field label='Common name' value={certificate?.commonName} />
-              <Field label='SHA-256 fingerprint' value={fingerprint} />
-              <Field label='Serial number' value={certificate?.serialNumber} />
-              <Field label='Issuer' value={certificate?.issuer} />
-              <Field
-                label='Expires'
-                value={
-                  certificate?.notAfter ? formatWhen(certificate.notAfter) : ''
-                }
-              />
-              <Field
-                label='CA directory'
-                value={sameCertificate ? current.directoryOrigin : null}
-              />
-              <Field
-                label='Agent'
-                value={sameCertificate ? current.agentName : null}
-              />
-              {review ? (
-                <Field label='Reason' value={reasonLabel(request?.reason)} />
-              ) : null}
-            </Box>
+            <DashboardDetailsSection
+              title='Certificate identity'
+              enclosed
+              mb={0}
+            >
+              <Box as='dl' display='grid' gap={2} py={2} fontSize='sm'>
+                <Field label='Common name' value={certificate?.commonName} />
+                <Field mono label='SHA-256 fingerprint' value={fingerprint} />
+                <Field
+                  mono
+                  label='Serial number'
+                  value={certificate?.serialNumber}
+                />
+                <Field label='Issuer' value={certificate?.issuer} />
+                <Field
+                  label='Expires'
+                  value={
+                    certificate?.notAfter
+                      ? formatWhen(certificate.notAfter)
+                      : ''
+                  }
+                />
+                <Field
+                  label='CA directory'
+                  value={sameCertificate ? current.directoryOrigin : null}
+                />
+                <Field
+                  label='Agent'
+                  value={sameCertificate ? current.agentName : null}
+                />
+                {review ? (
+                  <Field label='Reason' value={reasonLabel(request?.reason)} />
+                ) : null}
+              </Box>
+            </DashboardDetailsSection>
 
-            <Box fontSize='sm'>
+            <Box fontSize='sm' overflowWrap='anywhere'>
               <Text fontWeight='semibold'>
                 Known deployments: {deployments.total}
               </Text>
@@ -210,7 +241,7 @@ function RequestForm({
               </Text>
             </Box>
 
-            <Alert status='warning' fontSize='sm' role='note'>
+            <Alert borderRadius='md' status='warning' fontSize='sm' role='note'>
               <AlertIcon />
               <Text>
                 Revocation can interrupt service for clients that still use this
@@ -257,19 +288,29 @@ function RequestForm({
             </Text>
 
             {error ? (
-              <Alert status='error' fontSize='sm' role='alert'>
+              <Alert
+                borderRadius='md'
+                status='error'
+                fontSize='sm'
+                role='alert'
+              >
                 <AlertIcon />
                 {error}
               </Alert>
             ) : null}
           </VStack>
         </ModalBody>
-        <ModalFooter gap={3}>
-          <Button onClick={onClose} isDisabled={submitting} variant='ghost'>
+        <ModalFooter {...footerProps} gap={3}>
+          <Button
+            {...outlineButtonProps}
+            onClick={onClose}
+            isDisabled={submitting}
+          >
             Cancel
           </Button>
           <Button
-            colorScheme='red'
+            {...dangerButtonProps}
+            whiteSpace='normal'
             onClick={submit}
             isDisabled={!canSubmit}
             isLoading={submitting}
@@ -277,7 +318,7 @@ function RequestForm({
             {review ? 'Confirm revocation request' : 'Request revocation'}
           </Button>
         </ModalFooter>
-      </ModalContent>
+      </DashboardModalFrame>
     </Modal>
   );
 }

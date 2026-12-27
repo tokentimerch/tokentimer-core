@@ -82,6 +82,14 @@ const requestVerification = async () => {
 };
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('matchMedia', query => ({
+    media: query,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }));
   getJob.mockResolvedValue({
     job: { id: 'verify', status: 'pending_approval' },
   });
@@ -90,8 +98,21 @@ beforeEach(() => {
     job: { id: 'verify', status: 'pending_approval' },
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 describe('Connect and validate consumers', () => {
+  it('keeps the qualification notice and store choice on compact screens', async () => {
+    show(materialContext());
+    await screen.findByText('No consumer assigned');
+    expect(
+      screen.getByRole('option', { name: 'IIS (needs qualification)' })
+    ).toHaveValue('win32');
+    expect(
+      screen.getByRole('option', { name: 'Windows machine store' })
+    ).toHaveValue('windows-store');
+  });
   it('blocks installed-material verification until a consumer is assigned', async () => {
     show(materialContext());
     expect(verificationButton()).toBeDisabled();

@@ -39,7 +39,16 @@ import {
 
 function Stage({ index, title, value, detail }) {
   return (
-    <Box as='li' listStyleType='none'>
+    <Box
+      as='li'
+      listStyleType='none'
+      overflowWrap='anywhere'
+      _notFirst={{
+        borderTop: '1px solid',
+        borderColor: 'dashboard.modal.border',
+        pt: 2,
+      }}
+    >
       <Text fontSize='xs' fontWeight='semibold' textTransform='uppercase'>
         {index}. {title}
       </Text>
@@ -102,7 +111,8 @@ function RequestCard({ item, busy, onReconfirm, onCheckNow, onCancel }) {
     <Box
       as='article'
       aria-label='CA revocation request'
-      borderWidth='1px'
+      border='1px solid'
+      borderColor='dashboard.modal.border'
       borderRadius='md'
       p={3}
       bg='dashboard.bg.nested'

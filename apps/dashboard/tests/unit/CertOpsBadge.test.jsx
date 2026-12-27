@@ -16,7 +16,7 @@ import {
 afterEach(() => vi.useRealTimers());
 
 describe('Certificate badge semantics', () => {
-  it('keeps small badge text at accessible contrast in both themes', () => {
+  it('keeps small badge and solid action text at accessible contrast in both themes', () => {
     const resolveColor = token => {
       if (token === 'white') return '#ffffff';
       const [scheme, shade] = token.split('.');
@@ -46,9 +46,10 @@ describe('Certificate badge semantics', () => {
       'cyan',
       'pink',
     ]) {
-      for (const [variant, describeVariant] of Object.entries(
-        dashboardBadgeTheme.variants
-      )) {
+      for (const [variant, describeVariant] of Object.entries({
+        ...dashboardBadgeTheme.variants,
+        action: theme.components.Button.variants.solid,
+      })) {
         const style = describeVariant({ colorScheme: scheme });
         for (const mode of ['light', 'dark']) {
           const colors = mode === 'dark' ? { ...style, ...style._dark } : style;
