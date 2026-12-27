@@ -7,6 +7,7 @@ const {
 } = require("./integrationUtils");
 const { logger } = require("../utils/logger");
 const { normalizeVaultScanInclude, encodeVaultMetadataPath, vaultRotationDeadline } = require("./vaultKvMetadata");
+const { normalizeVaultKvScanPrefix } = require("./vaultKvScanScope");
 const {
   createVaultAuthSession,
   isVaultAuthError,
@@ -338,8 +339,7 @@ async function listKvV2KeysRecursive({
         redactResponseBody: metadataOnly,
       });
     } catch (e) {
-      // Not found or not listable
-      if (e.status === 404) return;
+      if (e.vaultConfirmedAbsent === true) return;
       throw e;
     }
     const keys = vaultListKeys(data);
@@ -553,6 +553,22 @@ async function readKvV2Metadata({ address, session, mountPath, secretPath }) {
   return versionIsDeleted(version) ? null : data;
 }
 
+async function recordKvV2InventoryReadFailure(error, readOptions, readState, allowAbsent = false) {
+  if (isVaultAuthError(error)) throw error;
+  if (allowAbsent && error.vaultConfirmedAbsent === true) return;
+  if (!readOptions.metadataOnly && error.status === 404) {
+    if (deletedKvVersionResponse(error.body)) return;
+    try {
+      const metadata = await readKvV2Metadata(readOptions);
+      if (metadata === null || metadata === false) return;
+    } catch (metadataError) {
+      recordVaultItemReadFailure(metadataError, readState);
+      return;
+    }
+  }
+  recordVaultItemReadFailure(error, readState);
+}
+
 function buildKvMetadataItem(mount, path, metadata, rotationRules) {
   const rotation = rotationRules && vaultRotationDeadline(mount + path, metadata, rotationRules);
   return {
@@ -576,27 +592,12 @@ async function scanKvV2({
   session,
   mount,
   maxItems = 500,
-  pathPrefix = "",
+  pathPrefix: trimmedPrefix = "",
   metadataOnly = false,
   rotationRules,
 }) {
   const mountPath = mount.path; // already ends with '/'
   const read = metadataOnly ? readKvV2Metadata : readKvV2Secret;
-  let trimmedPrefix =
-    typeof pathPrefix === "string" ? pathPrefix.replace(/^\/+|\/+$/g, "") : "";
-  // A prefix copied from the Vault CLI/UI often includes the mount name
-  // itself (e.g. "staging/test/test" when scanning the "staging/" engine).
-  // The prefix is only meant to filter paths *inside* a mount, so strip a
-  // leading segment that matches this mount's own name; otherwise it would
-  // never match anything and silently return an empty scan.
-  const mountName = mountPath.replace(/\/$/, "");
-  if (mountName) {
-    if (trimmedPrefix === mountName) {
-      trimmedPrefix = "";
-    } else if (trimmedPrefix.startsWith(`${mountName}/`)) {
-      trimmedPrefix = trimmedPrefix.slice(mountName.length + 1);
-    }
-  }
   if (isMaterialBundlePath(trimmedPrefix)) {
     // Deliberately uninspected is not confirmed empty. In particular, cleanup
     // prefix matching can include legitimate UUID-suffix public siblings.
@@ -617,19 +618,13 @@ async function scanKvV2({
     // The prefix may point at an exact secret (leaf) rather than a folder.
     // LIST only enumerates folders, so probe the leaf directly; both a
     // secret "a/b" and a folder "a/b/" can legitimately coexist in KV v2.
+    const leafOptions = { address, session, mountPath, secretPath: trimmedPrefix, metadataOnly };
     try {
-      const leaf = await read({
-        address,
-        session,
-        mountPath,
-        secretPath: trimmedPrefix,
-      });
+      const leaf = await read(leafOptions);
       if (leaf) keys.unshift(trimmedPrefix);
     } catch (e) {
-      if (isVaultAuthError(e)) throw e;
-      // Only 404 proves the exact leaf absent. A denied/failed leaf probe
-      // cannot turn an empty folder listing into positive cleanup evidence.
-      if (e.status !== 404) recordVaultItemReadFailure(e, readState);
+      // The folder can be empty even if the exact leaf still needs checking.
+      await recordKvV2InventoryReadFailure(e, leafOptions, readState, true);
     }
   }
   const items = [];
@@ -649,26 +644,12 @@ async function scanKvV2({
     const batchResults = await Promise.all(
       batch.map(async (key) => {
         if (items.length >= maxItems) return null;
+        const readOptions = { address, session, mountPath, secretPath: key, metadataOnly };
         let secret;
         try {
-          secret = await read({
-            address,
-            session,
-            mountPath,
-            secretPath: key,
-          });
+          secret = await read(readOptions);
         } catch (e) {
-          if (!metadataOnly && e.status === 404) {
-            if (deletedKvVersionResponse(e.body)) return [];
-            try {
-              const metadata = await readKvV2Metadata({ address, session, mountPath, secretPath: key });
-              if (metadata === null || metadata === false) return [];
-            } catch (metadataError) {
-              recordVaultItemReadFailure(metadataError, readState);
-              return null;
-            }
-          }
-          recordVaultItemReadFailure(e, readState);
+          await recordKvV2InventoryReadFailure(e, readOptions, readState);
           return null;
         }
         if (metadataOnly) return secret ? [buildKvMetadataItem(mountPath, key, secret, rotationRules)] : [];
@@ -708,7 +689,7 @@ async function tryListPkiCertSerials({ address, session, mountPath }) {
     const keys = vaultListKeys(data);
     return keys;
   } catch (e) {
-    if (e.status === 404) return [];
+    if (e.vaultConfirmedAbsent === true) return [];
     throw e;
   }
 }
@@ -917,6 +898,7 @@ async function scanVault({
     if (m.type === "kv") {
       try {
         logger.debug("Scanning Vault KV mount", { mount: m.path });
+        const mountPathPrefix = normalizeVaultKvScanPrefix(m.path, pathPrefix);
         const {
           items: rawItems,
           truncated,
@@ -928,7 +910,7 @@ async function scanVault({
           session,
           mount: m,
           maxItems: maxItemsPerMount,
-          pathPrefix,
+          pathPrefix: mountPathPrefix,
           metadataOnly,
           rotationRules: include.kvMetadata?.rules,
         });
@@ -949,14 +931,10 @@ async function scanVault({
           complete: !truncated && !hasErrors && !hasExcludedPaths,
           ...(metadataOnly ? { kvMetadataOnly: true } : {}),
           ...(hasExcludedPaths ? { hasExcludedPaths: true } : {}),
-          // Sub-scope dimensions use different key semantics than a token's
-          // own recorded dimensions: `pathPrefix` triggers a LIKE-prefix
-          // match against the token's exact `path`, and `categories` is a
-          // membership check against the token's single `category` --
-          // neither can be exact-matched against, unlike `mount`.
           dimensions: {
             mount: m.path,
-            pathPrefix: pathPrefix || null,
+            pathPrefix: mountPathPrefix || null,
+            vaultPathPrefixMountRelative: true,
             categories: categorySet ? [...categorySet].sort() : null,
           },
         });

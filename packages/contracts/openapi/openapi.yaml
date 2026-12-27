@@ -20544,8 +20544,8 @@ components:
               permissionDenied:
                 type: boolean
                 description: >-
-                  True when at least one listed object returned HTTP 403.
-                  The scan is partial; the UI must not treat this as success.
+                  True when listing a mount or reading a listed object returns HTTP 403.
+                  The affected scope is incomplete and ineligible for cleanup.
               error:
                 type: string
                 description: Provider-formatted reason when the sub-scan failed.

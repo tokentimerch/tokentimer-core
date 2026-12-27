@@ -189,6 +189,16 @@ function networkFailureCode(error) {
   return undefined;
 }
 
+function isEmptyVaultNotFoundResponse(text) {
+  try {
+    const response = JSON.parse(text);
+    return Array.isArray(response?.errors) && response.errors.length === 0 &&
+      Object.keys(response).length === 1;
+  } catch {
+    return false;
+  }
+}
+
 async function vaultHttpRequest({
   address,
   path,
@@ -245,6 +255,8 @@ async function vaultHttpRequest({
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      const confirmedAbsent = res.status === 404 && (method === "LIST" || method === "GET") &&
+        isEmptyVaultNotFoundResponse(text);
       const failed = {
         method,
         path: url.pathname,
@@ -258,6 +270,7 @@ async function vaultHttpRequest({
       logger.warn("Vault API request failed", failed);
       const err = new Error(`Vault ${method} ${url.pathname} ${res.status}`);
       err.status = res.status;
+      if (confirmedAbsent) err.vaultConfirmedAbsent = true;
       if (!redactResponseBody) err.body = text;
       throw err;
     }

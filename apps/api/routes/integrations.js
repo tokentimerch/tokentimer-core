@@ -2408,14 +2408,15 @@ router.post(
       const { items: itemsToImport, excludedCount: filteredOutCount } =
         applyFilterRules(filterRules, items);
 
-      // Derive which of the 7 known providers each item's `source` belongs
-      // to (azure-ad must be checked before the plainer "azure" prefix),
+      // Derive which provider each item belongs to (azure-ad must be checked
+      // before the plainer "azure" prefix),
       // then bind each item to the scan that actually discovered it -- see
       // scanBinding.js. Grouped per-provider since a single import batch is
       // expected to come from one provider's scan, but nothing here assumes
       // that beyond grouping the lookup calls.
-      const deriveProvider = (source) => {
-        const s = String(source || "");
+      const deriveProvider = (item) => {
+        const s = String(item?.source || "");
+        if (s.startsWith("vault") || String(item?.sourceKind || "").startsWith("vault-")) return "vault";
         if (s.startsWith("gitlab")) return "gitlab";
         if (s.startsWith("github")) return "github";
         if (s.startsWith("aws")) return "aws";
@@ -2424,7 +2425,7 @@ router.post(
         if (s.startsWith("gcp")) return "gcp";
         return null;
       };
-      const itemProviders = itemsToImport.map((it) => deriveProvider(it?.source));
+      const itemProviders = itemsToImport.map(deriveProvider);
       const resolvers = new Array(itemsToImport.length).fill(null);
       const providersPresent = [...new Set(itemProviders.filter(Boolean))];
       for (const provider of providersPresent) {
@@ -2433,10 +2434,12 @@ router.post(
         itemsToImport.forEach((it, idx) => {
           if (itemProviders[idx] !== provider) return;
           indices.push(idx);
+          const location = String(it?.location || "").trim();
+          const sourceKind = it?.sourceKind || it?.source || provider;
           pairs.push({
-            sourceKind: it?.sourceKind || it?.source || provider,
+            sourceKind: sourceKind === "vault" ? "vault-kv" : sourceKind,
             sourceObjectId:
-              it?.sourceObjectId || String(it?.location || "").trim(),
+              it?.sourceObjectId || (provider === "vault" ? location.replace(/^vault:/, "") : location),
           });
         });
         try {

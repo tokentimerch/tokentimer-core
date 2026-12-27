@@ -47,6 +47,7 @@ const { pool } = require("../db/database");
 const { writeAudit } = require("./audit");
 const { logger } = require("../utils/logger");
 const { claimScanForCleanup } = require("./integrationScans");
+const { vaultKvCleanupPathPrefix } = require("./vaultKvScanScope");
 
 const KNOWN_PROVIDERS = [
   "github",
@@ -88,7 +89,9 @@ const PARENT_SCOPED_KINDS = new Set([
 
 function isCompleteCleanupScope(scope) {
   if (scope?.complete !== true) return false;
-  if (scope.sourceKind === "vault-kv" && scope.kvMetadataOnly === true) return false;
+  if (scope.sourceKind === "vault-kv") {
+    return scope.kvMetadataOnly !== true && vaultKvCleanupPathPrefix(scope.dimensions) !== undefined;
+  }
   if (scope.sourceKind === "gitlab-pat") {
     // Older scan records could claim PAT coverage while excluding live tokens.
     return scope.gitLabPatCleanupExcludedByFilter !== true &&
@@ -113,8 +116,8 @@ function isCompleteAutoSyncScope(scope) {
 // it. Only keys the scan actually recorded are compared; a key absent from
 // the sub-scope's dimensions means "not narrowed on this axis" for that
 // provider (e.g. an AWS sub-scope with no `region` means "global, every
-// region-independent resource"). `pathPrefix` (Vault) is a prefix match
-// against the token's own recorded `path` dimension. `categories` (Vault)
+// region-independent resource"). `pathPrefix` (Vault) matches a whole path
+// or its descendants in the token's recorded `path` dimension. `categories` (Vault)
 // is a membership check against the token's own recorded `category`
 // dimension, since a scan can narrow to more than one category at once.
 // Everything else is exact-match.
@@ -124,10 +127,17 @@ function buildDimensionFilterSql(dimensions, paramOffset) {
   let p = paramOffset;
   const dims = dimensions && typeof dimensions === "object" ? dimensions : {};
   for (const [key, value] of Object.entries(dims)) {
+    if (key === "vaultPathPrefixMountRelative") continue;
     if (value === null || value === undefined || value === "") continue;
     if (key === "pathPrefix") {
-      clauses.push(`starts_with(t.source_dimensions->>'path', $${p})`);
-      params.push(String(value));
+      const prefix = vaultKvCleanupPathPrefix(dims);
+      if (prefix === undefined) {
+        clauses.push("FALSE");
+        continue;
+      }
+      if (prefix === null) continue;
+      clauses.push(`((t.source_dimensions->>'path') = $${p} OR starts_with(t.source_dimensions->>'path', $${p} || '/'))`);
+      params.push(prefix);
       p++;
     } else if (key === "categories") {
       const list = Array.isArray(value) ? value : [value];

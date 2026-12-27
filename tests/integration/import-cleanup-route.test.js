@@ -60,6 +60,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
     ownerKey,
     kind,
     objectId,
+    dimensions = {},
   }) {
     return Token.create({
       userId: adminUser.id,
@@ -76,7 +77,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
       source_owner_key: ownerKey,
       source_owner_display: ownerKey,
       source_kind: kind,
-      source_dimensions: {},
+      source_dimensions: dimensions,
       source_object_id: objectId,
     });
   }
@@ -199,7 +200,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
       provider: "vault",
       identityContext: { address: instance },
       items: [],
-      subScopes: [{ sourceKind: "vault-kv", dimensions: {}, complete: true }],
+      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true }],
     });
     const obsolete = await createProvenanceToken({
       name: "route-vault-secret-gone",
@@ -208,6 +209,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
       ownerKey: instance,
       kind: "vault-kv",
       objectId: `secret/data/route-${crypto.randomUUID()}`,
+      dimensions: { mount: "secret/" },
     });
 
     const res = await request(BASE)
@@ -246,7 +248,7 @@ describe("Import cleanup contract at the HTTP route layer", function () {
       provider: "vault",
       identityContext: { address: "https://vault.route-bound.example.com" },
       items: [{ sourceKind: "vault-kv", sourceObjectId: objectId, dimensions: {} }],
-      subScopes: [{ sourceKind: "vault-kv", dimensions: {}, complete: true }],
+      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true }],
     });
     const name = `route-bound-item-${crypto.randomUUID()}`;
 
@@ -293,5 +295,38 @@ describe("Import cleanup contract at the HTTP route layer", function () {
 
     expect(res.status).to.equal(400);
     expect(res.body.error).to.match(/items array required/);
+  });
+
+  it("requires a matching Vault metadata scan for the general import route", async () => {
+    const objectId = `secret/apps/${crypto.randomUUID()}`;
+    const item = {
+      name: `Metadata item ${crypto.randomUUID()}`,
+      location: `vault:${objectId}`,
+      category: "key_secret",
+      type: "secret",
+      sourceKind: "vault-kv",
+      kvDeadline: "needed",
+    };
+    const send = (scanId) => request(BASE)
+      .post(`/api/v1/integrations/import?workspace_id=${workspaceId}`)
+      .set("Cookie", adminSession.cookie)
+      .send({ items: [item], ...(scanId ? { scan_id: scanId } : {}) });
+
+    await send().expect(409);
+    await send(crypto.randomUUID()).expect(409);
+    const scan = await persistScan({
+      workspaceId, provider: "vault", identityContext: { address: "https://vault.example.test" },
+      items: [{ sourceKind: "vault-kv", sourceObjectId: objectId, dimensions: { kvDeadline: "needed" } }],
+      subScopes: [{ sourceKind: "vault-kv", dimensions: { mount: "secret/" }, complete: true, kvMetadataOnly: true }],
+    });
+    const imported = await send(scan.scanId).expect(201);
+    expect(imported.body.created_count).to.equal(1);
+    const result = await TestUtils.execQuery(
+      `SELECT source_provider, source_kind, source_object_id, source_dimensions
+         FROM tokens WHERE workspace_id = $1 AND name = $2`,
+      [workspaceId, item.name],
+    );
+    expect(result.rows[0]).to.include({ source_provider: "vault", source_kind: "vault-kv", source_object_id: objectId });
+    expect(result.rows[0].source_dimensions.kvDeadline).to.equal("needed");
   });
 });
