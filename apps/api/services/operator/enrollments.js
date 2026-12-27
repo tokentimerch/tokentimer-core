@@ -125,13 +125,20 @@ async function createGrant(options) {
     const plaintextGrant = GRANT_CREDENTIAL.generate();
     const parsed = GRANT_CREDENTIAL.parse(plaintextGrant);
     try {
+      // Like direct connection creation, recheck the account after waiting
+      // for deletion and hold its lock through insertion even with the pool.
       const result = await db.query(
         `INSERT INTO operator_enrollment_grants (
            workspace_id, user_id, name, scopes, role_ceiling,
            connection_lifetime_days, grant_prefix, grant_hash,
            expires_at, created_by, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $11)
+         SELECT $1, u.id, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $11
+           FROM users u
+          WHERE u.id = $2
+            AND NOT (u.email = 'deleted+' || u.id::text || '@example.invalid'
+                     AND u.display_name IS NOT DISTINCT FROM 'Deleted Account')
+          FOR KEY SHARE OF u
          RETURNING ${SAFE_SELECT_FIELDS}`,
         [
           request.workspaceId,
@@ -147,6 +154,9 @@ async function createGrant(options) {
           now,
         ],
       );
+      if (!result.rows.length) {
+        throw serviceError("User has no access to this workspace", connections.CONNECTION_FORBIDDEN);
+      }
       return { grant: grantFromRow(result.rows[0], now), plaintextGrant };
     } catch (error) {
       const collision =
@@ -212,18 +222,29 @@ async function redeemGrant({ client, rawGrant, now = new Date() }) {
   const parsed = GRANT_CREDENTIAL.parse(rawGrant);
   if (!parsed) throw serviceError("Enrollment code is not valid", ENROLLMENT_INVALID);
 
-  const locked = await client.query(
-    `SELECT ${SAFE_SELECT_FIELDS}, grant_hash
-       FROM operator_enrollment_grants
-      WHERE grant_prefix = $1
-      FOR UPDATE`,
+  const lookup = await client.query(
+    `SELECT id, user_id, workspace_id, grant_hash
+       FROM operator_enrollment_grants WHERE grant_prefix = $1`,
     [parsed.lookupPrefix],
   );
-  const row = locked.rows[0];
+  const candidate = lookup.rows[0];
   // Compare even when no row matched, so a miss and a wrong secret cost the same.
-  const stored = row?.grant_hash || "0".repeat(64);
+  const stored = candidate?.grant_hash || "0".repeat(64);
   const matches = safeCompareSha256Hex(sha256Hex(parsed.raw), stored);
-  if (!row || !matches) throw serviceError("Enrollment code is not valid", ENROLLMENT_INVALID);
+  if (!candidate || !matches) throw serviceError("Enrollment code is not valid", ENROLLMENT_INVALID);
+
+  // Match account deletion's lock order. The grant can be revoked, used or
+  // removed while we wait, so only the locked row can authorize redemption.
+  await client.query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE", [candidate.user_id]);
+  await client.query("SELECT 1 FROM workspaces WHERE id = $1 FOR KEY SHARE", [candidate.workspace_id]);
+  const locked = await client.query(
+    `SELECT ${SAFE_SELECT_FIELDS} FROM operator_enrollment_grants
+      WHERE id = $1 AND user_id = $2 AND workspace_id = $3 AND grant_hash = $4
+      FOR UPDATE`,
+    [candidate.id, candidate.user_id, candidate.workspace_id, stored],
+  );
+  const row = locked.rows[0];
+  if (!row) throw serviceError("Enrollment code is not valid", ENROLLMENT_INVALID);
 
   const grant = grantFromRow(row, now);
   if (grant.status === "redeemed") {

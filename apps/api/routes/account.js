@@ -92,12 +92,24 @@ router.delete(
 
       // Settle pending enrollments before collecting active connections. A
       // concurrent redemption that finishes first must be included below.
-      await client.query(
+      const grants = await client.query(
         `UPDATE operator_enrollment_grants
             SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
-          WHERE user_id = $1 AND status = 'pending'`,
+          WHERE user_id = $1 AND status = 'pending'
+          RETURNING id, workspace_id, expires_at > NOW() AS was_valid`,
         [userId],
       );
+      for (const grant of grants.rows) {
+        if (!grant.was_valid) continue;
+        await writeAudit({
+          client,
+          subjectUserId: userId,
+          action: "OPERATOR_ENROLLMENT_REVOKED",
+          targetType: "operator_enrollment",
+          workspaceId: grant.workspace_id,
+          metadata: { enrollment_id: grant.id, reason: "account_deleted" },
+        });
+      }
 
       // Revocation cancels unclaimed jobs in the account transaction.
       const connections = await client.query(
