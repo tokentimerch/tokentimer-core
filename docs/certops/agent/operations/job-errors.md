@@ -74,6 +74,18 @@ jobs arrives as `policy.checked` items; execution steps report
 
 ## Delivery and service errors
 
+- **`could not verify the live endpoint` or `fingerprint mismatch`**: check the
+  service on the agent's configured verification host and port. A connection
+  refusal, timeout, TLS error or missing peer certificate means no fingerprint
+  was available. A mismatch means a different certificate was served.
+  `default site:` identifies the check without SNI. If the job shows a name
+  starting with `tokentimer-probe.` and the server requires a configured name,
+  use the exact hostname in the [deployment check](../execution.md#renewal-execution-chain).
+- **`could not read a valid certificate from the deployed file`**: check that
+  the agent can read the deployed PEM after reload. Check the rollback
+  evidence and [recover the job](../operations.md#recover-a-failed-job) before
+  retrying.
+
 - **`acme step failed` with "the command was killed (SIGKILL) before it
   finished"**: something stopped the ACME client, usually the memory limit of
   the Linux service. The agent itself keeps running. [Find the cause and raise
