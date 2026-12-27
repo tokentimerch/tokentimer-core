@@ -19937,7 +19937,9 @@ components:
           description: >-
             Contact group of the asset, or the workspace default, when it cannot
             alert anybody. The alert uses the workspace default when that group
-            can. Otherwise status is blocked once a threshold is reached.
+            can. Without a working fallback, a reached threshold is blocked
+            unless the only cause is disabled email alerts, in which case
+            it is suppressed. Neither case has eligible channels.
           required: [id, name, reason]
           properties:
             id:
@@ -20585,8 +20587,8 @@ components:
               permissionDenied:
                 type: boolean
                 description: >-
-                  True when at least one listed object returned HTTP 403.
-                  The scan is partial; the UI must not treat this as success.
+                  True when listing a mount or reading a listed object returns HTTP 403.
+                  The affected scope is incomplete and ineligible for cleanup.
               error:
                 type: string
                 description: Provider-formatted reason when the sub-scan failed.
@@ -20678,6 +20680,16 @@ components:
           items:
             type: object
             additionalProperties: true
+            properties:
+              source:
+                type: string
+                nullable: true
+              sourceKind:
+                type: string
+                nullable: true
+              sourceObjectId:
+                type: string
+                nullable: true
         workspace_id:
           type: string
           format: uuid

@@ -221,6 +221,19 @@ describe('evaluateVerification', () => {
     expect(result.checks.find(c => c.id === 'routing').status).toBe('fail');
   });
 
+  it('rejects a blocked asset even if an older API lists a channel', () => {
+    const eligibility = { status: 'blocked', eligible_channels: ['whatsapp'] };
+    const result = evaluateVerification({
+      goal: 'track_asset',
+      token: { alert_state: { eligibility } },
+      summary: { alerts: { smtpConfigured: true } },
+    });
+    expect(result.checks.find(c => c.id === 'routing')).toMatchObject({
+      status: 'fail',
+      label: 'No alert recipient is available',
+    });
+  });
+
   it('treats missing SMTP as a follow-up, not a failed objective', () => {
     const result = evaluateVerification({
       goal: 'track_asset',

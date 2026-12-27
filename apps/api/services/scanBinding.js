@@ -21,6 +21,11 @@
 
 const { getScan, lookupScanItems } = require("./integrationScans");
 
+function hasNonStringImportIdentity(item) {
+  return [item?.sourceKind, item?.sourceObjectId, item?.source]
+    .some((value) => value != null && typeof value !== "string");
+}
+
 /**
  * @param {Object} params
  * @param {string|null} params.scanId - Client-submitted scan_id, if any.
@@ -39,11 +44,13 @@ async function bindImportItemsToScan({ scanId, workspaceId, provider, pairs }) {
   if (!scan) {
     return { scan: null, resolveForItem: () => null };
   }
-  const recordedByKey = await lookupScanItems(scanId, pairs);
+  const validPairs = pairs.map((pair) =>
+    typeof pair?.sourceKind === "string" && typeof pair?.sourceObjectId === "string" ? pair : null);
+  const recordedByKey = await lookupScanItems(scanId, validPairs.filter(Boolean));
   return {
     scan,
     resolveForItem(index) {
-      const pair = pairs[index];
+      const pair = validPairs[index];
       if (!pair) return null;
       const key = `${pair.sourceKind}::${pair.sourceObjectId}`;
       const recordedDimensions = recordedByKey.get(key);
@@ -61,4 +68,4 @@ async function bindImportItemsToScan({ scanId, workspaceId, provider, pairs }) {
   };
 }
 
-module.exports = { bindImportItemsToScan };
+module.exports = { bindImportItemsToScan, hasNonStringImportIdentity };

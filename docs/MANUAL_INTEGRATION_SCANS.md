@@ -79,7 +79,7 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
 - HTTP `401`: Check that the automation token is valid and sent without cookies. For scan failures also verify the provider credential.
 - HTTP `403`: Check the token scope, workspace and scan provenance. A provider permission failure also requires checking the provider credential. Do not retry cleanup by changing the selected items.
 - HTTP `429`: Check both TokenTimer and provider rate limits. Honor `Retry-After` when present.
-- Import item errors: Some records may already be saved. Review the failed items in the private preview and check **Tokens** before retrying.
+- Import item errors: Some records may already be saved. Review the failed items in the private preview or find the import summary (`TOKENS_IMPORTED`) in **Audit**. Check **Tokens** before retrying.
 
 Cleanup is optional, destructive, and not needed to import inventory. It requires `import` and `cleanup`, `cleanup.enabled: true` and `cleanup.provider` in the import body, and the top-level `scan_id` from a fresh, eligible persisted scan. See [Cleanup and removal](AUTO_SYNC.md#cleanup-and-removal) before enabling it.
 

@@ -282,6 +282,7 @@ function resolveEffectiveThresholds(asset, resolvedGroup, defaultThresholds) {
 }
 
 function resolveEligibleChannels(asset, resolvedGroup) {
+  if (asset.unreachable_reason) return [];
   const channels = [];
   if (asset.ws_email_alerts_enabled !== false && hasEmailContacts(resolvedGroup)) {
     channels.push("email");

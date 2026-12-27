@@ -257,8 +257,10 @@ group tables.
       anybody either, the asset keeps its own groups, so that the blocked
       alert names the group to repair. One group that works is enough to
       keep the default out, even if its thresholds differ. An alert already
-      sent to the default stays closed for that threshold. A blocked alert
-      that nobody received moves to the default once.
+      sent to the default stays closed for that threshold. A blocked expiry
+      alert that nobody received can move to the default once automatically.
+      Other blocked alerts require manual requeue. A reached threshold stays
+      suppressed when email being disabled is the only obstacle.
 
    **Thresholds (expiry windows).** Each resolved group's effective
    threshold list is its `thresholds[]` when that array is present and

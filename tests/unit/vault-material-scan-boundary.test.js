@@ -117,7 +117,7 @@ function fixture(t, respond, mounts = ["secret/"]) {
             },
           }
         : respond(pathname, options.method);
-    return new Response(JSON.stringify(response?.body || {}), {
+    return new Response(JSON.stringify(response?.body ?? { errors: [] }), {
       status: response?.status || (response ? 200 : 404),
       headers: { "Content-Type": "application/json" },
     });
@@ -230,11 +230,12 @@ test("malformed successful Vault inventory responses cannot prove cleanup covera
     { type: "kv", mount: "secret/", listPath: "/v1/secret/metadata/", itemPath: "/v1/secret/data/fixture" },
     { type: "pki", mount: "pki/", listPath: "/v1/pki/certs", itemPath: "/v1/pki/cert/fixture" },
   ]) {
-    for (const { name, list, read, complete } of [
+    for (const { name, list, read, complete, confirmedEmpty } of [
       { name: "malformed listing", list: { data: { keys: null } }, complete: false },
       { name: "malformed listed asset", list: { data: { keys: ["fixture"] } }, read: { data: {} }, complete: false },
       { name: "empty listing", list: { data: { keys: [] } }, complete: true },
-      { name: "empty LIST 404", list: null, complete: true },
+      { name: "confirmed empty LIST 404", list: null, confirmedEmpty: true, complete: true },
+      { name: "unconfirmed LIST 404", list: null, complete: false },
     ]) {
       await t.test(`${type}: ${name}`, async (subtest) => {
         const hits = [];
@@ -253,7 +254,7 @@ test("malformed successful Vault inventory responses cannot prove cleanup covera
           } else {
             assert.fail("Unexpected request: " + pathname);
           }
-          return new Response(JSON.stringify(body ?? {}), {
+          return new Response(JSON.stringify(body ?? (confirmedEmpty ? { errors: [] } : {})), {
             status: body ? 200 : 404,
             headers: { "Content-Type": "application/json" },
           });

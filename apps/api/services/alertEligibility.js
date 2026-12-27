@@ -8,6 +8,7 @@ const {
 const { logger } = require("../utils/logger");
 const {
   unreachableContactGroups,
+  expiryTemplate,
 } = require("../../../packages/recipient-verification/groupReach");
 const { safeAlertErrorMessage } = require("./alertErrorRedaction");
 const { discardedAlertReason } = require("./alertDeliveryDisposition");
@@ -170,7 +171,13 @@ function toUnionedEligibilityAsset(row, unreachableGroups = new Map()) {
   // The asset's own groups, before the workspace default takes over.
   const ownGroups = resolveContactGroupsForAsset(routing);
   const reasonOf = (group) => unreachableGroups.get(String(group.id));
-  const unreachable = ownGroups.every(reasonOf) ? ownGroups[0] : null;
+  // An intentional email pause only explains the whole outage if every
+  // affected group is email-only. Group ID order must not change the status.
+  const blockedGroup = (groups) => groups.every(reasonOf)
+    ? groups.find((group) => reasonOf(group) !== "email_disabled") || groups[0]
+    : null;
+  const unreachable = blockedGroup(ownGroups);
+  const blocked = blockedGroup(resolvedGroups);
 
   const primary = resolvedGroups[0];
   const syntheticGroup = {
@@ -192,9 +199,7 @@ function toUnionedEligibilityAsset(row, unreachableGroups = new Map()) {
     ...row,
     contact_groups: [syntheticGroup],
     contact_group_id: primary.id,
-    unreachable_reason: resolvedGroups.every(reasonOf)
-      ? reasonOf(primary)
-      : null,
+    unreachable_reason: blocked ? reasonOf(blocked) : null,
     unreachable_contact_group: unreachable && {
       id: unreachable.id,
       name: unreachable.name || null,
@@ -207,11 +212,13 @@ function toUnionedEligibilityAsset(row, unreachableGroups = new Map()) {
  * Contact groups that cannot alert anybody now, by workspace, for the rows of
  * one request.
  */
-async function unreachableGroupsByWorkspace(queryable, rows) {
+async function unreachableGroupsByWorkspace(queryable, rows, referenceDate) {
+  const keyOf = (row) =>
+    `${row.settings_workspace_id}:${expiryTemplate(row.expiration, referenceDate)}`;
   const workspaces = new Map();
   for (const row of rows) {
     if (!row.settings_workspace_id) continue;
-    const key = String(row.settings_workspace_id);
+    const key = keyOf(row);
     if (!workspaces.has(key)) {
       workspaces.set(key, { row, groupIds: new Set() });
     }
@@ -220,11 +227,12 @@ async function unreachableGroupsByWorkspace(queryable, rows) {
     if (row.default_contact_group_id) groupIds.add(row.default_contact_group_id);
   }
   const unreachable = new Map();
-  for (const [workspaceId, { row, groupIds }] of workspaces) {
+  for (const [key, { row, groupIds }] of workspaces) {
     unreachable.set(
-      workspaceId,
+      key,
       await unreachableContactGroups(queryable, {
-        workspaceId,
+        workspaceId: row.settings_workspace_id,
+        whatsappTemplate: expiryTemplate(row.expiration, referenceDate),
         contactGroups: parseJsonArray(row.contact_groups),
         webhookUrls: parseJsonArray(row.webhook_urls),
         groupIds: [...groupIds],
@@ -232,7 +240,7 @@ async function unreachableGroupsByWorkspace(queryable, rows) {
       }),
     );
   }
-  return (row) => unreachable.get(String(row.settings_workspace_id));
+  return (row) => unreachable.get(keyOf(row));
 }
 
 // A saved webhook can outlive its entitlement. Both group selection and
@@ -360,7 +368,7 @@ async function loadAlertStates(tokenIds, { queryable = pool, referenceDate } = {
   );
 
   const rows = result.rows.map(withAvailableWebhooks);
-  const unreachableFor = await unreachableGroupsByWorkspace(queryable, rows);
+  const unreachableFor = await unreachableGroupsByWorkspace(queryable, rows, referenceDate);
   return new Map(
     rows.map((row) => [
       String(row.token_id),
@@ -385,7 +393,7 @@ async function loadEligibilityOnlyStates(
   );
 
   const rows = result.rows.map(withAvailableWebhooks);
-  const unreachableFor = await unreachableGroupsByWorkspace(queryable, rows);
+  const unreachableFor = await unreachableGroupsByWorkspace(queryable, rows, referenceDate);
   return new Map(
     rows.map((row) => [
       String(row.token_id),
