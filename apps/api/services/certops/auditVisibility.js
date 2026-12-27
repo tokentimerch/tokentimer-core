@@ -1,0 +1,88 @@
+"use strict";
+
+const { hasAtLeastRole } = require("../rbac");
+const { auditActionSql } = require("../audit");
+const { auditMetadataForViewer } = require("./viewerVisibility");
+
+// Use the same role-specific metadata for personal and workspace audit reads.
+// Keep the stored event intact for users with current management access.
+const MACHINE_TOKEN_FIELDS = ["name", "token_prefix", "scopes"];
+const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
+  CERTOPS_API_TOKEN_CREATED: MACHINE_TOKEN_FIELDS,
+  CERTOPS_API_TOKEN_REVOKED: MACHINE_TOKEN_FIELDS,
+  CERTOPS_AGENT_BOOTSTRAP_TOKEN_CREATED: MACHINE_TOKEN_FIELDS,
+  CERTOPS_AGENT_BOOTSTRAP_TOKEN_REVOKED: MACHINE_TOKEN_FIELDS,
+  CERTOPS_RENEWAL_PROFILE_DERIVED: [
+    "commandRef",
+    "caEndpoint",
+    "certPath",
+    "dnsProvider",
+    "dnsZone",
+  ],
+  CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
+  CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],
+  CERTOPS_ISSUER_KEY_CONFIRMED: ["caConfig"],
+  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["dnsName"],
+});
+
+function redactAuditTopologyForRole(row, role) {
+  if (hasAtLeastRole(role, "workspace_manager")) return row;
+  if (!String(row?.action || "").startsWith("CERTOPS_")) return row;
+  const metadata = auditMetadataForViewer(
+    row.metadata,
+    AUDIT_TOPOLOGY_FIELDS_BY_ACTION[row.action],
+  );
+  return metadata === row.metadata ? row : { ...row, metadata };
+}
+
+// The account history is scoped to the subject. A management role elsewhere
+// opens the page, but only the current role in an event's own workspace can
+// authorize access to its CertOps details. Apply this before filtering or paging.
+async function loadPersonalAuditRows({
+  db, userId, systemAdmin, limit, offset = 0, since, until, actionFilter, searchQuery,
+}) {
+  const params = [userId, systemAdmin, limit, offset];
+  const filters = [];
+  if (since) filters.push(`occurred_at >= $${params.push(since)}`);
+  if (until) filters.push(`occurred_at <= $${params.push(until)}`);
+  if (actionFilter) filters.push(`action = $${params.push(actionFilter)}`);
+  if (searchQuery) {
+    const escaped = searchQuery.replace(/[%_\\]/g, "\\$&");
+    const index = params.push(`%${escaped}%`);
+    filters.push(`(action ILIKE $${index} OR
+      (NOT viewer_details AND metadata::text ILIKE $${index}))`);
+  }
+  const { rows } = await db.query(
+    `WITH personal AS (
+       SELECT ae.id, ae.occurred_at, ae.actor_user_id, ae.subject_user_id,
+              ${auditActionSql("ae.action")} AS action,
+              ae.target_type, ae.target_id, ae.channel, ae.metadata,
+              COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid) AS workspace_id
+         FROM audit_events ae
+        WHERE ae.subject_user_id = $1
+     ), visible AS (
+       SELECT p.*, u.display_name AS actor_display_name, w.name AS workspace_name,
+              (starts_with(p.action, 'CERTOPS_') AND p.workspace_id IS NOT NULL
+               AND NOT $2::boolean AND wm.role NOT IN ('admin', 'workspace_manager')) AS viewer_details
+         FROM personal p
+         LEFT JOIN users u ON u.id = p.actor_user_id
+         LEFT JOIN workspaces w ON w.id = p.workspace_id
+         LEFT JOIN workspace_memberships wm ON wm.workspace_id = p.workspace_id AND wm.user_id = $1
+        WHERE NOT starts_with(p.action, 'CERTOPS_') OR p.workspace_id IS NULL
+           OR $2::boolean OR wm.role IS NOT NULL
+     )
+     SELECT * FROM visible
+     ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
+     ORDER BY occurred_at DESC, id DESC LIMIT $3 OFFSET $4`,
+    params,
+  );
+  return rows.map(({ viewer_details, ...row }) =>
+    viewer_details ? redactAuditTopologyForRole(row, "viewer") : row,
+  );
+}
+
+module.exports = {
+  AUDIT_TOPOLOGY_FIELDS_BY_ACTION,
+  loadPersonalAuditRows,
+  redactAuditTopologyForRole,
+};

@@ -14,6 +14,8 @@
 // sweep can never deadlock with an approval or a withdrawal; it simply gets
 // them next time.
 
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
+
 const REASONS = Object.freeze({
   WINDOW: "approval_window_ended",
   CONNECTION: "connection_expired",
@@ -39,9 +41,10 @@ async function endRequests(client, { selectSql, params, override, reason, status
         SET state_override = $${params.length + 3}, state_reason = $${params.length + 1}, updated_at = NOW()
        FROM ended
       WHERE r.job_id = ended.id
-      RETURNING r.id`,
+      RETURNING r.workspace_id, r.job_id`,
     [...params, reason, statuses, override],
   );
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(client, result.rows);
   return result.rowCount || 0;
 }
 

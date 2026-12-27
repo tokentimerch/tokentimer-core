@@ -823,6 +823,29 @@ test("transport: blocks redirects and applies timeout/cancellation-safe fetch op
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 });
 
+test("transport: the request deadline aborts a stalled heartbeat", async () => {
+  const client = createProtocolClient({
+    serverUrl: "https://example.test",
+    agentId: "agent-1",
+    protocolVersion: "1.0.0",
+    getCredential: () => CREDENTIAL,
+    requestTimeoutMs: 20,
+    fetchImpl: (_url, { signal }) => new Promise((_, reject) => {
+      // The deadline timer is unref'ed. Keep the test alive and bound failures.
+      const watchdog = setTimeout(() => reject(new Error("request never timed out")), 2000);
+      signal.addEventListener("abort", () => {
+        clearTimeout(watchdog);
+        reject(signal.reason);
+      }, { once: true });
+    }),
+  });
+  await assert.rejects(client.heartbeat({ agentVersion: "0.1.0" }), (error) => {
+    assert.equal(error.code, AGENT_PROTOCOL_ERROR_CODES.NETWORK_ERROR);
+    assert.equal(error.cause.name, "TimeoutError");
+    return true;
+  });
+});
+
 test("transport: cancels an in-flight request when shutdown aborts", async () => {
   const controller = new AbortController();
   global.fetch = (_url, init) => new Promise((_, reject) => {
