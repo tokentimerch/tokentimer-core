@@ -1331,7 +1331,11 @@ export default function CertificateDetailsModal({
               />
             ) : null}
             {token.id ? (
-              <AlertingDetails token={token} enabled={isOpen} />
+              <AlertingDetails
+                token={token}
+                enabled={isOpen}
+                showDiagnostics={isViewer === false}
+              />
             ) : null}
           </Box>
 

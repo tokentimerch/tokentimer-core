@@ -55,9 +55,13 @@ import {
   FiTrash2,
 } from 'react-icons/fi';
 import toast from 'react-hot-toast';
-import apiClient, { showSuccessMessage } from '../utils/apiClient';
+import apiClient, {
+  getRequestReference,
+  showSuccessMessage,
+} from '../utils/apiClient';
 import { logger } from '../utils/logger.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
+import { useIsSystemAdmin } from '../utils/SessionContext.js';
 import {
   domainFormatUrl,
   domainSslBadge,
@@ -78,12 +82,30 @@ const ENDPOINT_MONITORS_PAGE_SIZE = 40;
 const DOMAIN_CHECKER_LOOKUP_TIMEOUT_MS = 300_000;
 const DOMAIN_CHECKER_IMPORT_CHUNK_SIZE = 25;
 const DOMAIN_CHECKER_IMPORT_CHUNK_TIMEOUT_MS = 300_000;
-const OUTBOUND_POLICY_RECOVERY =
-  'Ask your administrator to review the server’s outbound policy. Reopen this dialog after the policy changes.';
 
 function isManualCheckBlocked(monitor) {
   return Boolean(
     monitor.outbound_policy_blocked || monitor.outbound_manual_check_blocked
+  );
+}
+
+function hasFailedCheck(monitor) {
+  return (
+    !monitor.outbound_policy_blocked &&
+    ['error', 'unhealthy'].includes(monitor.last_health_status)
+  );
+}
+
+function FailedMonitorDetails({ monitor, color }) {
+  const isSystemAdmin = useIsSystemAdmin();
+  return (
+    <Text fontSize='xs' color={color} overflowWrap='anywhere'>
+      Monitor reference {monitor.id}. Verify the endpoint is reachable from
+      TokenTimer.{' '}
+      {isSystemAdmin
+        ? 'Cause unclear? Search the worker logs for this reference.'
+        : 'Cause unclear? Share this reference and the check time with your administrator.'}
+    </Text>
   );
 }
 
@@ -182,6 +204,7 @@ const DomainCheckerRow = memo(function DomainCheckerRow({
 const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   isOpen,
   onClose,
+  showDiagnostics = false,
   contactGroups,
   defaultContactGroupId = '',
   panelQueries,
@@ -203,6 +226,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const mobileCardBg = dashboard.bg.panelHover;
 
   const { workspaceId: ctxWorkspaceId } = useWorkspace();
+  const isSystemAdmin = useIsSystemAdmin();
 
   // Endpoint form state
   const [domainUrl, setDomainUrl] = useState('');
@@ -463,11 +487,20 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         `/api/v1/workspaces/${ctxWorkspaceId}/domains/${domainId}/check`
       );
       const { data } = res;
+      const reference = getRequestReference(res.headers);
       if (data.status === 'healthy') {
         showSuccessMessage(`Healthy (${data.responseMs}ms)`);
       } else {
         toast.error(
-          `${data.status}: ${data.error || 'Unknown error'} (${data.responseMs}ms)`
+          [
+            data.statusCode
+              ? `Endpoint returned HTTP ${data.statusCode}.`
+              : `The endpoint check failed${data.error ? `: ${data.error}` : ''}.`,
+            'Verify the endpoint is reachable from TokenTimer, then check again.',
+            reference && `Request reference ${reference}.`,
+          ]
+            .filter(Boolean)
+            .join(' ')
         );
       }
       await loadDomains();
@@ -477,6 +510,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         });
       }
     } catch (e) {
+      const reference = getRequestReference(e?.response?.headers);
       if (
         e?.response?.status === 403 &&
         e.response.data?.code === 'OUTBOUND_POLICY_DENIED'
@@ -494,10 +528,32 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
               : domain
           )
         );
-        toast.error('Health check blocked by outbound policy');
+        toast.error(
+          [
+            'Health check blocked by outbound policy.',
+            isSystemAdmin
+              ? 'Review the outbound policy.'
+              : 'Ask your administrator to review the outbound policy.',
+            reference && `Request reference ${reference}.`,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        );
         return;
       }
-      toast.error(e?.response?.data?.error || 'Health check failed');
+      toast.error(
+        [
+          `${e?.response?.data?.error || 'Health check failed'}.`,
+          reference
+            ? isSystemAdmin
+              ? 'If the error persists, search the API logs for this request reference.'
+              : 'Share this request reference with your administrator if the error persists.'
+            : 'Check your connection to TokenTimer, then try again.',
+          reference && `Request reference ${reference}.`,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
     } finally {
       setCheckingDomain(null);
     }
@@ -1039,7 +1095,10 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                   <Alert status='warning' borderRadius='md' size='sm' mb={3}>
                     <AlertIcon />
                     <AlertDescription fontSize='sm'>
-                      {OUTBOUND_POLICY_RECOVERY}
+                      {isSystemAdmin
+                        ? 'Review the server’s outbound policy.'
+                        : 'Ask your administrator to review the server’s outbound policy.'}{' '}
+                      Reopen this dialog after the policy changes.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -1143,6 +1202,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   {d.alert_after_failures || 2}x
                                 </Badge>
                               </HStack>
+                              {showDiagnostics && hasFailedCheck(d) && (
+                                <FailedMonitorDetails
+                                  monitor={d}
+                                  color={muted}
+                                />
+                              )}
                               <HStack spacing={4} fontSize='xs' color={muted}>
                                 {!d.outbound_policy_blocked &&
                                   d.last_health_response_ms != null && (
@@ -1228,7 +1293,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                             </Tr>
                           </Thead>
                           <Tbody>
-                            {paginatedVisibleDomains.map(d => (
+                            {paginatedVisibleDomains.flatMap(d => [
                               <Tr key={d.id}>
                                 <Td maxW='0'>
                                   <HStack spacing={1} minW='0'>
@@ -1365,8 +1430,18 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     </Tooltip>
                                   </HStack>
                                 </Td>
-                              </Tr>
-                            ))}
+                              </Tr>,
+                              showDiagnostics && hasFailedCheck(d) && (
+                                <Tr key={`${d.id}-details`}>
+                                  <Td colSpan={8}>
+                                    <FailedMonitorDetails
+                                      monitor={d}
+                                      color={muted}
+                                    />
+                                  </Td>
+                                </Tr>
+                              ),
+                            ])}
                           </Tbody>
                         </Table>
                       </Box>
