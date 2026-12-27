@@ -111,6 +111,8 @@ test("preview and store admission refusals point to the next action without prin
     ["preview", 409, "OPERATOR_CERTIFICATE_RETIRED", /active certificate/],
     ["submit", 400, "CERTOPS_ACME_STORE_INVALID", /agent capabilities/],
     ["submit", 409, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN", /existing Windows store enrollment/],
+    ["submit", 409, "CERTOPS_PUBLICATION_UNRESOLVED", /previous publication/],
+    ["submit", 409, "CERTOPS_WINDOWS_CONSENT_REFUSED", /IIS binding/],
   ]) {
     const transport = fixture([status, { code, error: "private text" }]);
     await assert.rejects(run(mode, env, transport.fetch), error => {
