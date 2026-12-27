@@ -2409,8 +2409,8 @@ router.patch(
   requireAnyAdmin,
   async (req, res) => {
     try {
-      const targetUserId = parseInt(String(req.params.userId || ""), 10);
-      if (!Number.isFinite(targetUserId)) {
+      const targetUserId = Number(req.params.userId);
+      if (!/^[0-9]+$/.test(req.params.userId) || targetUserId < 1 || targetUserId > 2147483647) {
         return res.status(400).json({
           error: "Invalid user id",
           code: "VALIDATION_ERROR",
@@ -2448,6 +2448,15 @@ router.patch(
         updated = await applyManualSystemAdmin(client, {
           userId: targetUserId, isAdminManual: nextIsAdmin, actorUserId: req.user.id,
         });
+        await writeAudit({
+          client,
+          actorUserId: req.user.id,
+          subjectUserId: targetUserId,
+          action: "SYSTEM_ADMIN_CHANGED",
+          targetType: "user",
+          targetId: targetUserId,
+          metadata: { is_admin: updated.is_admin, ...updated.workspaceAccess },
+        });
         await client.query("COMMIT");
       } catch (err) {
         try {
@@ -2459,16 +2468,6 @@ router.patch(
       } finally {
         client.release();
       }
-      await writeAudit({
-        actorUserId: req.user.id,
-        subjectUserId: targetUserId,
-        action: "SYSTEM_ADMIN_CHANGED",
-        targetType: "user",
-        targetId: targetUserId,
-        channel: null,
-        workspaceId: null,
-        metadata: { is_admin: nextIsAdmin, ...updated?.workspaceAccess },
-      });
       return res.json({
         user_id: targetUserId,
         is_admin: updated?.is_admin === true,

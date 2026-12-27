@@ -73,6 +73,14 @@ describe("Workspace access after system admin removal", () => {
     person = await TestUtils.createVerifiedTestUser();
   });
 
+  it("rejects malformed and out-of-range user IDs before changing a role", async () => {
+    for (const id of [`${person.id}abc`, "0", "-1", "2147483648", "99999999999"]) {
+      await request(BASE).patch(`/api/admin/users/${id}/system-admin`)
+        .set("Cookie", adminCookie).send({ is_admin: true }).expect(400);
+    }
+    expect(await auditEvents("SYSTEM_ADMIN_CHANGED")).to.deep.equal([]);
+  });
+
   it("removes created access, restores viewers and leaves other memberships alone", async () => {
     const added = await createWorkspace();
     const viewer = await createWorkspace([[person, "viewer"]]);
@@ -87,6 +95,13 @@ describe("Workspace access after system admin removal", () => {
     }
     const removal = await setSystemAdmin(person, false);
 
+    const event = await TestUtils.execQuery(
+      `SELECT a.xmin = u.xmin AS same_transaction FROM users u
+       JOIN audit_events a ON a.subject_user_id = u.id
+       WHERE u.id = $1 AND a.action = 'SYSTEM_ADMIN_CHANGED' AND a.metadata->>'is_admin' = 'false'`,
+      [person.id],
+    );
+    expect(event.rows).to.deep.equal([{ same_transaction: true }]);
     expect(removal.body.manager_access_to_review.map((item) => item.workspace_id)).to.deep.equal([manager]);
     expect(await roleIn(added)).to.equal(null);
     expect(await roleIn(viewer)).to.equal("viewer");
