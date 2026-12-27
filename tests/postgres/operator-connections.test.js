@@ -82,6 +82,31 @@ describe("operator connections on PostgreSQL", { concurrency: false }, () => {
     await member(viewer, workspaceId, "viewer");
   });
 
+  it("leaves the membership unlocked when a role change owns the workspace", async () => {
+    const { connection } = await create();
+    const change = await pool.connect();
+    const writer = await pool.connect();
+    try {
+      await change.query("BEGIN");
+      await writer.query("BEGIN");
+      await change.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      const locked = await connections.lockConnectionAuthority({
+        client: writer, connectionId: connection.id, skipLocked: true,
+      });
+      assert.equal(locked.valid, false);
+      const member = await change.query(
+        "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
+        [workspaceId, manager],
+      );
+      assert.equal(member.rows[0].role, "workspace_manager");
+    } finally {
+      await writer.query("ROLLBACK");
+      await change.query("ROLLBACK");
+      writer.release();
+      change.release();
+    }
+  });
+
   it("stores only a hash, and returns the credential exactly once", async () => {
     const { connection, plaintextCredential } = await create();
     assert.match(plaintextCredential, /^ttopc_[a-f0-9]{16}_[a-f0-9]{64}$/);
