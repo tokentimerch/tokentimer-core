@@ -54,7 +54,7 @@ describe("Token contact_group_ids HTTP round-trip", function () {
     ).to.deep.equal(["alpha", "default-ws", "zeta"]);
   });
 
-  it("POSTs two ids, GETs them sorted with lex-smallest singular, and PUT [] clears to workspace default", async () => {
+  it("keeps both sorted groups on a metadata edit and clears them only on PUT []", async () => {
     const soon = new Date();
     soon.setDate(soon.getDate() + 30);
 
@@ -78,6 +78,25 @@ describe("Token contact_group_ids HTTP round-trip", function () {
 
     expect(fetched.body.contact_group_ids).to.deep.equal(["alpha", "zeta"]);
     expect(fetched.body.contact_group_id).to.equal("alpha");
+
+    const invalid = await request(BASE)
+      .put(`/api/tokens/${created.body.id}`)
+      .set("Cookie", cookie)
+      .send({ contact_group_ids: "alpha" })
+      .expect(400);
+    expect(invalid.body.code).to.equal("VALIDATION_ERROR");
+    expect(invalid.body.error).to.equal(
+      "contact_group_ids must be an array of strings",
+    );
+
+    const edited = await request(BASE)
+      .put(`/api/tokens/${created.body.id}`)
+      .set("Cookie", cookie)
+      .send({ notes: "Keep both groups" })
+      .expect(200);
+    expect(edited.body.notes).to.equal("Keep both groups");
+    expect(edited.body.contact_group_ids).to.deep.equal(["alpha", "zeta"]);
+    expect(edited.body.contact_group_id).to.equal("alpha");
 
     await request(BASE)
       .put(`/api/tokens/${created.body.id}`)
