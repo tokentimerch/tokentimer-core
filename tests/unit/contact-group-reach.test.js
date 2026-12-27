@@ -212,7 +212,7 @@ describe("workspace default for groups that cannot alert anybody", () => {
   const contactGroups = ["a", "b", "default"].map((id) => ({ id }));
   const cases = [
     ["keeps the groups when all of them work", ["a", "b"], [], ["a", "b"]],
-    ["keeps every group while one of them works", ["a", "b"], ["a"], ["a", "b"]],
+    ["routes alerts through the reachable group only", ["a", "b"], ["a"], ["b"]],
     ["uses the default when none works", ["a", "b"], ["a", "b"], ["default"]],
     [
       "keeps the groups when the default does not work either",
