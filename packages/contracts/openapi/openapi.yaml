@@ -20637,6 +20637,16 @@ components:
           items:
             type: object
             additionalProperties: true
+            properties:
+              source:
+                type: string
+                nullable: true
+              sourceKind:
+                type: string
+                nullable: true
+              sourceObjectId:
+                type: string
+                nullable: true
         workspace_id:
           type: string
           format: uuid

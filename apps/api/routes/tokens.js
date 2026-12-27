@@ -1200,7 +1200,7 @@ router.put(
       // No additional validation needed for specific categories during updates
 
       // Validate cost if provided
-      let costValue = null;
+      let costValue = cost === undefined ? undefined : null;
       if (cost !== undefined && cost !== null && cost !== "") {
         const costNum = parseFloat(cost);
         if (isNaN(costNum) || costNum < 0) {
@@ -1219,7 +1219,7 @@ router.put(
       }
 
       // Validate key_size if provided
-      let keySizeValue = null;
+      let keySizeValue = key_size === undefined ? undefined : null;
       if (key_size !== undefined && key_size !== null && key_size !== "") {
         const keySizeNum = parseInt(key_size);
         if (isNaN(keySizeNum) || keySizeNum <= 0) {

@@ -288,32 +288,25 @@ describe("Import cleanup contract at the HTTP route layer", function () {
     expect(row.rows[0].source_object_id).to.equal(objectId);
   });
 
-  for (const { description, scope, expectedStatus } of [
-    {
-      description: "filtered",
-      scope: { vaultCleanupVerified: true, vaultCleanupExcludedByFilter: true },
-      expectedStatus: "skipped_unavailable",
-    },
-    {
-      description: "incomplete",
-      scope: { complete: false },
-      expectedStatus: "skipped_incomplete",
-    },
-  ]) {
-    it(`skips cleanup after persisting the ${description} Vault scope`, async () => {
-      const { scan } = await makeCompleteScan("vault", "vault-pki", {
-        dimensions: { mount: "pki/" }, ...scope,
-      });
-      const res = await request(BASE)
-        .post(`/api/v1/integrations/vault/import?workspace_id=${workspaceId}`)
-        .set("Cookie", adminSession.cookie)
-        .send({ items: [], cleanup: { enabled: true, provider: "vault", scanId: scan.scanId } });
-
-      expect(res.status).to.equal(201);
-      expect(res.body.cleanup_status).to.equal(expectedStatus);
-      expect(res.body.deleted_count).to.equal(0);
+  async function expectVaultCleanupSkipped(scope, expectedStatus) {
+    const { scan } = await makeCompleteScan("vault", "vault-pki", {
+      dimensions: { mount: "pki/" }, ...scope,
     });
+    const res = await request(BASE)
+      .post(`/api/v1/integrations/vault/import?workspace_id=${workspaceId}`)
+      .set("Cookie", adminSession.cookie)
+      .send({ items: [], cleanup: { enabled: true, provider: "vault", scanId: scan.scanId } });
+
+    expect(res.status).to.equal(201);
+    expect(res.body.cleanup_status).to.equal(expectedStatus);
+    expect(res.body.deleted_count).to.equal(0);
   }
+
+  it("skips cleanup after persisting the filtered Vault scope", () =>
+    expectVaultCleanupSkipped({ vaultCleanupVerified: true, vaultCleanupExcludedByFilter: true }, "skipped_unavailable"));
+
+  it("skips cleanup after persisting the incomplete Vault scope", () =>
+    expectVaultCleanupSkipped({ complete: false }, "skipped_incomplete"));
 
   it("Vault import route: rejects empty items with no cleanup requested (no regression)", async () => {
     const res = await request(BASE)

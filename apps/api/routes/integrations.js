@@ -74,7 +74,7 @@ const {
 const {
   persistScan,
 } = require("../services/integrationScans");
-const { bindImportItemsToScan } = require("../services/scanBinding");
+const { bindImportItemsToScan, hasNonStringImportIdentity } = require("../services/scanBinding");
 const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
 
 const router = require("express").Router();
@@ -205,6 +205,18 @@ function applyScanFilterRulesToResult(filterRules, result) {
     result.summary.filteredOutByRules = excludedCount;
   }
   return result;
+}
+
+function validateImportSourceIdentities(req, res, items) {
+  if (!items.some(hasNonStringImportIdentity)) return true;
+  if (req.automationToken) {
+    return enforceAutomationImportProvenance(req, res, {
+      itemCount: items.length,
+      isBound: (index) => !hasNonStringImportIdentity(items[index]),
+    });
+  }
+  res.status(400).json({ error: "source, sourceKind and sourceObjectId must be strings when provided" });
+  return false;
 }
 
 // Compact per-item error sample for audit metadata so validation failures
@@ -388,7 +400,9 @@ router.post(
           });
           result.scan_id = scan.scanId;
           if (result.kvMetadata && !req.isWorkerCall) {
-            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
+            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items, {
+              allowUnattributedMatch: !req.automationToken,
+            }).catch((error) => {
               logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
             });
           }
@@ -683,6 +697,7 @@ router.post(
 
       const { items: itemsToImport, excludedCount: filteredOutCount } =
         applyFilterRules(filterRules, items);
+      if (!validateImportSourceIdentities(req, res, itemsToImport)) return;
 
       // Bind each submitted item to the scan that actually discovered it
       // (metadata-only integration_scan_items rows), so provenance comes
@@ -2415,6 +2430,7 @@ router.post(
       // auto-sync (which posts scan items here) honors the same rules.
       const { items: itemsToImport, excludedCount: filteredOutCount } =
         applyFilterRules(filterRules, items);
+      if (!validateImportSourceIdentities(req, res, itemsToImport)) return;
 
       // Derive which provider each item belongs to (azure-ad must be checked
       // before the plainer "azure" prefix),
