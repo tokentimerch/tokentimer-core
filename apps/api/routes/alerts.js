@@ -29,9 +29,28 @@ const {
 const {
   normalizeAlertThresholdsList,
 } = require("../src/shared/alertThresholds");
+const {
+  hasEmailContacts,
+  hasWhatsAppContacts,
+  hasWebhookNames,
+} = require("../src/shared/contactGroups");
 
 
 const router = require("express").Router();
+
+function selectDefaultContactGroupId(groups, requestedId) {
+  const requested = requestedId ? String(requestedId) : null;
+  if (requested && groups.some((group) => String(group?.id) === requested)) {
+    return requested;
+  }
+  const replacement = groups.find(
+    (group) =>
+      hasEmailContacts(group) ||
+      hasWhatsAppContacts(group) ||
+      hasWebhookNames(group),
+  );
+  return replacement?.id || null;
+}
 
 function intEnv(name, fallback) {
   const raw = process.env[name];
@@ -940,12 +959,10 @@ router.put(
 
         // Validate default group if provided
         if (default_contact_group_id !== undefined) {
-          const defId = default_contact_group_id
-            ? String(default_contact_group_id)
-            : null;
-          const exists = defId && normGroups.some((g) => g.id === defId);
           fields.push(`default_contact_group_id = $${p++}`);
-          params.push(exists ? defId : normGroups[0]?.id || null);
+          params.push(
+            selectDefaultContactGroupId(normGroups, default_contact_group_id),
+          );
         }
       } else if (
         Object.prototype.hasOwnProperty.call(
@@ -963,12 +980,10 @@ router.put(
         )
           ? currentRes.rows[0].contact_groups
           : [];
-        const defId = default_contact_group_id
-          ? String(default_contact_group_id)
-          : null;
-        const exists = defId && currentGroups.some((g) => g.id === defId);
         fields.push(`default_contact_group_id = $${p++}`);
-        params.push(exists ? defId : currentGroups[0]?.id || null);
+        params.push(
+          selectDefaultContactGroupId(currentGroups, default_contact_group_id),
+        );
       }
 
       if (fields.length > 0) {
