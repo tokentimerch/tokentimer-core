@@ -1013,15 +1013,18 @@ function Account({
                       This action is irreversible!
                     </AlertTitle>
                     <AlertDescription>
-                      All your tokens, account data, and settings will be
-                      permanently deleted.
+                      Your account, settings and memberships will be removed.
+                      Tokens in workspaces that remain will be kept.
                     </AlertDescription>
                   </Box>
                 </Alert>
                 <Text fontSize='sm' color={bodySecondary}>
-                  Deleting your account removes your personal workspace data and
-                  memberships. Other workspace data remains according to
-                  ownership and role rules.
+                  Workspaces you created where you are the only member will be
+                  deleted with their tokens.
+                </Text>
+                <Text fontSize='sm' color={bodySecondary}>
+                  Deleting your account disconnects your assistants and cancels
+                  their certificate requests that have not started.
                 </Text>
                 <Text fontSize='sm' color={modalTokens.text}>
                   Are you sure you want to delete your account{' '}

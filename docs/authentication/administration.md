@@ -36,7 +36,7 @@ kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/re
   --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
-The command records the new owner as the workspace creator. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
+The command records the new owner as the workspace creator. The previous creator keeps any existing membership until you change or remove it. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
 
 If the report suggests `add_creator_membership`, pass `creator_user_id` to `--user`. That person still has owner access. Choosing anyone else returns `ACTIVE_ADMIN_EXISTS`.
 
@@ -102,6 +102,8 @@ Also review the workspace automation tokens. They keep working after their creat
 ## Account deletion
 
 Delete your account in **Account Settings**. If you are the last system administrator, grant system administrator access to another active user first. This does not transfer workspace ownership. You cannot transfer ownership in **Members**. Cancel deletion if you need to keep a workspace listed for confirmation.
+
+Deletion disconnects their assistants, revokes unused setup codes and cancels certificate requests their assistants made that have not started. Jobs already claimed by an agent continue.
 
 What happens to your workspaces depends on your role.
 

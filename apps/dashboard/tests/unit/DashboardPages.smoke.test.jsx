@@ -874,6 +874,9 @@ describe('Dashboard page smoke tests', () => {
       fireEvent.click(
         screen.getByRole('button', { name: 'Delete my account' })
       );
+      expect(
+        await screen.findByText(/disconnects your assistants and cancels/i)
+      ).toBeInTheDocument();
       const confirm = await screen.findByRole('button', {
         name: 'Yes, delete my account',
       });

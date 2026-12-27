@@ -1808,6 +1808,31 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       }
     });
 
+    it("releases the renewal of an anonymized creator even when its connection has no expiry", async () => {
+      const request = await mustFile();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("UPDATE workspaces SET created_by = $1 WHERE id = $2", [manager, workspaceId]);
+        await client.query("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2", [workspaceId, manager]);
+        await client.query("UPDATE operator_connections SET expires_at = NULL WHERE workspace_id = $1", [workspaceId]);
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 0);
+        await client.query(
+          "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+          [manager, `deleted+${manager}@example.invalid`],
+        );
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 1);
+        const result = await client.query(
+          `SELECT j.status, r.state_reason FROM certificate_jobs j
+             JOIN operator_action_requests r ON r.job_id = j.id WHERE j.id = $1`, [request.jobId],
+        );
+        assert.deepEqual(result.rows, [{ status: "cancelled", state_reason: "requester_lost_access" }]);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
+
     it("ends the work of someone who is no longer a manager, but not a request that an agent already holds", async () => {
       const own = await newConnection(manager);
       const request = (await mustFile(own.credential));

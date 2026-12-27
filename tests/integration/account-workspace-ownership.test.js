@@ -112,7 +112,7 @@ describe("Account deletion and workspaces shared with other people", () => {
     expect(await valid(other)).to.equal(false);
     expect(await valid(kept)).to.equal(true);
     const { rows } = await TestUtils.execQuery(
-      "SELECT status, revoked_at, revoked_by FROM operator_connections WHERE user_id = $1",
+      "SELECT id, workspace_id, status, revoked_at, revoked_by FROM operator_connections WHERE user_id = $1",
       [creator.id],
     );
     expect(rows).to.have.length(2);
@@ -120,7 +120,68 @@ describe("Account deletion and workspaces shared with other people", () => {
       expect(row.status).to.equal("revoked");
       expect(row.revoked_at).to.be.ok;
       expect(row.revoked_by).to.equal(creator.id);
+      const audit = await TestUtils.execQuery(
+        `SELECT metadata FROM audit_events
+          WHERE action = 'OPERATOR_CONNECTION_REVOKED' AND workspace_id = $1
+            AND subject_user_id = $2 AND metadata->>'connection_id' = $3`,
+        [row.workspace_id, creator.id, row.id],
+      );
+      expect(audit.rows).to.have.length(1);
+      expect(audit.rows[0].metadata.reason).to.equal("account_deleted");
     }
+  });
+
+  it("orders simultaneous account and workspace deletion before revoking connections", async () => {
+    const workspaceId = await createWorkspace(colleague, [[colleague, "admin"], [creator, "viewer"]]);
+    const { connection } = await require("../../apps/api/services/operator/connections").createConnection({
+      workspaceId, userId: creator.id, name: "Local assistant",
+      roleCeiling: "viewer", scopes: ["mcp:certs:read"],
+    });
+    const cookie = await signIn(creator);
+    const adminCookie = await signIn(colleague);
+    const gate = new Client({
+      host: process.env.DB_HOST || "localhost", port: Number(process.env.DB_PORT || 5432),
+      database: process.env.DB_NAME || "tokentimer", user: process.env.DB_USER || "tokentimer",
+      password: process.env.DB_PASSWORD || "password", ssl: false,
+    });
+    await gate.connect();
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      const deletion = deleteAccount(cookie).then(response => response);
+      await waitForBlockedDeletion(gate);
+      // The workspace delete must still be able to cascade to this row.
+      await gate.query("SELECT 1 FROM operator_connections WHERE id = $1 FOR UPDATE NOWAIT", [connection.id]);
+      const workspaceDeletion = request(BASE).delete(`/api/v1/workspaces/${workspaceId}`)
+        .set("Cookie", adminCookie).then(response => response);
+      await gate.query("COMMIT");
+      expect((await deletion).status).to.equal(200);
+      expect((await workspaceDeletion).status).to.equal(204);
+      expect(await readWorkspace(workspaceId)).to.equal(null);
+    } finally {
+      await gate.end();
+    }
+  });
+
+  it("commits a workspace deletion audit only if the workspace was deleted", async () => {
+    const workspaceId = await createWorkspace(creator, [[creator, "admin"]]);
+    const cookie = await signIn(creator);
+    const remove = () => request(BASE).delete(`/api/v1/workspaces/${workspaceId}`).set("Cookie", cookie);
+    const audits = async () => (await TestUtils.execQuery(
+      "SELECT 1 FROM audit_events WHERE action = 'WORKSPACE_DELETED' AND metadata->>'workspaceId' = $1",
+      [workspaceId],
+    )).rowCount;
+    const guard = "workspace_guard_" + crypto.randomBytes(6).toString("hex");
+    await TestUtils.execQuery(`CREATE TABLE ${guard} (workspace_id uuid REFERENCES workspaces(id))`);
+    try {
+      await TestUtils.execQuery(`INSERT INTO ${guard} VALUES ($1)`, [workspaceId]);
+      await remove().expect(500);
+      expect(await audits()).to.equal(0);
+    } finally {
+      await TestUtils.execQuery(`DROP TABLE ${guard}`);
+    }
+    await remove().expect(204);
+    expect(await audits()).to.equal(1);
   });
 
   it("cancels only the departing account's pending assistant enrollments", async () => {

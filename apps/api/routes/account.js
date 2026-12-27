@@ -12,6 +12,7 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { writeAudit } = require("../services/audit");
 const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
@@ -66,6 +67,29 @@ router.delete(
         }
       }
 
+      // Lock parents before the grants and connections that workspace deletion
+      // cascades to. Include accounts that no longer have a membership.
+      await client.query(
+        `SELECT w.id
+           FROM workspaces w
+          WHERE w.created_by = $1
+             OR EXISTS (
+               SELECT 1 FROM workspace_memberships m
+                WHERE m.workspace_id = w.id AND m.user_id = $1
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_connections c
+                WHERE c.workspace_id = w.id AND c.user_id = $1 AND c.status = 'active'
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_enrollment_grants g
+                WHERE g.workspace_id = w.id AND g.user_id = $1 AND g.status = 'pending'
+             )
+          ORDER BY w.id
+            FOR UPDATE OF w`,
+        [userId],
+      );
+
       // Settle pending enrollments before collecting active connections. A
       // concurrent redemption that finishes first must be included below.
       await client.query(
@@ -75,20 +99,29 @@ router.delete(
         [userId],
       );
 
-      // Revoke before locking workspaces, in the same transaction as the
-      // account change. Revocation also cancels jobs that have not yet started.
+      // Revocation cancels unclaimed jobs in the account transaction.
       const connections = await client.query(
         `SELECT id, workspace_id FROM operator_connections
           WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id, id`,
         [userId],
       );
       for (const connection of connections.rows) {
-        await revokeConnection({
+        const result = await revokeConnection({
           client,
           workspaceId: connection.workspace_id,
           connectionId: connection.id,
           revokedBy: userId,
         });
+        if (result.revokedNow) {
+          await writeAudit({
+            client,
+            subjectUserId: userId,
+            action: "OPERATOR_CONNECTION_REVOKED",
+            targetType: "operator_connection",
+            workspaceId: connection.workspace_id,
+            metadata: { connection_id: connection.id, reason: "account_deleted" },
+          });
+        }
       }
 
       // Remove sessions where passport.user equals this userId
@@ -101,21 +134,6 @@ router.delete(
       const forceParam = String(req.query?.force || "").toLowerCase();
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
-
-      // Block other membership changes until the end of the transaction: the checks
-      // below decide which workspaces are deleted.
-      await client.query(
-        `SELECT w.id
-           FROM workspaces w
-          WHERE w.created_by = $1
-             OR EXISTS (
-               SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1
-             )
-          ORDER BY w.id
-            FOR UPDATE OF w`,
-        [userId],
-      );
 
       // Check for any workspaces where this user is the sole admin and there are other members
       const soleAdmin = await client.query(
