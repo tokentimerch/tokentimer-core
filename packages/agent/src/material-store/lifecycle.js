@@ -283,10 +283,23 @@ async function executePinnedDeployment({ job, stores, bindings, stateDir, policy
     if (intent.preparationOnly === true && intent.activationPolicy.validUntil &&
       now() >= Date.parse(intent.activationPolicy.validUntil)) throw failure("material_activation_authorization_expired");
     await checkLease();
-    const bundle = await store.fetch(intent.providerVersion);
-    const facts = validateBundle(bundle, intent, store.scope);
-    const certificate = new crypto.X509Certificate(bundle.certificatePem);
-    if ((binding.probes || []).some(probe => !certificate.checkHost(probe.sni,{subject:"never"}))) throw failure("material_probe_identity_mismatch");
+    let bundle, facts, certificate;
+    try {
+      bundle = await store.fetch(intent.providerVersion);
+      facts = validateBundle(bundle, intent, store.scope);
+      certificate = new crypto.X509Certificate(bundle.certificatePem);
+      if ((binding.probes || []).some(probe => !certificate.checkHost(probe.sni, { subject: "never" }))) throw failure("material_probe_identity_mismatch");
+    } catch (error) {
+      // Only a new generation can fail here without a possible earlier write.
+      // Keep this boundary before any staging, import or destination change.
+      if (!recoveryOnly && !jobSignal?.aborted && (!previous || previous.generation < intent.generation) && [
+        "material_auth_unavailable", "material_auth_denied", "material_store_unavailable",
+        "material_provider_version_invalid", "material_version_unavailable", "material_response_invalid",
+        "material_response_too_large", "material_bundle_invalid", "material_fingerprint_mismatch",
+        "material_probe_identity_mismatch",
+      ].includes(error.code)) return { status: "failed", errorMessage: error.code };
+      throw error;
+    }
     if (intent.activationPolicy?.independentStaging === true && intent.verificationOnly !== true) {
       const directory = path.join(stateDir, "material-consumer-staging", intent.bindingId, String(intent.generation));
       const stagedFile = path.join(directory, "bundle.json"), metadataFile = path.join(directory, "stage.json");
