@@ -139,7 +139,7 @@ async function fixture(t, platform = "linux") {
     };
   }
   const deploy = (input) => executePinnedDeployment(options(input));
-  return { deploy, options, binding: bindings[bindingId], record, target, deployDir, bindings, bindingId, bundle, ids, directory };
+  return { server, deploy, options, binding: bindings[bindingId], record, target, deployDir, bindings, bindingId, bundle, ids, directory };
 }
 
 const readRecord = (file) => JSON.parse(readProtectedFile(file, 16384));
@@ -692,7 +692,7 @@ test("Windows rejects wrong authorization, wrong hostname, broad ACLs and lease 
   const f=await windowsFixture(t);
   await assert.rejects(f.deploy({windowsConnector:f.connector,intent:{authorizationRevision:2}}),{code:"material_binding_policy_denied"});
   const good=f.binding.probes[0].sni;f.binding.probes[0].sni="wrong-identity.test";f.binding.target.binding.sniHost="wrong-identity.test";
-  await assert.rejects(f.deploy({windowsConnector:f.connector}),{code:"material_probe_identity_mismatch"});
+  assert.deepEqual(await f.deploy({ windowsConnector: f.connector }), { status: "failed", errorMessage: "material_probe_identity_mismatch" });
   f.binding.probes[0].sni=good;f.binding.target.binding.sniHost=good;
   f.binding.serviceAccountSids=["S-1-1-0"];
   await assert.rejects(f.deploy({windowsConnector:f.connector}),{code:"material_windows_policy_denied"});
@@ -1013,4 +1013,66 @@ for (const command of ["reconcile", "preflight"]) test(`the local ${command} com
     { encoding: "utf8", windowsHide: true, timeout: 60000, env: { ...process.env, TOKENTIMER_AGENT_CONFIG_DIR: stateDir } });
   // This destination is incomplete, so the command must reach that check.
   assert.match(result.stdout + result.stderr, /material_binding_policy_denied/);
+});
+
+test("a rejected Store read or certificate check fails before preparing the Windows import", async t => {
+  const f = await storeOnlyFixture(t);
+  const options = f.options({
+    intent: { connector: f.connectorId },
+    windowsConnector: { withLock: () => assert.fail("must not enter the Store") },
+    onBeforeMutation: () => assert.fail("must not mark an import"),
+  });
+  const store = options.stores.customer;
+  const scope = store.groups[f.ids.groupId];
+  const initial = { ...scope };
+  const token = store.tokenFile;
+  let status = 200;
+  f.server.prependListener("request", (request, response) => { response.statusCode = status; });
+  for (const [mode, code] of [
+    [401, "material_auth_denied"],
+    [403, "material_auth_denied"],
+    [503, "material_store_unavailable"],
+    ["missing token", "material_auth_unavailable"],
+    ["names", "material_bundle_invalid"],
+    ["key", "material_bundle_invalid"],
+  ]) {
+    status = typeof mode === "number" ? mode : 200;
+    store.tokenFile = mode === "missing token" ? token + ".missing" : token;
+    scope.sans = mode === "names" ? ["different.example.test"] : initial.sans;
+    scope.keyAlgorithm = mode === "key" ? (initial.keyAlgorithm === "ec" ? "rsa" : "ec") : initial.keyAlgorithm;
+    assert.deepEqual(await executePinnedDeployment(options), { status: "failed", errorMessage: code });
+    assert.equal(fs.existsSync(f.record), false);
+  }
+});
+
+test("a denied read cannot clear an earlier import or a recovery fence", async t => {
+  const f = await storeOnlyFixture(t);
+  const options = f.options({
+    intent: { connector: f.connectorId },
+    windowsConnector: { withLock: work => work(), import: () => Promise.resolve(), verify: () => Promise.resolve(true) },
+  });
+  options.job.jobId = crypto.randomUUID();
+  assert.equal((await executePinnedDeployment(options)).status, "succeeded");
+  const before = readRecord(f.record);
+  options.stores.customer.tokenFile += ".missing";
+  await assert.rejects(executePinnedDeployment(options), { code: "material_auth_unavailable" });
+  options.job.materialDeployment.generation += 1;
+  options.recoveryOnly = true;
+  await assert.rejects(executePinnedDeployment(options), { code: "material_auth_unavailable" });
+  assert.deepEqual(readRecord(f.record), before);
+});
+
+test("a matching error code after import still requires reconciliation", async t => {
+  const f = await storeOnlyFixture(t);
+  const options = f.options({
+    intent: { connector: f.connectorId },
+    windowsConnector: {
+      withLock: work => work(),
+      import: () => Promise.resolve(),
+      verify: () => Promise.reject(Object.assign(new Error(), { code: "material_auth_denied" })),
+    },
+  });
+  assert.equal((await executePinnedDeployment(options)).status, "orphaned_unknown_effect");
+  assert.equal(readRecord(f.record).uncertain, true);
+  await assert.rejects(executePinnedDeployment(options), { code: "material_binding_uncertain" });
 });

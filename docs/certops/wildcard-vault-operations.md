@@ -149,6 +149,13 @@ upload it to a ticket, support request or evidence store.
 
 ### Recover a consumer
 
+If a deployment fails while reading the store or checking the certificate, verify
+the agent credentials, store access, certificate names and key type. Retry the
+original job and resume the rollout. If an older agent reported an uncertain
+result, preserve its state. When retries are exhausted and there is no local
+record, contact support with the job ID. A missing record cannot prove that
+nothing was installed.
+
 For `material_binding_uncertain` or `orphaned_unknown_effect`, inspect the
 destination and repair any affected files, service or listeners. Copy **Consumer ID**
 from **Distribution**. Run the local check under the agent account.
