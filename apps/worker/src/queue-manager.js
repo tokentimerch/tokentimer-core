@@ -30,6 +30,7 @@ import recipientVerification from "../../../packages/recipient-verification/inde
 import {
   loadOtherAlertSources,
   loadUnreachableGroups,
+  routingKey,
   retryBlockedAlertWithDefaultGroup,
   syncContactGroupWarnings,
 } from "./shared/contactGroupWarnings.js";
@@ -284,7 +285,7 @@ export async function queueDiscoveryJob({ closePool = true } = {}) {
         contactGroups: t.contact_groups,
         assignedIds,
         defaultContactGroupId: t.default_contact_group_id,
-        unreachableGroups: unreachableGroups.get(String(t.workspace_id)),
+        unreachableGroups: unreachableGroups.get(routingKey(t)),
       });
       const { contactGroupId, contactGroupName } = contactGroupAuditFields(
         assignedIds,

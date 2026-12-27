@@ -237,6 +237,7 @@ describe("alert eligibility evaluator", () => {
       eligibleAsset({ unreachable_reason: "email_disabled" }),
     );
     assert.equal(known.status, "suppressed");
+    assert.deepEqual(known.eligible_channels, []);
   });
 
   it("blocks a group whose contacts cannot receive, and names it", () => {
@@ -253,6 +254,7 @@ describe("alert eligibility evaluator", () => {
     );
     assert.equal(result.status, "blocked");
     assert.deepEqual(result.unreachable_contact_group, unreachable);
+    assert.deepEqual(result.eligible_channels, []);
     const early = evaluate(
       eligibleAsset({
         expiration: "2026-12-20",
@@ -330,6 +332,20 @@ describe("join-table unioned eligibility", () => {
     assert.equal(state.eligibility.effective_threshold, 30);
     assert.equal(state.eligibility.contact_group_id, "a");
     assert.deepEqual(state.eligibility.effective_thresholds, [30, 14, 7, 1]);
+  });
+
+  it("does not let a paused email group hide another group's outage", () => {
+    for (const [paused, blocked] of [["a", "z"], ["z", "a"]]) {
+      const state = buildAlertState(
+        row({ assigned_ids: ["a", "z"], ws_email_alerts_enabled: false }),
+        REFERENCE_DATE,
+        new Map([[paused, "email_disabled"], [blocked, "whatsapp_unavailable"],
+          ["ops", "email_disabled"]]),
+      );
+      assert.equal(state.eligibility.status, "blocked");
+      assert.deepEqual(state.eligibility.eligible_channels, []);
+      assert.equal(state.eligibility.unreachable_contact_group.id, blocked);
+    }
   });
 
   it("follows join-table membership when it disagrees with the singular column", () => {

@@ -19896,7 +19896,9 @@ components:
           description: >-
             Contact group of the asset, or the workspace default, when it cannot
             alert anybody. The alert uses the workspace default when that group
-            can. Otherwise status is blocked once a threshold is reached.
+            can. Without a working fallback, a reached threshold is blocked
+            unless the only cause is disabled email alerts, in which case
+            it is suppressed. Neither case has eligible channels.
           required: [id, name, reason]
           properties:
             id:

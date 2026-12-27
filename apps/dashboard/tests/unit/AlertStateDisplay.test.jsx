@@ -25,6 +25,21 @@ function renderDisplay(alertState, props = {}) {
 }
 
 describe('AlertStateDisplay', () => {
+  it('does not promise fallback when one of several assigned groups is blocked', () => {
+    const message = contactGroupWarning({
+      status: 'blocked',
+      eligible_channels: [],
+      contact_group_id: 'email',
+      unreachable_contact_group: {
+        id: 'phone',
+        name: 'Operations',
+        reason: 'whatsapp_unavailable',
+      },
+    });
+    expect(message).toContain('Check the sender and message template');
+    expect(message).not.toContain('Alerts go to the default group');
+  });
+
   it('says why nobody is alerted instead of calling the asset quiet', () => {
     const eligibility = {
       status: 'blocked',
