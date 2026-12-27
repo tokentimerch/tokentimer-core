@@ -77,6 +77,7 @@ Top level:
 | `allowedCaEndpoints` | string[] | Full-URL exact match after trailing-slash normalization. |
 | `allowedDnsZones` | string[] | Suffix match with dot boundary (`sub.example.com` covered by `example.com`, `evilexample.com` is not). |
 | `allowedDnsProviders` | string[] | Exact match. |
+| `allowedVerifyHosts` | string[] | Allow a live TLS check on loopback or a destination different from the job target. List IP addresses exactly. A hostname also allows its subdomains. Link-local, unspecified and multicast addresses remain blocked. |
 
 For [trust-store commands](configuration/trust.md), grant each named profile separately. [AD CS enrollment rules](adcs/prerequisites.md#enrollment-rules) restrict the CA, template, DNS scope and key algorithm together.
 
