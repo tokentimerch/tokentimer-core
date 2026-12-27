@@ -133,8 +133,8 @@ certificate fingerprint, so the CA and affected certificates show distinct
 statuses. Root trust anchors are not revocation-checked. Separately,
 **Mark revoked** or **Decommission** retires the selected fingerprint in
 TokenTimer, closes its current management periods and can cancel queued jobs;
-it does not contact the CA. To ask the CA itself, see
-[Request revocation at the CA](#request-revocation-at-the-ca).
+it does not contact the CA. To revoke the certificate today, contact the
+issuing CA directly.
 Rediscovery preserves the recorded retirement.
 When a checker is re-added for the same certificate and existing asset, an
 unambiguous matching retired certificate record is reused. The certificate
@@ -149,8 +149,8 @@ history, and revoked certificates stay retired.
 
 ## Request revocation at the CA
 
-This is **not available yet**: the packaged agent does not offer it. Once it
-does, **CA revocation** appears for file certificates whose
+This planned option is for **self-hosted Core only**. The packaged agent does
+not offer it yet. Once available, **CA revocation** will appear for file certificates whose
 [Certbot account is mapped](agent/configuration/trust.md#revoke-at-the-issuing-ca).
 
 1. As a workspace admin or manager, select **Request CA revocation**, choose a
