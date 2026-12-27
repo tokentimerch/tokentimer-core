@@ -248,6 +248,22 @@ describe('renewal setup', () => {
     );
   });
 
+  it('directs a pending setup to another manager instead of opening a live console', async () => {
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    mocks.setUpCertificateRenewal.mockResolvedValueOnce({
+      job: { id: 'job-1', status: 'pending_approval' },
+    });
+    setUp();
+    await screen.findByText(/HTTP-01 webroot/);
+    fireEvent.click(confirm());
+    expect(
+      await screen.findByText('Renewal awaiting approval')
+    ).toBeInTheDocument();
+    expect(screen.getByText(/another workspace manager/)).toBeInTheDocument();
+    expect(screen.getByText(/Job ID job-1/)).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-shell-console')).toBeNull();
+  });
+
   it('refuses to copy an HTTP-01 profile for a wildcard certificate', async () => {
     mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
     setUp({ subjectAltNames: ['www.example.com', '*.example.com'] });

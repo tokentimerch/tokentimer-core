@@ -153,7 +153,9 @@ export default function SetupRenewalModal({
   const [validation, setValidation] = useState(EMPTY_VALIDATION);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [createdJobId, setCreatedJobId] = useState(null);
+  const [createdJob, setCreatedJob] = useState(null);
+  const createdJobId = createdJob?.id;
+  const awaitingApproval = createdJob?.status === 'pending_approval';
   const [webrootMissing, setWebrootMissing] = useState(false);
 
   useEffect(() => {
@@ -163,7 +165,7 @@ export default function SetupRenewalModal({
     setValidation(EMPTY_VALIDATION);
     setSubmitting(false);
     setError('');
-    setCreatedJobId(null);
+    setCreatedJob(null);
     setManualEntry(false);
     setSelectedPresetId('');
     setPresets([]);
@@ -335,7 +337,7 @@ export default function SetupRenewalModal({
       );
       onSetUp?.(job);
       if (job?.id) {
-        setCreatedJobId(job.id);
+        setCreatedJob(job);
         setSubmitting(false);
         return;
       }
@@ -370,12 +372,16 @@ export default function SetupRenewalModal({
       >
         <ModalHeader {...headerProps}>
           <DashboardModalTitle>
-            {createdJobId
-              ? 'Renewal job dispatched'
-              : 'Set up automatic renewal'}
+            {awaitingApproval
+              ? 'Renewal awaiting approval'
+              : createdJobId
+                ? 'Renewal job dispatched'
+                : 'Set up automatic renewal'}
           </DashboardModalTitle>
           <DashboardModalDescription>
-            {createdJobId ? (
+            {awaitingApproval ? (
+              'Ask another workspace manager to review this request in Jobs. Automatic renewal starts only after the approved job succeeds.'
+            ) : createdJobId ? (
               'Live agent execution. The console below streams agent output as it arrives. Automatic renewal is configured only if this job succeeds.'
             ) : (
               <>
@@ -404,7 +410,11 @@ export default function SetupRenewalModal({
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} isDisabled={submitting} />
         <ModalBody {...bodyProps}>
-          {createdJobId ? (
+          {awaitingApproval ? (
+            <Text fontSize='sm' overflowWrap='anywhere'>
+              Job ID {createdJobId}
+            </Text>
+          ) : createdJobId ? (
             <AgentShellConsole
               workspaceId={workspaceId}
               jobId={createdJobId}

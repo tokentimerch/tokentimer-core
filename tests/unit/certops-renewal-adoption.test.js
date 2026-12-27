@@ -455,6 +455,37 @@ describe("renewalSetupJobCreator preconditions", () => {
     assert.equal(enqueued.length, 0, "a preflight must arm nothing even on success");
   });
 
+  it("builds the approval snapshot from the setup, independently of any submitted profile", async () => {
+    const client = poolReturning({
+      id: CERT_ID, key_mode: "agent-local", profile_id: null, common_name: "app.example.com",
+      deployed_cert_path: "/etc/ssl/app.pem", subject_alt_names: ["DNS:app.example.com", "DNS:www.example.com"],
+    });
+    const jobs = [];
+    const create = renewalSetupJobCreator({
+      certificateId: CERT_ID,
+      countLocations: async () => 1,
+      createJob: async (options) => {
+        jobs.push(options.payload);
+        return { job: { id: JOB_ID, mode: "dry_run" }, created: true };
+      },
+    });
+    const payload = {
+      commandRef: "certbot-csr", dnsProvider: "cloudflare", dnsZone: "example.com",
+      caEndpoint: "https://ca.example.com/directory", keyRotation: true,
+      renewalProfile: { target: { certPath: "/old.pem" } },
+    };
+    await create({ workspaceId: WORKSPACE, client, payload, mode: "dry_run", requiresApproval: true });
+    const snapshot = jobs[0].renewalProfile;
+    assert.equal(snapshot.target.certPath, "/etc/ssl/app.pem");
+    assert.equal(snapshot.keyRotationPolicy.rotateOnRenew, true);
+    assert.deepEqual(snapshot.sanPolicy.sans, ["app.example.com", "www.example.com"]);
+    await assert.rejects(create({
+      workspaceId: WORKSPACE, client, workspaceRequiresApprovalAlways: true,
+      payload: { ...payload, commandRef: "" },
+    }), { code: "CERTOPS_RENEWAL_PROFILE_INCOMPLETE" });
+    assert.equal(jobs.length, 1);
+  });
+
   it("pins the agent from the certificate's recorded discovery agent", async () => {
     let capturedOptions = null;
     const jobCreator = renewalSetupJobCreator({

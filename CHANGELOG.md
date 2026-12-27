@@ -32,6 +32,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Editing contact groups preserves the assignments of an existing empty group. In **Workspace preferences → Contact groups**, check groups marked **no recipients** and repair them. [Contact group routing](docs/CONFIGURATION_BASICS.md#unreachable-group)
+- When **Job approval** is on, another manager can approve the first renewal of a discovered file certificate. The renewal profile is linked only after a verified success. **Operator guidance:** If an older setup still reports `CERTOPS_RENEWAL_PROFILE_INCOMPLETE`, reject it and run **Set up renewal** again.
 - Expired assistant approval requests release an unstarted Windows store renewal, so operators can request another renewal for the same certificate.
 - **Vault and OpenBao scans.** A confirmed deletion or destruction of the current KV version lets the scan finish. Cleanup requires a complete, unfiltered scan from this release and applies only within the scanned scope. **Operator guidance:** Restore any Vault version you want to keep before rescanning for cleanup. [Scheduled Vault imports](examples/ci/README.md#schedule-a-vault-scan-and-import)
 - **Vault and OpenBao rotation deadlines.** Metadata-only edits no longer postpone a deadline based on **KV version created**. **Operator action:** rescan and review [rotation rules](docs/configuration/vault.md#rotation-rules) before reimporting. Corrected deadlines can be earlier.

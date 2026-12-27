@@ -19,6 +19,7 @@ const { pool } = require("../../db/database");
 const { hasFreshCapability } = require("./agentJobEligibility");
 const { WILDCARD_GUIDANCE, hasWildcard, usesHttp01 } = require("./acmeChallenge");
 const { writeAudit } = require("../audit");
+const { deriveRenewalProfileFromIssuedCertificate } = require("./renewalProfileDerivation");
 const {
   CERTOPS_OUTBOX_EVENT_NOT_FOUND,
   CERTOPS_OUTBOX_EVENT_NOT_RETRYABLE,
@@ -591,6 +592,24 @@ function renewalSetupJobCreator({
     } else {
       payload.certPath = certificate.deployed_cert_path;
       payload.target = { type: "domain", reference: domainTargetReference };
+    }
+
+    // Approval binds an immutable job, but the worker links a persistent
+    // profile only after this run succeeds with verification evidence.
+    if (!windowsTopology && (options.workspaceRequiresApprovalAlways || options.requiresApproval)) {
+      const snapshot = deriveRenewalProfileFromIssuedCertificate({
+        payload,
+        certificate: {
+          commonName: payload.target.reference,
+          subjectAltNames: payload.sans ?? certificate.subject_alt_names,
+        },
+      });
+      // Normal renewals rotate by default. Initial setup preserves the key
+      // unless the operator explicitly requested rotation for this job.
+      payload.renewalProfile = {
+        ...snapshot,
+        keyRotationPolicy: { rotateOnRenew: payload.keyRotation === true },
+      };
     }
 
     const outcome = await createJob({
