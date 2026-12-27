@@ -817,6 +817,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       const md = ev?.metadata || {};
       const parts = [];
       if (md.operation) parts.push(`Operation: ${md.operation}`);
+      if (Number.isInteger(md.retryAttempt) && md.retryAttempt > 0) {
+        parts.push(`Retry attempt: ${md.retryAttempt}`);
+        if (md.previousJobId) parts.push(`Previous job: ${md.previousJobId}`);
+      }
       if (md.mode) parts.push(`Mode: ${md.mode}`);
       if (md.subjectType) parts.push(`Subject: ${md.subjectType}`);
       if (md.subjectId) parts.push(`Subject ID: ${md.subjectId}`);
