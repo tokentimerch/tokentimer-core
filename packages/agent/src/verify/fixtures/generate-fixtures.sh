@@ -4,6 +4,7 @@
 # Requires openssl >= 1.1. Do NOT use these keys outside the test suite.
 set -euo pipefail
 cd "$(dirname "$0")"
+DEST="$PWD"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 cd "$tmpdir"
@@ -159,7 +160,11 @@ openssl req -x509 -new -key leaf.key.pem -sha256 -days 825 \
   -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
   -addext "extendedKeyUsage=serverAuth"
 
-DEST="$(cd "$(dirname "$0")" && pwd)"
+openssl req -x509 -new -key leaf.key.pem -days 3650 \
+  -subj "/CN=*.example.test" -addext "subjectAltName=DNS:*.example.test" \
+  -addext "basicConstraints=CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
+  -out wildcard-only.crt.pem
+
 cp ca.crt.pem intermediate.crt.pem \
   leaf.crt.pem leaf.key.pem \
   chain-leaf.crt.pem chain-leaf.key.pem \
@@ -167,7 +172,7 @@ cp ca.crt.pem intermediate.crt.pem \
   mismatch.key.pem \
   expired.crt.pem expired.key.pem \
   future.crt.pem future.key.pem \
-  selfsigned.crt.pem material-renewed.crt.pem \
+  selfsigned.crt.pem material-renewed.crt.pem wildcard-only.crt.pem \
   "$DEST/"
 # leaf.crt.pem is signed directly by the test CA (not the intermediate).
 cat leaf.crt.pem ca.crt.pem > "$DEST/leaf-fullchain.crt.pem"

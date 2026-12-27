@@ -49,7 +49,7 @@ async function scanAndImport(env = process.env, request = fetch) {
           throw new Error(`${message}. Check the Vault host and outbound allowlists`);
         }
         if (detail?.code === "VAULT_PERMISSION_DENIED") {
-          throw new Error(`${message}. Check Vault policy for mount discovery and KV or PKI reads`);
+          throw new Error(`${message}. Check the Vault token, mount discovery policy and proxy access`);
         }
       } else {
         await response.body?.cancel();
@@ -72,12 +72,13 @@ async function scanAndImport(env = process.env, request = fetch) {
     !summary.some((entry) => typeof entry?.mount === "string" && entry.mount.toLowerCase() === mount));
   if (!scan?.scan_id || !Array.isArray(scan.items) || partial.length || missing) {
     const reasons = [];
-    if (partial.some((entry) => entry?.permissionDenied)) reasons.push("check the Vault read policy");
+    if (partial.some((entry) => entry?.permissionDenied)) reasons.push("check Vault list and read permissions");
+    if (partial.some((entry) => entry?.hasErrors && !entry.permissionDenied)) reasons.push("check access to listed items and deleted versions");
     if (partial.some((entry) => entry?.truncated)) reasons.push("mount item limit reached");
     if (partial.some((entry) => entry?.hasExcludedPaths)) reasons.push("excluded paths");
     if (missing) reasons.push("check VAULT_MOUNTS and mount discovery permissions");
     if (!scan?.scan_id) reasons.push("missing scan ID");
-    if (!reasons.length) reasons.push("check mount access and the scan summary privately");
+    if (!reasons.length) reasons.push("check mount access and provider availability");
     throw new Error(`Vault scan was incomplete (${reasons.join(", ")}). Nothing was imported`);
   }
   if (scan.items.length === 0) return "Vault scan complete; no items to import";

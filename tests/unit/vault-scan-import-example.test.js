@@ -75,7 +75,7 @@ test("Vault example reports known scan refusals without echoing response data", 
     [400, { code: "INTEGRATION_PRIVATE_ADDRESS_BLOCKED" }, "INTEGRATION_ALLOW_PRIVATE_IPS"],
     [400, { error: "Vault address not allowed" }, "allowlists"],
     [403, { code: "OUTBOUND_POLICY_DENIED" }, "allowlists"],
-    [403, { code: "VAULT_PERMISSION_DENIED" }, "Vault policy"],
+    [403, { code: "VAULT_PERMISSION_DENIED" }, "Vault token"],
     [400, { code: env.VAULT_TOKEN }, "HTTP 400"],
   ]) {
     const { calls, request } = fake([{ error: env.VAULT_TOKEN, ...detail }, status]);
@@ -85,12 +85,28 @@ test("Vault example reports known scan refusals without echoing response data", 
   }
 });
 
+test("Vault example does not expose non-JSON errors, unavailable mounts or provider text", async () => {
+  await assert.rejects(scanAndImport(env, async () =>
+    new Response("<html>private provider message</html>", { status: 502 })),
+  { message: "Vault scan failed (HTTP 502)" });
+  for (const [response, reason] of [
+    [{ ...scan, summary: [scan.summary[0]] }, "check VAULT_MOUNTS and mount discovery permissions"],
+    [{ ...scan, scan_id: undefined }, "missing scan ID"],
+  ]) {
+    const { calls, request } = fake([response, 200]);
+    await assert.rejects(scanAndImport(env, request), {
+      message: "Vault scan was incomplete (" + reason + "). Nothing was imported",
+    });
+    assert.equal(calls.length, 1);
+  }
+});
+
 test("Vault example diagnoses partial scans without printing mount names or provider errors", async () => {
   for (const [flag, hint] of [
-    ["permissionDenied", "Vault read policy"],
+    ["permissionDenied", "Vault list and read permissions"],
     ["truncated", "item limit"],
     ["hasExcludedPaths", "excluded paths"],
-    ["hasErrors", "mount access"],
+    ["hasErrors", "listed items"],
   ]) {
     const item = { ...scan.summary[0], complete: false, [flag]: true, error: env.VAULT_TOKEN };
     const { calls, request } = fake([{ ...scan, summary: [item, scan.summary[1]] }, 200]);

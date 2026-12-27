@@ -184,7 +184,7 @@ export function deliveryLabel(payload, failed = false) {
     // Shown only in the empty shell. Closed stream rows without text mean
     // the attempt finished without retained output — not a successful replay.
     if (payload.linesVisible === false) {
-      return 'No agent output recorded (log text requires manager access)';
+      return 'Agent output is visible to workspace managers.';
     }
     return 'No agent output recorded';
   }
