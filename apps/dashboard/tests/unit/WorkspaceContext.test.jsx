@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  fireEvent,
+} from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 
 import {
@@ -66,6 +72,15 @@ describe('WorkspaceProvider last-workspace restore', () => {
         'workspace=ws-b'
       );
     });
+  });
+
+  it('leaves a management link intact for the paginated workspace picker', async () => {
+    writeLastWorkspaceId('user-a', 'ws-b');
+    renderProvider({ path: '/workspaces?workspace=older' });
+    await act(async () => {});
+    expect(screen.getByTestId('ws').textContent).toBe('older');
+    expect(screen.getByTestId('search').textContent).toBe('?workspace=older');
+    expect(localStorage.getItem(LAST_WORKSPACE_LEGACY_KEY)).toBe('ws-b');
   });
 
   it('lets an explicit URL workspace win over the stored last workspace', async () => {
