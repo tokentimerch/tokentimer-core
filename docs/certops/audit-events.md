@@ -15,7 +15,7 @@ personal history and exports.
 - `CERTOPS_ENROLLMENT_CANCELLED`: `{ enrollmentId }` records cancellation of an enrollment.
 - `CERTOPS_ENROLLMENT_ABANDONED`: `{ enrollmentId }` records abandonment of an enrollment.
 - `CERTOPS_AGENT_LOG_REJECTED`: `{ agentId, jobId, claimId, code }` records rejection of log material containing prohibited secrets. The rejected content is never recorded.
-- `CERTOPS_AGENT_ALERT_SETTINGS_UPDATED`: `{ agentId, downtimeAlertsEnabled, contactGroupId }` records changes to agent downtime alert delivery.
+- `CERTOPS_AGENT_ALERT_SETTINGS_UPDATED`: `{ agentId, downtimeAlertsEnabled, contactGroupId, contactGroupIds }` records downtime settings and all groups assigned to newly discovered certificates. Older events contain only the first group.
 - `CERTOPS_DIAGNOSTIC_AGENT_BOOTSTRAPPED`: `{ agentId, requestId, jobId, credentialPrefix, signingKeyId }` records diagnostic-agent bootstrap. Only the credential prefix is recorded.
 - `CERTOPS_RENEWAL_PROFILE_CREATED`: `{ profileId, profileName, issuerId, reference }` records AD CS renewal-profile creation.
 

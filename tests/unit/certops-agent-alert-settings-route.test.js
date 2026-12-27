@@ -387,6 +387,7 @@ describe("CertOps agent alert-settings route", () => {
 
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.body.agent.contactGroupIds, ["g1", "g2"]);
+    assert.deepEqual(db.auditEvents.at(-1).metadata.contactGroupIds, ["g1", "g2"]);
     assert.equal(res.body.agent.contactGroupId, "g1");
     assert.equal(db.agentRows[0].contact_group_id, "g1");
   });
