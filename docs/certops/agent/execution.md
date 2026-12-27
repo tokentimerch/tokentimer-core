@@ -220,8 +220,15 @@ For `renew` (`executeRenewJob`):
    `verifyHost` over the target (SNI). For a wildcard target it tries a name
    under that wildcard. Otherwise it uses the first exact DNS name in the
    certificate, or a name under its first wildcard. Only a mismatch on a
-   guessed name allows one check of the default site without SNI. If the site
-   requires an exact name, set `verifyHost` to that name. The probe
+   guessed name allows one check of the default site without SNI. A server
+   that rejects unknown names requires the exact hostname. For manual deploy
+   or renewal jobs, put `verifyHost` and, if needed, `verifyPort` in the JSON
+   payload under **Create manual job**. For automatic renewals, a workspace
+   admin can check the profile's `editableFields` for `verification`, then send
+   `PATCH /api/v1/workspaces/{id}/certops/profiles/{profileId}` with
+   `{"renewalProfile":{"verification":{"host":"app.example.test","requireMatch":true}}}`.
+   Include `port` in `verification` when it differs from 443. The same local
+   policy applies to either method. The probe
    deliberately uses `rejectUnauthorized: false`: fingerprint byte-identity
    is the verification, and chain trust would wrongly fail private CAs and
    staging CAs.
