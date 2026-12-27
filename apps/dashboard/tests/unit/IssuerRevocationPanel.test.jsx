@@ -10,6 +10,7 @@ import {
 import { ChakraProvider } from '@chakra-ui/react';
 
 import IssuerRevocationPanel from '../../src/components/certops/IssuerRevocationPanel.jsx';
+import IssuerRevocationRequestDialog from '../../src/components/certops/IssuerRevocationRequestDialog.jsx';
 import { pendingReasonLabel } from '../../src/components/certops/certopsJobsFormat.js';
 import { revocationPollMs } from '../../src/components/certops/issuerRevocationFormat.js';
 import apiClient from '../../src/utils/apiClient';
@@ -140,9 +141,25 @@ describe('IssuerRevocationPanel: loading and absence', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
-  it('shows a compact error with retry for other failures', async () => {
-    apiClient.get.mockRejectedValueOnce(httpError(500, {}));
+  it('stays hidden if the first read fails without evidence of a request', async () => {
+    apiClient.get.mockRejectedValueOnce(httpError(500));
     renderPanel();
+    await flush();
+    expect(screen.queryByText(/CA revocation/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('keeps known requests and offers retry if a refresh fails', async () => {
+    mockOverview(
+      overview({ requests: [request({ actions: { checkNow: true } })] })
+    );
+    renderPanel();
+    const check = await screen.findByRole('button', {
+      name: 'Check status now',
+    });
+    apiClient.post.mockResolvedValueOnce({ data: {} });
+    apiClient.get.mockRejectedValueOnce(httpError(500));
+    fireEvent.click(check);
     expect(
       await screen.findByText('CA revocation status could not be loaded.')
     ).toBeInTheDocument();
@@ -365,7 +382,7 @@ describe('IssuerRevocationPanel: request dialog', () => {
     fireEvent.click(submit);
     fireEvent.click(submit);
     expect(apiClient.post).toHaveBeenCalledTimes(1);
-    await act(async () => {
+    await act(() => {
       release({ data: { job: { id: 'job-1' } } });
     });
   });
@@ -400,9 +417,7 @@ describe('IssuerRevocationPanel: the four stages', () => {
     );
     renderPanel();
     expect(
-      await screen.findByText(
-        /The CA accepted the request\. This is not a revocation yet/
-      )
+      await screen.findByText('The CA accepted the request.')
     ).toBeInTheDocument();
     expect(
       screen.getByText('Not confirmed yet. Checking the published CA status.')
@@ -411,9 +426,7 @@ describe('IssuerRevocationPanel: the four stages', () => {
       screen.queryByText('Revocation confirmed by the published CA status.')
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText(
-        /Published status: not revoked yet\. Checking continues\./
-      )
+      screen.getByText(/Published status: not revoked at the last check\./)
     ).toBeInTheDocument();
     expect(screen.queryByText(/^Revoked/)).not.toBeInTheDocument();
   });
@@ -443,7 +456,7 @@ describe('IssuerRevocationPanel: the four stages', () => {
       await screen.findByText(/The request may have reached the CA/)
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/TokenTimer never sends it again by itself/)
+      screen.getByText(/TokenTimer never resends it automatically/)
     ).toBeInTheDocument();
     expect(
       screen.getByText('No check result yet.', { exact: false })
@@ -591,6 +604,98 @@ describe('IssuerRevocationPanel: cleared and reconfirmation', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('resets consent when the fingerprint changes during review', () => {
+    const scene = fingerprintSha256 => (
+      <ChakraProvider>
+        <IssuerRevocationRequestDialog
+          mode='new'
+          workspaceId={WS}
+          certificateId={CERT_ID}
+          overview={overview({ certificate: { ...CERT, fingerprintSha256 } })}
+          onClose={vi.fn()}
+          onDone={vi.fn()}
+        />
+      </ChakraProvider>
+    );
+    const { rerender } = render(scene(FP));
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(
+      screen.getByRole('button', { name: 'Request revocation' })
+    ).toBeEnabled();
+    rerender(scene(OLD_FP));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(
+      screen.getByRole('button', { name: 'Request revocation' })
+    ).toBeDisabled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it('does not promise checks after retirement', async () => {
+    mockOverview(
+      overview({
+        requests: [
+          request({
+            confirmation: {
+              state: 'checking',
+              agentRetired: true,
+              nextCheckAt: '2026-12-01T10:00:00Z',
+            },
+            actions: { checkNow: true },
+          }),
+        ],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText(/Check the status directly with the CA/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Next check|Checking continues|Check status now/)
+    ).not.toBeInTheDocument();
+  });
+
+  it('explains a queued check while it is in progress', async () => {
+    mockOverview(
+      overview({
+        requests: [
+          request({
+            confirmation: { state: 'checking', checkInProgress: true },
+          }),
+        ],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText(/A status check is queued or running/)
+    ).toBeInTheDocument();
+  });
+
+  it('shows only recognized guidance and never claims an unsent job was processed', async () => {
+    mockOverview(
+      overview({
+        requests: [
+          request({
+            caResponse: {
+              state: 'not_sent',
+              reasonCode: 'issuer_origin_denied',
+            },
+          }),
+          request({
+            jobId: 'job-2',
+            caResponse: { state: 'not_sent', reasonCode: 'private-detail' },
+          }),
+        ],
+      })
+    );
+    renderPanel();
+    expect(
+      await screen.findByText(/Check the approved CA directory origin/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Processed by the agent|private-detail/)
+    ).not.toBeInTheDocument();
+  });
+
   it('explains the cleared request and reopens the dialog in review mode', async () => {
     mockOverview(
       overview({
@@ -604,6 +709,7 @@ describe('IssuerRevocationPanel: cleared and reconfirmation', () => {
               clearedMessage:
                 'The approval setting changed. The requester must review and confirm this revocation again.',
             },
+            certificate: { fingerprintSha256: FP, commonName: CERT.commonName },
             approval: { state: 'cleared', by: null, at: null },
             actions: { reconfirm: true, cancel: true, checkNow: false },
           }),
@@ -621,6 +727,8 @@ describe('IssuerRevocationPanel: cleared and reconfirmation', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
     expect(within(dialog).getByText('Key compromise')).toBeInTheDocument();
+    expect(within(dialog).getByText('https://ca.example')).toBeInTheDocument();
+    expect(within(dialog).getByText('edge-agent-1')).toBeInTheDocument();
     expect(within(dialog).getByText('web-1')).toBeInTheDocument();
     expect(
       pendingReasonLabel({ code: 'issuer_revocation_confirmation_required' })

@@ -13,6 +13,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { HelmetProvider } from 'react-helmet-async';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Workspaces from '../../src/pages/Workspaces.jsx';
+import { workspaceAPI } from '../../src/utils/apiClient';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
 const { listWorkspaces, listMembers, listInvitations, setSystemAdmin } =
@@ -34,12 +35,28 @@ vi.mock('../../src/components/DashboardPageLayout', () => ({
 }));
 vi.mock('../../src/utils/apiClient', () => ({
   default: {
-    get: vi.fn(async () => ({
-      data: { plan: 'oss', manualInvitesDisabled: true },
-    })),
+    get: vi.fn(async url =>
+      url === '/tokens'
+        ? {
+            data: {
+              items: [
+                { id: 11, name: 'Vault scan' },
+                { id: 12, name: 'Backup rotation' },
+              ],
+            },
+          }
+        : {
+            data: { plan: 'oss', manualInvitesDisabled: true },
+          }
+    ),
   },
-  API_ENDPOINTS: { ACCOUNT_PLAN: '/plan', AUTH_FEATURES: '/auth-features' },
+  API_ENDPOINTS: {
+    ACCOUNT_PLAN: '/plan',
+    AUTH_FEATURES: '/auth-features',
+    GET_TOKENS: '/tokens',
+  },
   workspaceAPI: {
+    transferTokens: vi.fn(),
     list: listWorkspaces,
     listMembers,
     listInvitations,
@@ -100,6 +117,42 @@ describe('workspace member loading', () => {
     listInvitations.mockReset().mockResolvedValue({ items: [] });
   });
   afterEach(cleanup);
+
+  it('marks blocked records and lets the operator retry with the rest', async () => {
+    listWorkspaces.mockResolvedValue({
+      items: [
+        { id: 'ws-a', name: 'Alpha', role: 'admin' },
+        { id: 'ws-b', name: 'Beta', role: 'admin' },
+      ],
+    });
+    listMembers.mockResolvedValue({ items: [] });
+    workspaceAPI.transferTokens
+      .mockRejectedValueOnce({ expiryIds: [11] })
+      .mockResolvedValueOnce({});
+    show();
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Transfer tokens' })
+    );
+    const dialog = within(await screen.findByRole('alertdialog'));
+    await dialog.findByText('Vault scan');
+    fireEvent.click(dialog.getAllByRole('checkbox')[0]);
+    const send = dialog.getByRole('button', { name: 'Transfer selected' });
+    fireEvent.click(send);
+    expect(await dialog.findByText(/Deselect the marked/)).toBeTruthy();
+    expect(
+      dialog.getByText(/Automation token expiry/).closest('tr').textContent
+    ).toContain('Vault scan');
+    fireEvent.click(dialog.getAllByRole('checkbox')[1]);
+    expect(dialog.queryByText(/Deselect the marked/)).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(workspaceAPI.transferTokens).toHaveBeenLastCalledWith(
+        'ws-b',
+        'ws-a',
+        [12]
+      )
+    );
+  });
 
   it('shows members from the initial URL selection without switching workspaces', async () => {
     const request = deferred();

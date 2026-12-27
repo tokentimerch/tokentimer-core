@@ -103,9 +103,9 @@ function interpretTokenMembership(body, { isCreate }) {
   }
 }
 
-function invalidContactGroupResponse(res) {
+function invalidContactGroupResponse(res, membershipError) {
   return res.status(400).json({
-    error: "Invalid contact_group_id for workspace",
+    error: membershipError?.message || "Invalid contact_group_id for workspace",
     code: "VALIDATION_ERROR",
   });
 }
@@ -748,7 +748,7 @@ router.post(
           await assertMembershipIfSet(workspaceId, updateMembership);
         } catch (err) {
           if (err?.code === "VALIDATION_ERROR") {
-            return invalidContactGroupResponse(res);
+            return invalidContactGroupResponse(res, err);
           }
           throw err;
         }
@@ -807,7 +807,7 @@ router.post(
         await assertMembershipIfSet(workspaceId, createMembership);
       } catch (err) {
         if (err?.code === "VALIDATION_ERROR") {
-          return invalidContactGroupResponse(res);
+          return invalidContactGroupResponse(res, err);
         }
         throw err;
       }
@@ -1443,7 +1443,7 @@ router.put(
         }
       } catch (err) {
         if (err?.code === "VALIDATION_ERROR") {
-          return invalidContactGroupResponse(res);
+          return invalidContactGroupResponse(res, err);
         }
         throw err;
       }
