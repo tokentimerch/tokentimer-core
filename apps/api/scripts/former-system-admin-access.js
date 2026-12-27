@@ -12,7 +12,7 @@
  * The JSON output identifies users and workspaces by ID only.
  *
  * Usage, inside the API container:
- * node /app/apps/api/scripts/former-system-admin-access.js
+ * node apps/api/scripts/former-system-admin-access.js
  */
 
 const { pool } = require("../db/database");
