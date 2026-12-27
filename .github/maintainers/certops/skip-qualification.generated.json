@@ -393,7 +393,7 @@
     {
       "id": "a0b75f0de8c699728470",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 241,
+      "line": 243,
       "name": "tracks install-agent.sh as executable in git (mode 100755)",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -402,7 +402,7 @@
     {
       "id": "efaa1f1fb388b4cd75cb",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 250,
+      "line": 252,
       "name": "assertExecutableEntries rejects a tarball whose installer lost the exec bit",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"

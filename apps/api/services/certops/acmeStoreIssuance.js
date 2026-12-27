@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const { createCertificateJob } = require("./jobs");
 const { hasFreshCapability } = require("./agentJobEligibility");
 const { freezeAcmeStoreRequest } = require("./acmeStoreContract");
-const { createAcmeStoreEnrollmentTx } = require("./acmeStorePersistence");
+const { createAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx } = require("./acmeStorePersistence");
 const { buildRenewalJobPayload, validateRenewalManualOverrides } = require("./renewalProfile");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 
@@ -95,8 +95,16 @@ async function createAcmeStoreRenewalTx(options = {}) {
     : buildRenewalJobPayload({ certificate: row, reason: options.payload?.reason || "manual-renewal" });
   if (payload.target?.type !== "windows-cert-store") invalid("unsupported ACME store profile");
   if (!existing) {
-    const open = (await client.query(`SELECT id FROM certops_acme_store_enrollments WHERE workspace_id=$1 AND certificate_id=$2::uuid AND state NOT IN ('installed', 'cancelled_no_effect') LIMIT 1`, [workspaceId, certificateId])).rows[0];
-    if (open) { const error = new Error("an ACME store enrollment is already open or uncertain"); error.code = "CERTOPS_ACME_STORE_ORDER_UNCERTAIN"; throw error; }
+    const open = (await client.query(`SELECT workspace_id, current_job_id AS job_id FROM certops_acme_store_enrollments
+      WHERE workspace_id=$1 AND certificate_id=$2::uuid AND state NOT IN ('installed', 'cancelled_no_effect') LIMIT 1`,
+    [workspaceId, certificateId])).rows;
+    // Repair an older cancelled request under the certificate lock. A prior
+    // claim, a locked order or any evidence still requires reconciliation.
+    if (open.length && !await releaseUnclaimedAcmeStoreEnrollmentsTx(client, open)) {
+      const error = new Error("an ACME store enrollment is already open or uncertain");
+      error.code = "CERTOPS_ACME_STORE_ORDER_UNCERTAIN";
+      throw error;
+    }
   }
   const agentPublicId = await owner(client, workspaceId, assignedAgentId, options.env, { fresh: !existing });
   frozenRequest({ workspaceId, certificateId, agentId: assignedAgentId, agentPublicId, jobId: crypto.randomUUID(), payload, issuanceMode: "renew", predecessorFingerprintSha256 });
