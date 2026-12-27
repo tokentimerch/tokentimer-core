@@ -203,6 +203,36 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     ({ credential, id: connectionId } = await newConnection(manager));
   });
 
+  it("freezes discovered names on first renewal and refuses a stale review", async () => {
+    const cert = await seedRenewable(workspaceId, "dns-setup");
+    const names = ["app.example.com", "*.example.com"];
+    await pool.query(
+      `UPDATE managed_certificates SET status='active', profile_id=NULL, deployed_cert_path='/etc/ssl/site.pem',
+         subject_alt_names=$2 WHERE id=$1`,
+      [cert.managedId, ["DNS:app.example.com", "DNS:*.Example.com"]],
+    );
+    const setup = sans => request(app)
+      .post(`/api/v1/workspaces/${workspaceId}/certops/certificates/${cert.managedId}/renewal-setup`)
+      .set(as(manager)).send({ payload: {
+        caEndpoint: "https://acme.example.test/directory", commandRef: "renew.web",
+        dnsZone: "example.com", dnsProvider: "cloudflare", sans,
+      } });
+    try {
+      const stale = await setup([names[0]]);
+      assert.equal(stale.status, 400, JSON.stringify(stale.body));
+      assert.equal(stale.body.code, "CERTOPS_JOB_EXECUTION_FIELD_INVALID");
+      assert.equal(await countJobs(cert.managedId), 0);
+      const accepted = await setup();
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+      const { payload } = await jobRow(accepted.body.job.id);
+      assert.deepEqual(payload.sans, names);
+      const { resolveJobSans } = require("../../packages/agent/src");
+      assert.deepEqual(resolveJobSans(payload).sans, names);
+    } finally {
+      await clearInFlight();
+    }
+  });
+
   it("keeps renewal automation workspace-owned and independent from MCP gates", async () => {
     const { createAutomationToken, revokeAutomationToken } = require("../../apps/api/services/automationTokens");
     const base = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
