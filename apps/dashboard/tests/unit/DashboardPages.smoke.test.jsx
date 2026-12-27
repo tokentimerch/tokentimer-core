@@ -338,6 +338,30 @@ describe('Dashboard page smoke tests', () => {
     }
   });
 
+  it('shows the recovered owner and reason without an audit actor', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'ev-recovery',
+        action: 'WORKSPACE_ADMIN_RECOVERED',
+        occurred_at: new Date().toISOString(),
+        actor_user_id: null,
+        subject_user_id: 4321,
+        target_id: null,
+        metadata: { role: 'admin', reason: 'No owner after upgrade' },
+      },
+    ]);
+    renderWithProviders(<Audit {...baseProps} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand audit event' })
+    );
+    expect(screen.getByText('New owner ID')).toBeInTheDocument();
+    expect(screen.getByText('4321')).toBeInTheDocument();
+    expect(screen.getByText('No owner after upgrade')).toBeInTheDocument();
+  });
+
   it('filters by a typed exact action that has no suggestion', async () => {
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
