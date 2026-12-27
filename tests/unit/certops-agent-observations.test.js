@@ -113,6 +113,16 @@ describe("certificateFor", () => {
     assert.equal(certificate.commonName, "Certificate dddddddddddd");
     observation.publicCertificate.subject = "C=CH, O=Example Trust";
     assert.equal(_test.certificateFor(observation).commonName, "Example Trust");
+    for (const subject of [
+      String.raw`C=US, O=Acme\, Incorporated, OU=Devices`,
+      'C=US, O="Acme, Incorporated", OU=Devices',
+      'C=US\nO="Acme, Incorporated"\nOU=Devices',
+    ]) {
+      observation.publicCertificate.subject = subject;
+      const named = _test.certificateFor(observation);
+      assert.equal(named.commonName, "Acme, Incorporated");
+      assert.equal(named.commonNameIsDisplayLabel, true);
+    }
     observation.publicCertificate.subjectAltNames = ["app.example.com"];
     assert.equal(_test.certificateFor(observation).commonName, "app.example.com");
   });
