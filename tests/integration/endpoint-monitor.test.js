@@ -119,54 +119,60 @@ describe("Endpoint Monitor CRUD", function () {
 
   // --- POST manual health check ---
 
-  it("POST /domains/:domainId/check - should perform a health check", async () => {
-    const res = await request(BASE)
-      .post(`/api/v1/workspaces/${workspaceId}/domains/${domainId}/check`)
-      .set("Cookie", session.cookie)
-      .expect(200);
-
-    expect(res.body).to.have.property("status");
-    expect(res.body).to.have.property("statusCode");
-    expect(res.body).to.have.property("responseMs");
-    expect(res.body.status).to.equal("healthy");
-    expect(res.body.statusCode).to.equal(200);
-    expect(res.body.responseMs).to.be.a("number");
-    const stored = await TestUtils.execQuery(
-      "SELECT last_health_status, last_health_status_code FROM domain_monitors WHERE id = $1",
-      [domainId],
-    );
-    expect(stored.rows[0]).to.include({
-      last_health_status: "healthy",
-      last_health_status_code: 200,
+  for (const [label, scheduled, failures, code, enabled] of [
+    ["the initial check", null, 0, 503, true],
+    ["the start of an outage", "healthy", 0, 503, true],
+    ["a recovery", "unhealthy", 2, 200, true],
+    ["a disabled schedule", "healthy", 0, 503, false],
+  ]) {
+    it(`returns and audits a manual result without changing scheduled state during ${label}`, async () => {
+      endpoint.server.removeAllListeners("request");
+      endpoint.server.on("request", (_req, res) => {
+        res.writeHead(code);
+        res.end(code === 200 ? "ok" : "unavailable");
+      });
+      const columns = `last_health_check_at, last_health_status, last_health_status_code,
+        last_health_error, last_health_response_ms, previous_health_status,
+        consecutive_failures, health_check_enabled, updated_at`;
+      const before = await TestUtils.execQuery(
+        `UPDATE domain_monitors
+            SET last_health_status = $2, consecutive_failures = $3,
+                health_check_enabled = $4,
+                last_health_check_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() - INTERVAL '1 hour' END
+          WHERE id = $1 RETURNING ${columns}`,
+        [domainId, scheduled, failures, enabled],
+      );
+      const res = await request(BASE)
+        .post(`/api/v1/workspaces/${workspaceId}/domains/${domainId}/check`)
+        .set("Cookie", session.cookie)
+        .expect(200);
+      const status = code === 200 ? "healthy" : "unhealthy";
+      expect(res.body).to.include({
+        status,
+        statusCode: code,
+        error: code === 200 ? null : "HTTP 503",
+      });
+      expect(res.body.responseMs).to.be.a("number");
+      expect(Number.isFinite(Date.parse(res.body.checkedAt))).to.equal(true);
+      const after = await TestUtils.execQuery(
+        `SELECT ${columns} FROM domain_monitors WHERE id = $1`,
+        [domainId],
+      );
+      expect(after.rows[0]).to.deep.equal(before.rows[0]);
+      const audit = await TestUtils.execQuery(
+        `SELECT metadata FROM audit_events
+          WHERE workspace_id = $1 AND metadata->>'monitor_id' = $2
+            AND action = 'DOMAIN_MONITOR_HEALTH_CHECK'
+          ORDER BY id DESC LIMIT 1`,
+        [workspaceId, domainId],
+      );
+      expect(audit.rows[0].metadata).to.include({
+        status,
+        statusCode: code,
+        responseMs: res.body.responseMs,
+      });
     });
-  });
-
-  it("POST /domains/:domainId/check - should persist an unhealthy HTTP response", async () => {
-    endpoint.server.removeAllListeners("request");
-    endpoint.server.on("request", (_req, res) => {
-      res.writeHead(503);
-      res.end("unavailable");
-    });
-    const res = await request(BASE)
-      .post(`/api/v1/workspaces/${workspaceId}/domains/${domainId}/check`)
-      .set("Cookie", session.cookie)
-      .expect(200);
-
-    expect(res.body).to.include({
-      status: "unhealthy",
-      statusCode: 503,
-      error: "HTTP 503",
-    });
-    const stored = await TestUtils.execQuery(
-      "SELECT last_health_status, last_health_status_code, last_health_error FROM domain_monitors WHERE id = $1",
-      [domainId],
-    );
-    expect(stored.rows[0]).to.include({
-      last_health_status: "unhealthy",
-      last_health_status_code: 503,
-      last_health_error: "HTTP 503",
-    });
-  });
+  }
 
   // --- DELETE ---
 
