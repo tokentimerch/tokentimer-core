@@ -12,6 +12,8 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { writeAudit } = require("../services/audit");
+const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
 
@@ -65,6 +67,63 @@ router.delete(
         }
       }
 
+      // Lock parents before the grants and connections that workspace deletion
+      // cascades to. Include accounts that no longer have a membership.
+      await client.query(
+        `SELECT w.id
+           FROM workspaces w
+          WHERE w.created_by = $1
+             OR EXISTS (
+               SELECT 1 FROM workspace_memberships m
+                WHERE m.workspace_id = w.id AND m.user_id = $1
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_connections c
+                WHERE c.workspace_id = w.id AND c.user_id = $1 AND c.status = 'active'
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_enrollment_grants g
+                WHERE g.workspace_id = w.id AND g.user_id = $1 AND g.status = 'pending'
+             )
+          ORDER BY w.id
+            FOR UPDATE OF w`,
+        [userId],
+      );
+
+      // Settle pending enrollments before collecting active connections. A
+      // concurrent redemption that finishes first must be included below.
+      await client.query(
+        `UPDATE operator_enrollment_grants
+            SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
+          WHERE user_id = $1 AND status = 'pending'`,
+        [userId],
+      );
+
+      // Revocation cancels unclaimed jobs in the account transaction.
+      const connections = await client.query(
+        `SELECT id, workspace_id FROM operator_connections
+          WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id, id`,
+        [userId],
+      );
+      for (const connection of connections.rows) {
+        const result = await revokeConnection({
+          client,
+          workspaceId: connection.workspace_id,
+          connectionId: connection.id,
+          revokedBy: userId,
+        });
+        if (result.revokedNow) {
+          await writeAudit({
+            client,
+            subjectUserId: userId,
+            action: "OPERATOR_CONNECTION_REVOKED",
+            targetType: "operator_connection",
+            workspaceId: connection.workspace_id,
+            metadata: { connection_id: connection.id, reason: "account_deleted" },
+          });
+        }
+      }
+
       // Remove sessions where passport.user equals this userId
       await client.query(
         "DELETE FROM session WHERE sess->'passport'->>'user' = $1",
@@ -75,21 +134,6 @@ router.delete(
       const forceParam = String(req.query?.force || "").toLowerCase();
       const forceDeleteWorkspaces =
         forceParam === "1" || forceParam === "true" || forceParam === "yes";
-
-      // Block new members until the end of the transaction: the checks below
-      // decide which workspaces are deleted.
-      await client.query(
-        `SELECT w.id
-           FROM workspaces w
-          WHERE w.created_by = $1
-             OR EXISTS (
-               SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
-             )
-          ORDER BY w.id
-            FOR UPDATE OF w`,
-        [userId],
-      );
 
       // Check for any workspaces where this user is the sole admin and there are other members
       const soleAdmin = await client.query(
@@ -219,13 +263,41 @@ router.delete(
       );
       // section_memberships legacy table removed - no action needed
 
-      // Delete alert artifacts owned by this user
-      await client.query("DELETE FROM alert_delivery_log WHERE user_id = $1", [
-        userId,
-      ]);
-      await client.query("DELETE FROM alert_queue WHERE user_id = $1", [
-        userId,
-      ]);
+      // A queue entry belongs to its token or agent. Deleting a workspace cascades
+      // to those entries. Retain sent keys and pending attempts for surviving ones.
+      await client.query(
+        `UPDATE alert_queue q
+            SET user_id = w.created_by
+           FROM workspaces w
+          WHERE q.user_id = $1 AND w.created_by <> $1
+            AND w.id = COALESCE(
+              (SELECT workspace_id FROM tokens WHERE id = q.token_id),
+              (SELECT workspace_id FROM certops_agents WHERE id = q.certops_agent_id)
+            )`,
+        [userId],
+      );
+
+      // Delivery history can outlive both the queue and the asset. Keep the
+      // original workspace attribution, but bill the current owner of a live asset.
+      await client.query(
+        `WITH retained AS (
+           SELECT d.id, w.created_by
+             FROM alert_delivery_log d
+             LEFT JOIN alert_queue q ON q.id = d.alert_queue_id
+             LEFT JOIN tokens t ON t.id = COALESCE(d.token_id, q.token_id)
+             LEFT JOIN certops_agents a ON a.id = q.certops_agent_id
+             JOIN workspaces w ON w.id = COALESCE(t.workspace_id, a.workspace_id, d.workspace_id)
+            WHERE d.user_id = $1
+         ), reassigned AS (
+           UPDATE alert_delivery_log d
+              SET user_id = r.created_by
+             FROM retained r
+            WHERE d.id = r.id AND d.user_id = $1 AND r.created_by <> $1
+         )
+         DELETE FROM alert_delivery_log d
+          WHERE d.user_id = $1 AND NOT EXISTS (SELECT 1 FROM retained r WHERE r.id = d.id)`,
+        [userId],
+      );
 
       // Remove the remaining references to this user. Do not catch an error here:
       // PostgreSQL cancels the whole transaction after a failed statement.

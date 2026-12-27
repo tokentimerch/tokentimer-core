@@ -615,6 +615,8 @@ router.put(
           ? row.contact_groups
           : [];
       } catch (_err) {
+        // A group update needs the saved IDs to distinguish repairs from new groups.
+        if (Array.isArray(contact_groups)) throw _err;
         logger.warn("DB operation failed", { error: _err.message });
       }
 
@@ -755,6 +757,7 @@ router.put(
         Infinity;
 
       if (Array.isArray(contact_groups)) {
+        const savedIds = new Set(currentGroups.map((g) => String(g.id)));
         // Normalize groups: id, name, email_contact_ids[], whatsapp_contact_ids[], optional webhook_names[], optional thresholds[] override
         const normGroups = [];
         for (const g of contact_groups) {
@@ -881,12 +884,19 @@ router.put(
             });
           }
 
-          // Disallow empty groups: must have at least one contact or webhook
+          // Removing the last contact leaves a group to repair. Keep its assignments
+          // until the operator removes the group from the submitted list.
           const hasEmailContacts = trimmedEmailContactIds.length > 0;
           const hasWhatsappContacts = trimmedWhatsappContactIds.length > 0;
           const hasWebhook = webhookNames.length > 0;
-          if (!hasEmailContacts && !hasWhatsappContacts && !hasWebhook)
+          if (
+            !hasEmailContacts &&
+            !hasWhatsappContacts &&
+            !hasWebhook &&
+            !savedIds.has(id)
+          ) {
             continue;
+          }
 
           const weeklyDigestEmail =
             typeof g.weekly_digest_email === "boolean"
@@ -2418,8 +2428,9 @@ router.patch(
       try {
         await client.query("BEGIN");
         await lockSystemAdminMutation(client);
+        // NO KEY lets a member change that holds the membership finish its audit event.
         const target = await client.query(
-          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR UPDATE",
+          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR NO KEY UPDATE",
           [targetUserId],
         );
         if (target.rowCount === 0) {
@@ -2434,7 +2445,9 @@ router.patch(
           await client.query("ROLLBACK");
           return res.status(403).json({ error: "Cannot demote the last system admin", code: "FORBIDDEN" });
         }
-        updated = await applyManualSystemAdmin(client, { userId: targetUserId, isAdminManual: nextIsAdmin });
+        updated = await applyManualSystemAdmin(client, {
+          userId: targetUserId, isAdminManual: nextIsAdmin, actorUserId: req.user.id,
+        });
         await client.query("COMMIT");
       } catch (err) {
         try {
@@ -2454,11 +2467,12 @@ router.patch(
         targetId: targetUserId,
         channel: null,
         workspaceId: null,
-        metadata: { is_admin: nextIsAdmin },
+        metadata: { is_admin: nextIsAdmin, ...updated?.workspaceAccess },
       });
       return res.json({
         user_id: targetUserId,
         is_admin: updated?.is_admin === true,
+        manager_access_to_review: updated?.accessToReview || [],
       });
     } catch (err) {
       logger.error("Failed to update system admin flag", {

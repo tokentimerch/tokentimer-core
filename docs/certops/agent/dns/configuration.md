@@ -74,8 +74,10 @@ On a Windows agent that declares `windows-store-only-acme-v1` and
 choose **Windows Certificate Store only** in the guided setup, or send an issue
 job whose target is `{"type":"windows-cert-store","reference":"<dns name>","store":"My"}`.
 For a manual Windows Store issue job, select the ACME client that matches the
-configured command profile. The default is certbot. acme.sh also works when the
-agent state directory has spaces in its path, such as `C:\Program Files`.
+configured command profile. The default is certbot. Keep the agent state path free
+of spaces for acme.sh. From agent 0.24.0, acme.sh 3.1.2 and 3.1.3 also work
+with spaces. Versions 3.1.4 through 3.1.8 reject them. See the
+[version matrix](../operations/compatibility.md#supported-platform--tool-version-matrix).
 The certificate and its protected key are installed in `LocalMachine\My`. No
 IIS site, HTTPS binding or web server reload is needed, and automatic renewal
 stays off until you enable it explicitly. The payload carries `target`, `sans`,

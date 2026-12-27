@@ -34,7 +34,9 @@ describe("Alert eligibility API and queue discovery parity", function () {
         workspaceId,
         name,
         utcDate(expirationOffset),
-        options.importedAt || null,
+        // Bind an instant like the importer. A bare date becomes local midnight
+        // in the TIMESTAMP column and may land on the previous UTC day.
+        options.importedAt ? new Date(`${options.importedAt}T00:00:00Z`) : null,
         options.category || "general",
         options.contactGroupId || null,
         options.certLifecycleStatus || null,
@@ -78,6 +80,13 @@ describe("Alert eligibility API and queue discovery parity", function () {
     await TestEnvironment.setup();
     account = await TestUtils.createAuthenticatedUser();
     workspaceId = await TestUtils.ensureTestWorkspace(account.cookie);
+    const contact = await TestUtils.execQuery(
+      `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, details)
+       VALUES ($1, 'Alert', 'Recipient', '{"email":"alert-eligibility@example.test"}')
+       RETURNING id::text AS id`,
+      [workspaceId],
+    );
+    const contactId = contact.rows[0].id;
 
     await TestUtils.execQuery(
       `INSERT INTO workspace_settings (
@@ -94,30 +103,30 @@ describe("Alert eligibility API and queue discovery parity", function () {
         workspaceId,
         JSON.stringify([7, 0, -2]),
         JSON.stringify([
-          { id: "ops", name: "Operations", email_contact_ids: ["c1"] },
+          { id: "ops", name: "Operations", email_contact_ids: [contactId] },
           {
             id: "no-post",
             name: "No post-expiry",
-            email_contact_ids: ["c1"],
+            email_contact_ids: [contactId],
             thresholds: [7, 0],
           },
           { id: "empty", name: "Empty", thresholds: [7, 0, -2] },
           {
             id: "a",
             name: "Group A",
-            email_contact_ids: ["c1"],
+            email_contact_ids: [contactId],
             thresholds: [7, 1],
           },
           {
             id: "z",
             name: "Group Z",
-            email_contact_ids: ["c1"],
+            email_contact_ids: [contactId],
             thresholds: [30, 14],
           },
           {
             id: "c",
             name: "Group C",
-            email_contact_ids: ["c1"],
+            email_contact_ids: [contactId],
             thresholds: [30, 14],
           },
         ]),
@@ -179,7 +188,7 @@ describe("Alert eligibility API and queue discovery parity", function () {
       category: "cert",
       certLifecycleStatus: "revoked",
     });
-    const noChannels = await insertToken("No eligible channels", 0, {
+    const emptyGroup = await insertToken("Group without contacts", 0, {
       importedAt: utcDate(-1),
       contactGroupId: "empty",
     });
@@ -221,10 +230,14 @@ describe("Alert eligibility API and queue discovery parity", function () {
       status: "suppressed",
       reason: "retired_certificate",
     });
-    expect(beforeDiscovery.get(noChannels).eligibility).to.include({
-      status: "suppressed",
-      reason: "no_eligible_channels",
+    // Its group reaches nobody, so the workspace default takes over.
+    expect(beforeDiscovery.get(emptyGroup).eligibility).to.include({
+      status: "due",
+      contact_group_id: "ops",
     });
+    expect(
+      beforeDiscovery.get(emptyGroup).eligibility.unreachable_contact_group,
+    ).to.deep.equal({ id: "empty", name: "Empty", reason: "no_recipient" });
 
     await TestUtils.runNode("node", ["src/queue-manager.js"], "apps/worker");
 
@@ -239,7 +252,7 @@ describe("Alert eligibility API and queue discovery parity", function () {
       queued.rows.map((row) => [row.token_id, row]),
     );
     expect([...queuedByToken.keys()].sort((a, b) => a - b)).to.deep.equal(
-      [dueBeforeThreshold, expiryDay, negativeThresholdDue].sort(
+      [dueBeforeThreshold, expiryDay, negativeThresholdDue, emptyGroup].sort(
         (a, b) => a - b,
       ),
     );

@@ -2234,24 +2234,37 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
     assert.match(deployResult.errorMessage, /certificatePem/);
   });
 
-  for (const reloaded of [true, false]) {
-    it(`checks the deployed site on a server with several sites (${reloaded ? "reloaded: keeps it" : "not reloaded: rolls back"})`, async () => {
+  for (const [scenario, reference, reloaded, defaultMatches, keep] of [
+    ["matching named site", "www.valid.example.com", true, false, true],
+    ["stale named site despite a matching default", "www.valid.example.com", false, true, false],
+    ["guessed wildcard name belongs to another site", "*.example.test", false, true, true],
+    ["neither the guessed nor default site matches", "*.example.test", false, false, false],
+  ]) {
+    it(`checks the deployed site on a server with several sites (${scenario})`, async () => {
       const fixture = (name) => fs.readFileSync(path.join(__dirname, "verify", "fixtures", name), "utf8");
       const previousPem = fixture("selfsigned.crt.pem");
-      const newPem = fixture("leaf.crt.pem");
+      const wildcard = reference.startsWith("*.");
+      const newPem = fixture(wildcard ? "wildcard-only.crt.pem" : "leaf.crt.pem");
+      const requested = wildcard ? "tokentimer-probe.example.test" : reference;
       const certPath = path.join(workDir, "tls", "cert.pem");
       fs.mkdirSync(path.dirname(certPath), { recursive: true });
       fs.writeFileSync(certPath, previousPem);
+      const names = [];
+      let connections = 0;
       const server = tls.createServer({
-        cert: fixture("wrong-san.crt.pem"),
-        key: fixture("wrong-san.key.pem"),
-        SNICallback: (name, done) => done(null, name === "valid.example.com"
-          ? tls.createSecureContext({
-              cert: reloaded ? fs.readFileSync(certPath) : previousPem,
-              key: fixture("leaf.key.pem"),
-            })
-          : null),
+        cert: defaultMatches ? newPem : fixture("wrong-san.crt.pem"),
+        key: fixture(defaultMatches ? "leaf.key.pem" : "wrong-san.key.pem"),
+        SNICallback: (name, done) => {
+          names.push(name);
+          done(null, name === requested
+            ? tls.createSecureContext({
+                cert: reloaded ? fs.readFileSync(certPath) : previousPem,
+                key: fixture("leaf.key.pem"),
+              })
+            : null);
+        },
       });
+      server.on("connection", () => { connections++; });
       await new Promise((resolve) => { server.listen(0, "127.0.0.1", resolve); });
       const client = createRecordingClient();
       try {
@@ -2261,23 +2274,28 @@ describe("signed-job dispatch chain (handleClaimedJob with executionContext)", (
             action: "deploy",
             certificatePem: newPem,
             certPath,
-            target: { type: "domain", reference: "valid.example.com" },
+            target: { type: "domain", reference },
             verifyHost: "127.0.0.1",
             verifyPort: server.address().port,
           }),
           policyEngine: engineWith(
             { allowedPaths: [workDir], allowedVerifyHosts: ["127.0.0.1"] },
-            { declaredTargetSelectors: ["valid.example.com"] },
+            { declaredTargetSelectors: [reference] },
           ),
           client,
           executionContext: makeExecutionContext({ dryRun: false }),
           boundAgentId: TEST_BOUND_AGENT_ID,
           log: silentLog,
         });
-        assert.equal(outcome.status, reloaded ? "succeeded" : "failed");
-        assert.equal(fs.readFileSync(certPath, "utf8"), reloaded ? newPem : previousPem);
+        assert.equal(outcome.status, keep ? "succeeded" : "failed");
+        assert.equal(fs.readFileSync(certPath, "utf8"), keep ? newPem : previousPem);
+        assert.equal(names[0], requested);
+        assert.equal(connections - names.length, wildcard ? 1 : 0);
         const { errorMessage } = client.calls.reportResult.at(-1);
-        if (!reloaded) assert.match(errorMessage, /deployed certificate for valid\.example\.com.*rolled back/);
+        if (!keep) {
+          assert.ok(errorMessage.includes("deployed certificate for " + requested));
+          assert.match(errorMessage, /fingerprint mismatch.*rolled back/);
+        }
       } finally {
         await new Promise((resolve) => { server.close(resolve); });
       }

@@ -109,6 +109,18 @@ describe("Workspace role boundaries (real API and database)", function () {
   const group = `${root}/certops/distribution-groups/${crypto.randomUUID()}`;
   const consumer = `${group}/consumers/${crypto.randomUUID()}`;
   const exportPath = `/api/account/export-audit?scope=workspace&workspace_id=${workspaceId}&format=json`;
+  it("uses current membership for workspace audit downloads", async () => {
+    const id = crypto.randomUUID();
+    await createWorkspace(id, "admin");
+    await addMember(id, "admin", "viewer");
+    await addMember(id, "manager", "workspace_manager");
+    for (const format of ["json", "csv"]) {
+      const path = `/api/account/export-audit?scope=workspace&workspace_id=${id}&format=${format}`;
+      await call("admin", "get", path).expect(403);
+      await call("manager", "get", path).expect(200);
+    }
+  });
+
   // Statuses are for the workspace owner, a manager and a viewer. A 400, 404 or
   // 422 means the role check passed and the incomplete request was then refused.
   const cases = [

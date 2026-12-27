@@ -17,6 +17,7 @@ const {
 } = require("../services/operator/remoteConfig");
 const { forwardingHeaders } = require("../services/operator/remoteForwarding");
 const oauth = require("../services/operator/oauth");
+const { recordInitialization } = require("../services/operator/activity");
 const { UUID, oauthError } = require("../services/operator/oauthProtocol");
 const { resolveSessionCookieOptions } = require("../session-cookie-options");
 const { logger } = require("../utils/logger");
@@ -412,13 +413,23 @@ function createMcpRemoteRouter({ admitWorkspace } = {}) {
         extra: {
           apiOrigin,
           operatorScopes: authenticated.authority.scopes,
+          operator: {
+            connectionId: authenticated.connection.id,
+            userId: authenticated.connection.userId,
+            workspaceId: authenticated.connection.workspaceId,
+          },
           forwardingHeaders: forwardingHeaders(
             bearer.raw,
             authenticated.connection.id,
           ),
         },
       };
-      if (!handler) handler = require("@tokentimer/mcp").createRemoteHandler();
+      if (!handler) {
+        handler = require("@tokentimer/mcp").createRemoteHandler({
+          onInitialized: ({ authInfo, handshake }) =>
+            recordInitialization({ operator: authInfo.extra.operator, transport: "oauth", handshake }),
+        });
+      }
       return await handler(req, res, req.body);
     } catch (error) {
       if (!res.headersSent) return errorReply(res, error);

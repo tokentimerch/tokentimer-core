@@ -357,6 +357,21 @@ async function transferTokenAssociations(
   // Serialize authority changes with CertOps admission/dispatch in both tenants.
   await client.query("SELECT id FROM workspaces WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [[fromWorkspaceId, toWorkspaceId]]);
 
+  // The credential and its expiry reminder belong to the same workspace.
+  // Refuse the whole selection before changing any associations.
+  const tracked = await client.query(
+    `SELECT DISTINCT inventory_token_id FROM workspace_automation_tokens
+      WHERE workspace_id = $1 AND inventory_token_id = ANY($2::int[])
+      ORDER BY inventory_token_id`,
+    [fromWorkspaceId, tokenIds],
+  );
+  if (tracked.rowCount) {
+    throw new TransferAssociationConflictError(
+      "Deselect automation token expiry records before transferring items.",
+      tracked.rows.map(({ inventory_token_id: tokenId }) => ({ code: "AUTOMATION_TOKEN_EXPIRY", tokenId })),
+    );
+  }
+
   const sourceGroups = await loadWorkspaceGroups(client, fromWorkspaceId);
   const destGroups = await loadWorkspaceGroups(client, toWorkspaceId);
   const { map: groupIdMap } = buildContactGroupTransferMap(
@@ -462,6 +477,21 @@ async function transferTokenAssociations(
       throw new TransferAssociationConflictError(
         "An AD CS enrollment must finish or be cancelled before transfer",
         [{ enrollment_id: activeEnrollment.rows[0].id }],
+      );
+    }
+  }
+  if (certIds.length > 0) {
+    // The issuing agent, its account and the proof of a CA revocation request
+    // do not move, so the certificate has to stay with them.
+    const issuerRevocations = await listIds(client,
+      `SELECT id FROM certificate_jobs
+        WHERE workspace_id = $1 AND operation = 'revoke-from-issuer'
+          AND subject_type = 'managed_certificate' AND subject_id = ANY($2::text[])`,
+      [fromWorkspaceId, certIdTexts]);
+    if (issuerRevocations.length > 0) {
+      throw new TransferAssociationConflictError(
+        "A certificate with a CA revocation request must stay in its workspace",
+        issuerRevocations.map((id) => ({ job_id: id })),
       );
     }
   }
@@ -599,6 +629,12 @@ async function transferTokenAssociations(
     );
   }
   if (certIds.length > 0) {
+    // A receipt only authorizes the issuing agent, which stays behind.
+    await client.query(
+      `DELETE FROM certops_acme_file_issuance_receipts
+        WHERE workspace_id = $1 AND managed_certificate_id = ANY($2::uuid[])`,
+      [fromWorkspaceId, certIds],
+    );
     const certRes = await client.query(
       `SELECT certops_transfer_management_sources($2::uuid, $1::uuid, $3::uuid[]) AS moved`,
       [toWorkspaceId, fromWorkspaceId, certIds],
@@ -681,13 +717,24 @@ async function transferTokenAssociations(
   }
 
   if (movedIds.length > 0 && targetOwnerId) {
+    // The transfer holds both workspace locks. Read the current owner under
+    // those locks, preserving the original workspace and previous billing periods.
     await client.query(
-      `UPDATE alert_delivery_log
-          SET user_id = $1
-        WHERE token_id = ANY($2::int[])
-          AND date_trunc('month', (sent_at AT TIME ZONE 'UTC')) =
+      `WITH recipient AS (
+         SELECT created_by FROM workspaces WHERE id = $1
+       ), moved_queue AS (
+         UPDATE alert_queue q
+            SET user_id = r.created_by
+           FROM recipient r
+          WHERE q.token_id = ANY($2::int[]) AND q.user_id <> r.created_by
+       )
+       UPDATE alert_delivery_log d
+          SET user_id = r.created_by
+         FROM recipient r
+        WHERE d.token_id = ANY($2::int[]) AND d.user_id <> r.created_by
+          AND date_trunc('month', (d.sent_at AT TIME ZONE 'UTC')) =
               date_trunc('month', (NOW() AT TIME ZONE 'UTC'))`,
-      [targetOwnerId, movedIds],
+      [toWorkspaceId, movedIds],
     );
   }
 

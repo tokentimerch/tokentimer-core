@@ -147,6 +147,20 @@ enforces this with native ACL checks before consuming the grant.
 Audit attributes requests to the represented user and connection and decisions
 to the independent approver. Free-form labels remain advisory.
 
+Connections and reads are audited from what the API observes. A remote
+connection is recorded after the server has returned a successful handshake
+result, never at authorization or token refresh. A stdio handshake ends in the
+adapter, so local use appears through its first authenticated read, and no
+disconnection is inferred. The event proves a handshake, not a session: newer
+clients can reconnect without one or repeat it. The shared route guard records successful reads once
+per connection, tool and hour, using the existing audit table to find the open
+group; every new remote handshake is kept and opens a new group. Tool names come
+from the route, and client-supplied text is never stored. These events are best
+effort because no change depends on them, unlike write events, which commit with
+their change. Their lock and statement times are bounded, so a busy audit table
+or workspace cannot hold the API's database connections. Only roles with audit
+access can read a workspace's events.
+
 The adapter pins the MCP SDK and validates input/output schemas. Modern and
 legacy stdio handshakes have conformance coverage. The
 [adapter README](../../packages/mcp/README.md) records the qualified client and

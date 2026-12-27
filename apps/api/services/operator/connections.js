@@ -6,6 +6,7 @@
 // authority calculation. It never reads req/res.
 
 const { pool } = require("../../db/database");
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
 const {
   defineCredentialFamily,
   safeCompareSha256Hex,
@@ -88,6 +89,14 @@ const SAFE_SELECT_FIELDS = `
   credential_rotated_at, status, expires_at, last_used_at, revoked_at,
   revoked_by, created_by, created_at, updated_at
 `;
+
+// Earlier deletions left connection rows in place. Report their effective
+// state without inventing a revocation timestamp or altering historical rows.
+const CONNECTION_VIEW_FIELDS = `${SAFE_SELECT_FIELDS}, EXISTS (
+  SELECT 1 FROM users u WHERE u.id = operator_connections.user_id
+    AND u.email = 'deleted+' || u.id::text || '@example.invalid'
+    AND u.display_name = 'Deleted Account'
+) AS account_deleted`;
 
 function serviceError(message, code) {
   const error = new Error(message);
@@ -172,6 +181,7 @@ function resolveExpiry(value, now = new Date(), noExpiry = false) {
 
 function connectionStatusFromRow(row, now = new Date()) {
   if (row?.status !== "active") return row?.status || null;
+  if (row.account_deleted) return "revoked";
   const expiresAt = row.expires_at ? new Date(row.expires_at) : null;
   if (expiresAt && expiresAt.getTime() <= now.getTime()) return "expired";
   return "active";
@@ -217,7 +227,14 @@ async function resolveCurrentWorkspaceRole(db, { userId, workspaceId, lock = fal
   }
   const owner = membership.rows[0]?.role
     ? { rows: [] }
-    : await db.query(`SELECT created_by FROM workspaces WHERE id = $1${suffix}`, [workspaceId]);
+    : await db.query(
+      // A legacy workspace can still point to an anonymized creator.
+      `SELECT created_by FROM workspaces WHERE id = $1
+          AND EXISTS (SELECT 1 FROM users u WHERE u.id = workspaces.created_by
+                        AND u.email NOT LIKE '%@example.invalid'
+                        AND u.display_name IS DISTINCT FROM 'Deleted Account')${suffix}`,
+      [workspaceId],
+    );
   return effectiveWorkspaceRole({
     membershipRole: membership.rows[0]?.role || null,
     workspaceCreatedBy: owner.rows[0]?.created_by,
@@ -301,12 +318,19 @@ async function createConnection(options) {
     const plaintextCredential = CONNECTION_CREDENTIAL.generate();
     const parsed = CONNECTION_CREDENTIAL.parse(plaintextCredential);
     try {
+      // Lock the account through insertion, including when called outside an
+      // explicit transaction. A deletion that won the lock is rechecked here.
       const result = await db.query(
         `INSERT INTO operator_connections (
            workspace_id, user_id, name, scopes, role_ceiling,
            credential_prefix, credential_hash, expires_at, created_by
          )
-         VALUES ($1, $2, $3, $4::text[], $5, $6, $7, $8, $9)
+         SELECT $1, u.id, $3, $4::text[], $5, $6, $7, $8, $9
+           FROM users u
+          WHERE u.id = $2
+            AND NOT (u.email = 'deleted+' || u.id::text || '@example.invalid'
+                     AND u.display_name IS NOT DISTINCT FROM 'Deleted Account')
+          FOR KEY SHARE OF u
          RETURNING ${SAFE_SELECT_FIELDS}`,
         [
           workspaceId,
@@ -320,6 +344,9 @@ async function createConnection(options) {
           options.createdBy ?? options.userId,
         ],
       );
+      if (!result.rows.length) {
+        throw serviceError("User has no access to this workspace", CONNECTION_FORBIDDEN);
+      }
       return { connection: connectionFromRow(result.rows[0]), plaintextCredential };
     } catch (error) {
       const collision =
@@ -336,7 +363,7 @@ async function createConnection(options) {
 
 async function getConnection({ client, workspaceId, connectionId }) {
   const result = await (client || pool).query(
-    `SELECT ${SAFE_SELECT_FIELDS} FROM operator_connections
+    `SELECT ${CONNECTION_VIEW_FIELDS} FROM operator_connections
       WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
     [workspaceId, connectionId],
   );
@@ -351,7 +378,7 @@ async function listConnections({ client, workspaceId, userId = null }) {
     userClause = " AND user_id = $2";
   }
   const result = await (client || pool).query(
-    `SELECT ${SAFE_SELECT_FIELDS} FROM operator_connections
+    `SELECT ${CONNECTION_VIEW_FIELDS} FROM operator_connections
       WHERE workspace_id = $1${userClause}
       ORDER BY created_at DESC, id ASC`,
     params,
@@ -372,9 +399,10 @@ async function cancelUndispatchedJobs(db, { workspaceId, connectionId }) {
       WHERE workspace_id = $1
         AND requested_by_connection_id = $2
         AND status IN ('pending_approval', 'approved', 'pending')
-      RETURNING id`,
+      RETURNING workspace_id, id AS job_id`,
     [workspaceId, connectionId],
   );
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(db, result.rows);
   return result.rowCount || 0;
 }
 
@@ -382,7 +410,21 @@ async function cancelUndispatchedJobs(db, { workspaceId, connectionId }) {
 // authentication takes before authorizing a request, so once this commits no
 // later request can authenticate (ADR-0017).
 async function revokeConnection({ client, workspaceId, connectionId, revokedBy = null }) {
-  const db = client || pool;
+  if (!client || client === pool) {
+    const tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      const result = await revokeConnection({ client: tx, workspaceId, connectionId, revokedBy });
+      await tx.query("COMMIT");
+      return result;
+    } catch (error) {
+      await tx.query("ROLLBACK");
+      throw error;
+    } finally {
+      tx.release();
+    }
+  }
+  const db = client;
   const result = await db.query(
     `UPDATE operator_connections
         SET status = 'revoked', revoked_at = NOW(), revoked_by = $3, updated_at = NOW()

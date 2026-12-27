@@ -164,7 +164,7 @@ func TestBaseAndDeltaCRL(t *testing.T) {
 				return nil, nil
 			}
 		}
-		got, _ := checkCRL(context.Background(), observed, issuer, []string{"http://ca.test"}, nil, now, fetch)
+		got, _ := checkCRL(context.Background(), observed, issuer, []string{"http://ca.test"}, nil, now, fetch, nil)
 		if got != "revoked" {
 			t.Fatalf("discovery returned %q", got)
 		}

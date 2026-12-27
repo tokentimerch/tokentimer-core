@@ -79,6 +79,14 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
   assert.ok(!acmeScratch || !historicalSupportingOnly);
   const prefix = acmeScratch ? "certops-acme-" : historicalSupportingOnly ? "certops-historical-supporting-" : PREFIX;
   const name = prefix + crypto.randomBytes(8).toString("hex");
+  const root = createProtectedDirectory(powershell, installer, name,
+    acmeScratch ? "($env:SystemDrive + '\\')" : "(Get-NativeProgramFiles)");
+  return { root, identity: identity(root), historicalSupportingOnly, ...(acmeScratch ? { acmeScratch: true } : {}) };
+}
+
+// Creates a new folder with the access rules that the installer requires.
+// `parent` is a PowerShell expression written in this repository.
+function createProtectedDirectory(powershell, installer, name, parent = "(Get-NativeProgramFiles)") {
   const encode = (value) => Buffer.from(value, "utf8").toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
@@ -95,7 +103,7 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
     "$script:SystemSid = 'S-1-5-18'",
     "$script:AdministratorsSid = 'S-1-5-32-544'",
     "$script:TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'",
-    acmeScratch ? "$root = Join-Path ($env:SystemDrive + '\\') $name" : "$root = Join-Path (Get-NativeProgramFiles) $name",
+    "$root = Join-Path " + parent + " $name",
     "Assert-TrustedInstallAncestors -Path $root",
     "$security = [Security.AccessControl.DirectorySecurity]::new()",
     "$security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')",
@@ -106,7 +114,7 @@ function createProtectedOwnedRoot(powershell, installer, historicalSupportingOnl
   const root = JSON.parse(powershell(script));
   assert.ok(path.isAbsolute(root) && path.basename(root) === name && fs.lstatSync(root).isDirectory(),
     "Protected install fixture root must match the issued name");
-  return { root, identity: identity(root), historicalSupportingOnly, ...(acmeScratch ? { acmeScratch: true } : {}) };
+  return root;
 }
 
 function stageQualificationNode(root, source = process.execPath) {
@@ -413,6 +421,7 @@ module.exports = {
   REQUIRED_SOURCES,
   createOwnedRoot,
   createProtectedOwnedRoot,
+  createProtectedDirectory,
   stageQualificationNode,
   qualificationNodeEnvironment,
   spawnProtectedTestNode,

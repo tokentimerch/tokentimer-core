@@ -10,10 +10,12 @@
 //   requireOperatorConnection per-route guard. Authenticates the credential,
 //                             resolves live authority, enforces the scope and
 //                             sets req.operator. It never sets req.user,
-//                             req.isWorkerCall or a session.
+//                             req.isWorkerCall or a session. Successful
+//                             reads are audited here, so no read route can omit it.
 
 const { CONNECTION_CREDENTIAL, authenticateCredential, recordUse } = require("../services/operator/connections");
 const { GRANT_CREDENTIAL } = require("../services/operator/enrollments");
+const { recordSuccessfulRead } = require("../services/operator/activity");
 const { hasAtLeastRole } = require("../services/rbac");
 
 const OPERATOR_UNAUTHORIZED = "OPERATOR_CONNECTION_UNAUTHORIZED";
@@ -127,6 +129,7 @@ function requireOperatorConnection(options = {}) {
   const requiredScope = options.scope;
   const authenticate = options.authenticateCredential || authenticateCredential;
   const touch = options.recordUse || recordUse;
+  const auditRead = options.recordSuccessfulRead || recordSuccessfulRead;
   if (typeof requiredScope !== "string" || !requiredScope.startsWith("mcp:")) {
     throw new Error("requireOperatorConnection needs a scope");
   }
@@ -179,6 +182,13 @@ function requireOperatorConnection(options = {}) {
       expiresAt: connection.expiresAt,
     });
     await touch({ client: options.client, connectionId: connection.id });
+    // Express answers HEAD through the GET routes.
+    if (req.method === "GET" || req.method === "HEAD") {
+      // The credential family is all the API can prove: the local adapter holds
+      // a connection credential, but another client could present one too.
+      const transport = bearer.raw.startsWith("ttopm_") ? "oauth" : "connection_credential";
+      auditRead({ req, res, next, operator: req.operator, transport });
+    }
     return next();
   };
 }

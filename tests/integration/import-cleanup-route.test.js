@@ -89,14 +89,14 @@ describe("Import cleanup contract at the HTTP route layer", function () {
     return res.rows.length > 0;
   }
 
-  async function makeCompleteScan(provider, kind) {
+  async function makeCompleteScan(provider, kind, scope = {}) {
     const instance = `${provider}-route-${crypto.randomUUID()}.example.com`;
     return persistScan({
       workspaceId,
       provider,
       identityContext: { host: instance, address: instance, ownerKey: instance },
       items: [],
-      subScopes: [{ sourceKind: kind, dimensions: {}, complete: true }],
+      subScopes: [{ sourceKind: kind, dimensions: {}, complete: true, ...scope }],
     }).then((scan) => ({ scan, instance }));
   }
 
@@ -136,7 +136,11 @@ describe("Import cleanup contract at the HTTP route layer", function () {
   });
 
   it("normalizes a nested snake_case cleanup.scan_id as a defense-in-depth fallback", async () => {
-    const { scan, instance } = await makeCompleteScan("gitlab", "gitlab-pat");
+    // Without proof that the scan saw every personal access token, cleanup keeps them.
+    const { scan, instance } = await makeCompleteScan("gitlab", "gitlab-pat", {
+      dimensions: { gitLabPatCoverage: "all" },
+      gitLabPatCleanupVerified: true,
+    });
     const obsolete = await createProvenanceToken({
       name: "route-gitlab-pat-gone",
       provider: "gitlab",

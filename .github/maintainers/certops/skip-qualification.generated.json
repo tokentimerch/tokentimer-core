@@ -393,7 +393,7 @@
     {
       "id": "a0b75f0de8c699728470",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 241,
+      "line": 243,
       "name": "tracks install-agent.sh as executable in git (mode 100755)",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -402,7 +402,7 @@
     {
       "id": "efaa1f1fb388b4cd75cb",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 250,
+      "line": 252,
       "name": "assertExecutableEntries rejects a tarball whose installer lost the exec bit",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
@@ -626,7 +626,7 @@
     {
       "id": "9dd82ec990cd4e0a09af",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 278,
+      "line": 298,
       "name": "POSIX hook executes non-executable archive bytes with spaces and quotes in the path",
       "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -635,7 +635,7 @@
     {
       "id": "cc33ada98dd841a0d39e",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 796,
+      "line": 816,
       "name": "acme.sh wrapper uses the explicit runtime and never falls back to PATH",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -653,7 +653,7 @@
     {
       "id": "b124fed978bfca4e5929",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 121,
+      "line": 153,
       "name": "sets 0700 permissions on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -662,7 +662,7 @@
     {
       "id": "4443e1b95b878ac655ef",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 129,
+      "line": 161,
       "name": "re-asserts 0700 on every call even if the mode was loosened",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -671,7 +671,7 @@
     {
       "id": "2ec788ee4658745189f6",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 139,
+      "line": 171,
       "name": "applies a real restricted ACL on win32",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -680,7 +680,7 @@
     {
       "id": "017e77b2a801d3b57158",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 148,
+      "line": 180,
       "name": "re-asserts the ACL when a foreign principal was granted (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -689,7 +689,7 @@
     {
       "id": "e07001c77de2dff352de",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 946,
+      "line": 978,
       "name": "sets 0600 permissions on the pin file on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -698,7 +698,7 @@
     {
       "id": "6a16090525b89563bfa8",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1043,
+      "line": 1075,
       "name": "refuses to write the pin through a symlink",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -707,7 +707,7 @@
     {
       "id": "233bad7dd1a7f4d86a79",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1090,
+      "line": 1122,
       "name": "keeps administrator access on config but not on credential files after restart (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -716,7 +716,7 @@
     {
       "id": "696063d6c7c3db3cd321",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1159,
+      "line": 1191,
       "name": "sets 0600 permissions on the credential file on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -725,7 +725,7 @@
     {
       "id": "6a8c836d194d58bc67a1",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1219,
+      "line": 1251,
       "name": "refuses a credential file whose ACL grants Everyone (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -734,7 +734,7 @@
     {
       "id": "26d15b9d61c8363804da",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1234,
+      "line": 1266,
       "name": "refuses a credential file owned by an untrusted principal (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -743,7 +743,7 @@
     {
       "id": "8471cea230602a13649a",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1247,
+      "line": 1279,
       "name": "refuses a credential file owned by an untrusted principal (win32)",
       "environment": "windows-elevated",
       "workflowJob": "windows_agent_quality"
@@ -751,7 +751,7 @@
     {
       "id": "71960d4bf81cfcd3b72d",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1561,
+      "line": 1593,
       "name": "refuses a group/other-readable credentials file (POSIX)",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -760,7 +760,7 @@
     {
       "id": "89718a196c2cd623d00b",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1571,
+      "line": 1603,
       "name": "refuses a credentials file whose ACL grants Everyone (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -769,7 +769,7 @@
     {
       "id": "15c2a6408c06ba8e2881",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1582,
+      "line": 1614,
       "name": "accepts a credentials file restricted to the agent and SYSTEM (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -778,7 +778,7 @@
     {
       "id": "aec95d935c2d72099563",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1658,
+      "line": 1690,
       "name": "refuses a group/other-readable credentials file (POSIX)",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -787,7 +787,7 @@
     {
       "id": "309e94af8489aeb639e9",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1670,
+      "line": 1702,
       "name": "refuses an ACL granting Everyone and never falls back to a skip (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -796,7 +796,7 @@
     {
       "id": "cf415b4fb7e50fb17958",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1683,
+      "line": 1715,
       "name": "fails closed when the ACL cannot be inspected at all (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -931,7 +931,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4583,
+      "line": 4601,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -953,6 +953,15 @@
       "name": "pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch",
       "reason": "prerequisite",
       "environment": "openssl-fixtures",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "b048055e982c5d0a9ed1",
+      "file": "packages/agent/src/issuers/certbot-account.test.js",
+      "line": 16,
+      "name": "first issuance maps local account without certificate ID and creates a proven receipt",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },
     {
@@ -1129,6 +1138,105 @@
       "line": 144,
       "name": "writes the store file with 0600 permissions on non-win32",
       "kind": "it(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "5040988b1d66e7f19376",
+      "file": "packages/agent/src/revocation/issuer-helper.test.js",
+      "line": 11,
+      "name": "helper gate, claim loss, and duplicate gate fail closed",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "c5cf1ebe9c0010318bd1",
+      "file": "packages/agent/src/revocation/issuer-helper.test.js",
+      "line": 77,
+      "name": "helper re-authorization is bounded and each POST needs a live claim",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "7049c9603b5bf4f22a42",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 29,
+      "name": "crash after durable intent never sends again",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "0656a31980e936c7cb01",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 46,
+      "name": "marker fences concurrent calls and later retries",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "34f3a3ee1e2c453cfb08",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 62,
+      "name": "journal refuses a group-accessible state directory",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "3c0da5860273507ff105",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 85,
+      "name": "pre-send failure archives the fence and a new job may send",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "0258baf417b1e460becc",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 100,
+      "name": "CA rejection archives the fence and the same job never resends",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "cdd62a4ee77343a856b0",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 111,
+      "name": "a live file is a fence even when the claim is lost or the file is unreadable",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "3ad1c79c0619ab2ddb0f",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 124,
+      "name": "a failed archive rename leaves the leaf closed",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "677b9fb74ea3c585f7e7",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 136,
+      "name": "a claim lost before send is archived as refused and invalid job IDs create nothing",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "4878b5967f98b04ab69d",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 150,
+      "name": "an unsafe account directory is refused before the journal is written",
+      "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },
@@ -2224,7 +2332,7 @@
     {
       "id": "22201f4e045161486b0e",
       "file": "tests/postgres/material-reconciliation.test.js",
-      "line": 774,
+      "line": 847,
       "name": "real login approval and Linux agent inspect installed legacy evidence through lost-ack recovery",
       "kind": "test(..., { skip }) option-object",
       "environment": "core-material-reconciliation",

@@ -93,7 +93,9 @@ For API clients, see the [authentication and membership API](authentication/api.
 
 ## Workspace automation tokens
 
-As a workspace manager or owner, open **Workspaces**, select the workspace, and choose **Manage automation tokens**. **Run provider scans** and **Import scan results** are selected by default; keep only the scopes your job needs. Leave **Delete obsolete items when requested** unchecked unless the job needs cleanup. **Expires in (days)** defaults to 90 and accepts 1 to 365. **Track expiry in Tokens inventory** is on by default and saves an expiry record, not the secret.
+As a workspace manager or owner, open **Workspaces**, select the workspace, and choose **Manage automation tokens**. **Run provider scans** and **Import scan results** are selected by default; keep only the scopes your job needs. Leave **Delete obsolete items when requested** unchecked unless the job needs cleanup. **Expires in (days)** defaults to 90 and accepts 1 to 365. **Track expiry in Tokens inventory** is on by default. The record stays in this workspace and follows its expiry alert settings. Revoking the token removes the record.
+
+To rotate a token, create a replacement with the required scopes, update your secret store and confirm a successful run before revoking the old token. Check any pending renewals first. A replacement cannot read the old token’s requests.
 
 After you select **Create token**, copy the `ttauto_` secret to your secret store before selecting **Done**. It cannot be shown again. If creation was not confirmed, select **Refresh token list**. If the new token is listed but you did not receive its secret, select **Revoke**, then **Confirm revoke**, and create a replacement. Any workspace manager can revoke it, even after the creator leaves.
 

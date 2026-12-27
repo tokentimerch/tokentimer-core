@@ -341,6 +341,20 @@ describe(
       await pool.end();
     });
 
+    for (const [dateSource, label] of [
+      ["updated_time", "KV version created"],
+      ["custom_metadata.last_rotated_at", "Last recorded rotation"],
+    ]) {
+      it("labels the rotation source in PagerDuty as " + label, async () => {
+        await pool.query("UPDATE tokens SET source_dimensions=$2 WHERE id=$1", [
+          tokenId, { kvDeadline: "rotation_policy", kvRotation: { dateSource } },
+        ]);
+        await trigger();
+        assert.ok(events.at(-1).body.payload.summary.includes(label));
+        assert.ok(!events.at(-1).body.payload.summary.includes(dateSource));
+      });
+    }
+
     it("renames a webhook atomically without losing group routing or incident correlation", async () => {
       const { incident } = await trigger();
       await request(app).post(`/api/v1/workspaces/${workspaceId}/webhooks/rename`)
@@ -1622,6 +1636,45 @@ describe(
         "later thresholds preserve the existing incident and ACK",
       );
       assert.equal((await incidentRows()).length, 2);
+    });
+
+    it("resolves an incident of the default group after the asset's own group is repaired", async () => {
+      const other = { ...pd, name: "other", routingKey: keyB };
+      const team = { id: "team", name: "Team", webhook_names: [] };
+      await settings([pd, other], [group, team]);
+      await pool.query(
+        "INSERT INTO token_contact_groups(workspace_id,token_id,contact_group_id) VALUES ($1,$2,'team')",
+        [workspaceId, tokenId],
+      );
+      await queue();
+      await runWorker();
+      assert.deepEqual(
+        events.map((event) => event.body.routing_key),
+        [keyA],
+      );
+      await settings(
+        [pd, other],
+        [group, { ...team, webhook_names: ["other"] }],
+      );
+      const response = await request(app)
+        .put(`/api/tokens/${tokenId}`)
+        .send({ expiresAt: day(180) });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      await runWorker();
+      await due();
+      await runWorker();
+      assert.deepEqual(
+        events.map(({ body }) => [body.event_action, body.routing_key]),
+        [
+          ["trigger", keyA],
+          ["resolve", keyA],
+        ],
+      );
+      assert.equal(events[0].body.dedup_key, events[1].body.dedup_key);
+      assert.deepEqual(
+        (await incidentRows()).map((row) => row.state),
+        ["resolved"],
+      );
     });
 
     it("correlates trigger, PagerDuty-side ACK, manual API renewal and one resolve on an empty queue", async () => {
