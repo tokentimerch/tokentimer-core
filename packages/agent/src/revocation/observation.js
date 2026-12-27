@@ -30,7 +30,17 @@ async function selectChecker(config, { load = loadTrustMaterial, check = checkOb
   // operator removes all permitted responder origins.
   if (!config.allowedOrigins?.length) return localOnly("not_configured", readConfiguredIntermediates(config));
   let material;
-  try { material = await load(config); } catch (_) { return async (certificate) => ({ verdict: "unknown", chainStatus: "unknown", detail: "local trust material unavailable", reason: "chain_unavailable", ...(await inspect({ ...certificate, intermediates: certificate.intermediateCertificates || [], allowedOrigins: config.allowedOrigins }) || {}) }); }
+  try {
+    material = await load(config);
+  } catch (error) {
+    const limited = error?.code === "CERTOPS_TRUST_LIMITS_EXCEEDED";
+    return async (certificate) => ({
+      verdict: "unknown", chainStatus: "unknown",
+      detail: limited ? "local trust material exceeds limits" : "local trust material unavailable",
+      reason: limited ? "trust_limits_exceeded" : "chain_unavailable",
+      ...(await inspect({ ...certificate, intermediates: certificate.intermediateCertificates || [], allowedOrigins: config.allowedOrigins }) || {}),
+    });
+  }
   return (certificate) => check({ ...certificate, roots: material.roots, intermediates: [...material.intermediates, ...(certificate.intermediateCertificates || [])], systemRoots: material.systemRoots || [], systemIntermediates: material.systemIntermediates || [], deniedFingerprints: material.deniedFingerprints || [], allowedOrigins: config.allowedOrigins });
 }
 

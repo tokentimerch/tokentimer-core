@@ -23,6 +23,7 @@ import {
 import { planRevocationChange } from '../../src/components/certops/revocationOriginsPlan.js';
 import {
   agentCheckCommandFor,
+  parseRevocationOrigins,
   agentConfigCopyCommandFor,
   agentConfigPathFor,
   agentConfigRestoreCommandFor,
@@ -321,6 +322,112 @@ describe('RevocationOriginsPanel', () => {
     expect(screen.getByTestId('revocation-change').textContent).toContain(
       'Keep 2 other approved addresses'
     );
+  });
+
+  it.each([false, true])(
+    'keeps the draft when a changed address disappears, previously approved %s',
+    async previous => {
+      const start = agent({
+        monitoring: 'enabled',
+        approvedOriginCount: previous ? 1 : 0,
+        origins: [origin({ approval: previous ? 'approved' : 'not_approved' })],
+      });
+      answer(start);
+      show(<RevocationOriginsPanel workspaceId='w1' />);
+      fireEvent.click(
+        await screen.findByRole('checkbox', { name: /crl\.internal/ })
+      );
+      const wanted = block();
+      answer({ ...start, origins: [], reportedAt: '2026-01-01T00:10:00Z' });
+      refresh();
+      await screen.findByText('The agent could not confirm this change');
+      expect(block()).toEqual(wanted);
+      expect(screen.queryByText('The agent applied this change')).toBeNull();
+      answer({
+        ...start,
+        approvedOriginCount: previous ? 0 : 1,
+        origins: [origin({ approval: previous ? 'not_approved' : 'approved' })],
+        reportedAt: '2026-01-01T00:20:00Z',
+      });
+      refresh();
+      await screen.findByText('The agent applied this change');
+      expect(screen.queryByTestId('revocation-change')).toBeNull();
+    }
+  );
+
+  it('does not paste an older approval when agent reports disagree', async () => {
+    answer(
+      agent({
+        monitoring: 'enabled',
+        approvedOriginCount: 1,
+        origins: [
+          origin({ approval: 'approved' }),
+          origin({ origin: OTHER, approval: 'approved' }),
+        ],
+      })
+    );
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    await screen.findByText(/more approved addresses/);
+    expect(screen.queryByTestId('revocation-change')).toBeNull();
+  });
+
+  it('does not accept confirmation from a partial report', async () => {
+    answer(agent());
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    fireEvent.click(
+      await screen.findByRole('checkbox', { name: /crl\.internal/ })
+    );
+    get.mockResolvedValueOnce({
+      data: {
+        items: [
+          agent({
+            monitoring: 'enabled',
+            approvedOriginCount: 1,
+            origins: [origin({ approval: 'approved' })],
+            reportedAt: '2026-01-01T00:10:00Z',
+          }),
+        ],
+        truncated: true,
+      },
+    });
+    refresh();
+    await screen.findByText(/partial list/);
+    expect(screen.queryByText('The agent applied this change')).toBeNull();
+    expect(
+      screen.getByRole('checkbox', { name: /crl\.internal/ }).disabled
+    ).toBe(true);
+    answer(agent({ reportedAt: '2026-01-01T00:11:00Z' }));
+    refresh();
+    await screen.findByText(/without all of this change/);
+    expect(block().observedRevocation.allowedOrigins).toEqual([ORIGIN]);
+  });
+
+  it('does not present a truncated report as a complete scan', async () => {
+    get.mockResolvedValueOnce({
+      data: { items: [agent({ origins: [] })], truncated: true },
+    });
+    show(<RevocationOriginsPanel workspaceId='w1' />);
+    await screen.findByText(/partial list/);
+    expect(screen.queryByText(/No certificate on this agent/)).toBeNull();
+  });
+
+  it('explains that a CA can be reported through a certificate it issued', async () => {
+    answer();
+    show(
+      <RevocationOriginsPanel
+        workspaceId='w1'
+        fingerprintSha256={FINGERPRINT}
+      />
+    );
+    await screen.findByText(/certificate it issued/);
+  });
+
+  it('normalizes equivalent addresses before preparing an onboarding config', () => {
+    expect(
+      parseRevocationOrigins(
+        'https://PKI.example.test:443/ https://pki.example.test'
+      )
+    ).toEqual({ ok: true, origins: ['https://pki.example.test'] });
   });
 
   it('says when a certificate has no address', async () => {

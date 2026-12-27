@@ -940,6 +940,13 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
   assert.equal(await registry.getProvider(pool, slug), null);
   assert.equal((await pool.query("SELECT is_admin FROM users WHERE id = 4")).rows[0].is_admin, false);
   assert.deepEqual((await pool.query(
+    `SELECT e.actor_user_id, e.target_id, e.metadata, e.xmin = u.xmin AS same_transaction
+       FROM audit_events e JOIN users u ON u.id = e.subject_user_id
+      WHERE e.action = 'SYSTEM_ADMIN_CHANGED' AND u.id = 4`)).rows, [{
+    actor_user_id: 1, target_id: 4, same_transaction: true,
+    metadata: { is_admin: false, workspaces_removed: 1, workspaces_lowered: 1, workspaces_to_review: 0 },
+  }]);
+  assert.deepEqual((await pool.query(
     "SELECT workspace_id, role, source, source_provider_slug FROM workspace_memberships WHERE user_id = 4 ORDER BY workspace_id")).rows,
   [workspace, raisedWorkspace].sort().map((id) => ({ workspace_id: id, role: "viewer", source: "manual", source_provider_slug: null })));
   // The person they invited keeps their access.
@@ -949,6 +956,19 @@ it("previews and retires an in-use provider with explicit cleanup and an indepen
   assert.equal((await pool.query(
     "SELECT actor_user_id FROM audit_events WHERE action = 'MEMBER_REMOVED' AND workspace_id = $1", [createdWorkspace])).rows[0].actor_user_id, 1);
   assert.equal((await pool.query("SELECT 1 FROM sso_deleted_external_identities_archive WHERE provider_slug = $1 AND deleted_by = 1", [slug])).rowCount, 1);
+});
+
+it("does not report a lost role when another provider still grants it", async () => {
+  const slug = "temporary-grant";
+  const retained = "retained-grant";
+  await registry.createProvider(pool, { type: "oidc", slug, config: oidc });
+  await registry.createProvider(pool, { type: "oidc", slug: retained, config: oidc });
+  await pool.query("INSERT INTO users (id, is_admin, auth_method, email) VALUES (74, TRUE, 'sso', 'retained@example.test')");
+  await pool.query("INSERT INTO sso_system_admin_grants (user_id, provider_slug) VALUES (74, $1), (74, $2)", [slug, retained]);
+  await registry.deleteProvider(pool, slug, { userId: 1, confirmRetirement: true });
+  assert.equal((await pool.query("SELECT is_admin FROM users WHERE id = 74")).rows[0].is_admin, true);
+  assert.equal((await pool.query(
+    "SELECT 1 FROM audit_events WHERE action = 'SYSTEM_ADMIN_CHANGED' AND subject_user_id = 74")).rowCount, 0);
 });
 
 it("retires a provider while one of its system admins signs in", async () => {

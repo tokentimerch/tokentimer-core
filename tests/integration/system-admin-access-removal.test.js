@@ -73,6 +73,14 @@ describe("Workspace access after system admin removal", () => {
     person = await TestUtils.createVerifiedTestUser();
   });
 
+  it("rejects malformed and out-of-range user IDs before changing a role", async () => {
+    for (const id of [`${person.id}abc`, "0", "-1", "2147483648", "99999999999"]) {
+      await request(BASE).patch(`/api/admin/users/${id}/system-admin`)
+        .set("Cookie", adminCookie).send({ is_admin: true }).expect(400);
+    }
+    expect(await auditEvents("SYSTEM_ADMIN_CHANGED")).to.deep.equal([]);
+  });
+
   it("removes created access, restores viewers and leaves other memberships alone", async () => {
     const added = await createWorkspace();
     const viewer = await createWorkspace([[person, "viewer"]]);
@@ -87,6 +95,13 @@ describe("Workspace access after system admin removal", () => {
     }
     const removal = await setSystemAdmin(person, false);
 
+    const event = await TestUtils.execQuery(
+      `SELECT a.xmin = u.xmin AS same_transaction FROM users u
+       JOIN audit_events a ON a.subject_user_id = u.id
+       WHERE u.id = $1 AND a.action = 'SYSTEM_ADMIN_CHANGED' AND a.metadata->>'is_admin' = 'false'`,
+      [person.id],
+    );
+    expect(event.rows).to.deep.equal([{ same_transaction: true }]);
     expect(removal.body.manager_access_to_review.map((item) => item.workspace_id)).to.deep.equal([manager]);
     expect(await roleIn(added)).to.equal(null);
     expect(await roleIn(viewer)).to.equal("viewer");
@@ -251,6 +266,26 @@ describe("Workspace access after system admin removal", () => {
 
     await setSystemAdmin(person, false);
     for (const id of [added, raised]) expect(await roleIn(id)).to.equal("admin");
+  });
+
+  it("distinguishes removed invitations from grants that still explain manager access", async () => {
+    const ids = [];
+    for (const grant of ["MEMBER_INVITED_OR_UPDATED", "WORKSPACE_MEMBERSHIP_ACCEPTED"]) {
+      const id = await createWorkspace([[person, "workspace_manager"]]);
+      ids.push(id);
+      await TestUtils.execQuery(
+        `INSERT INTO audit_events (actor_user_id, subject_user_id, action, workspace_id, metadata)
+         VALUES ($1, $2, $3, $4, '{"role":"workspace_manager"}'),
+                ($5, $2, 'MEMBER_REMOVED', $4, '{"removed_role":"workspace_manager"}')`,
+        [grant === "WORKSPACE_MEMBERSHIP_ACCEPTED" ? person.id : owner.id, person.id, grant, id, owner.id],
+      );
+    }
+    await setSystemAdmin(person, true);
+    const removal = await setSystemAdmin(person, false);
+    expect(removal.body.manager_access_to_review.map((item) => item.workspace_id)).to.have.members(ids);
+    const entry = (await runReport(pool)).former_system_admins.find((item) => item.user_id === person.id);
+    expect(entry.workspaces.map((item) => item.workspace_id)).to.have.members(ids);
+    for (const id of ids) expect(await roleIn(id)).to.equal("workspace_manager");
   });
 
   it("keeps and reports access of unknown origin", async () => {

@@ -39,7 +39,7 @@ const CURRENT = `
    WHERE scanned.revision IS NOT DISTINCT FROM scanned.latest_revision`;
 
 const LATEST = `
-  SELECT DISTINCT ON (agent_id) agent_id, result, seen_at FROM scan
+  SELECT DISTINCT ON (agent_id) agent_id, result, seen_at, revision FROM scan
    ORDER BY agent_id, revision DESC NULLS LAST, seen_at DESC NULLS LAST, id DESC`;
 
 // A source without certificates any more is not scanned again. Its results are
@@ -84,7 +84,8 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
   const { rows: origins } = await client.query(
     `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST}),
      advertised AS (
-       SELECT scan.agent_id, scan.fingerprint, scan.seen_at, scan.revision, entry
+       SELECT scan.agent_id, scan.fingerprint, scan.seen_at, scan.revision,
+              scan.revision IS NOT DISTINCT FROM latest.revision AS current_scan, entry
          FROM ${PRESENT_POLICY}
         CROSS JOIN LATERAL jsonb_array_elements(
            CASE WHEN jsonb_typeof(scan.result->'diagnostics'->'endpoints') = 'array'
@@ -92,6 +93,7 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
         WHERE scan.agent_id = ANY($3::text[]) AND entry->>'origin' IS NOT NULL)
      SELECT agent_id, entry->>'origin' AS origin,
             (array_agg(entry->>'approval' ORDER BY revision DESC NULLS LAST, seen_at DESC NULLS LAST))[1] AS approval,
+            bool_or(current_scan) AS current_scan,
             array_agg(DISTINCT entry->>'kind') AS kinds,
             (array_agg(DISTINCT entry->>'ca') FILTER (WHERE entry->>'ca' IS NOT NULL))[1:10] AS cas,
             array_agg(DISTINCT entry->>'outcome') AS outcomes,
@@ -106,15 +108,26 @@ async function listRevocationOrigins({ client = pool, workspaceId, fingerprintSh
   if (fingerprint) {
     ({ rows: certificateRows } = await client.query(
       `WITH observed AS (${OBSERVED}), scan AS (${CURRENT}), latest AS (${LATEST})
-       SELECT DISTINCT ON (scan.agent_id) scan.agent_id, scan.result FROM ${PRESENT_POLICY}
+       SELECT DISTINCT ON (scan.agent_id) scan.agent_id, scan.result,
+              scan.revision IS NOT DISTINCT FROM latest.revision AS current_scan FROM ${PRESENT_POLICY}
         WHERE scan.fingerprint = $2 AND scan.agent_id = ANY($3::text[])
         ORDER BY scan.agent_id, scan.revision DESC NULLS LAST, scan.seen_at DESC NULLS LAST, scan.id DESC`,
       [workspaceId, fingerprint, ids],
     ));
   }
-  const certificates = new Map(certificateRows.map((row) => [row.agent_id, row.result?.diagnostics]));
+  // A silent source can still show an old approval after a one-for-one change.
+  // If both sources together exceed the reported count, only the latest scan
+  // can describe the current policy. Unlisted approvals stay in the local file.
+  const approved = new Map();
+  for (const row of origins) {
+    if (row.approval === "approved") approved.set(row.agent_id, (approved.get(row.agent_id) || 0) + 1);
+  }
+  const conflicting = new Set(listed.filter((agent) => Number.isInteger(agent.approved_origin_count)
+    && approved.get(agent.agent_id) > agent.approved_origin_count).map((agent) => agent.agent_id));
+  const current = (row) => row.current_scan || !conflicting.has(row.agent_id);
+  const certificates = new Map(certificateRows.filter(current).map((row) => [row.agent_id, row.result?.diagnostics]));
   const byAgent = new Map(ids.map((id) => [id, []]));
-  for (const row of origins.slice(0, MAX_ORIGINS)) {
+  for (const row of origins.slice(0, MAX_ORIGINS).filter(current)) {
     byAgent.get(row.agent_id).push({
       origin: row.origin, approval: row.approval, kinds: row.kinds, certificateAuthorities: row.cas || [],
       outcomes: row.outcomes, certificateCount: row.certificate_count,

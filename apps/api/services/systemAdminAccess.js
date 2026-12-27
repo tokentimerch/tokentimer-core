@@ -19,11 +19,11 @@ async function findManagerAccessWithoutRecordedGrant(db, { userId = null } = {})
        FROM workspace_memberships m
        JOIN users u ON u.id = m.user_id
        LEFT JOIN LATERAL (
-         SELECT a.metadata->>'role' AS role
+         SELECT CASE WHEN a.action <> 'MEMBER_REMOVED' THEN a.metadata->>'role' END AS role
            FROM audit_events a
           WHERE a.subject_user_id = m.user_id
             AND a.workspace_id = m.workspace_id
-            AND (a.action IN ('WORKSPACE_MEMBERSHIP_ACCEPTED', 'MEMBER_ROLE_CHANGED')
+            AND (a.action IN ('WORKSPACE_MEMBERSHIP_ACCEPTED', 'MEMBER_ROLE_CHANGED', 'MEMBER_REMOVED')
               -- An email invitation records the inviter as its subject.
               OR (a.action = 'MEMBER_INVITED_OR_UPDATED'
                 AND a.actor_user_id IS DISTINCT FROM a.subject_user_id))

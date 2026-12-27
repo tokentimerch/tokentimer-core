@@ -89,6 +89,51 @@ describe("operator enrollment grants on PostgreSQL", { concurrency: false }, () 
     await pool.end();
   });
 
+  for (const operation of ["creation", "redemption"]) {
+    it(`orders grant ${operation} after a concurrent account deletion`, async () => {
+      const userId = await createUser("departing");
+      await member(userId, workspaceId, "workspace_manager");
+      const { grant, plaintextGrant } = await grantFor({ userId });
+      const deletion = await pool.connect();
+      let pending;
+      try {
+        await deletion.query("BEGIN");
+        await deletion.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+        pending = (operation === "creation" ? grantFor({ userId }) : redeemInTransaction(plaintextGrant))
+          .then(() => "succeeded", (error) => error.code);
+        const pid = (await deletion.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        for (let attempt = 0; ; attempt++) {
+          const blocked = await pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid],
+          );
+          if (blocked.rowCount) break;
+          assert.ok(attempt < 100, "Enrollment must wait for the deleting transaction");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await deletion.query(
+          "SELECT 1 FROM operator_enrollment_grants WHERE id = $1 FOR UPDATE NOWAIT", [grant.id],
+        );
+        await deletion.query(
+          "UPDATE operator_enrollment_grants SET status = 'revoked', revoked_at = NOW(), revoked_by = $1 WHERE id = $2",
+          [userId, grant.id],
+        );
+        await deletion.query(
+          "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+          [userId, `deleted+${userId}@example.invalid`],
+        );
+        await deletion.query("DELETE FROM workspace_memberships WHERE user_id = $1", [userId]);
+        await deletion.query("COMMIT");
+        assert.equal(await pending, operation === "creation" ? connections.CONNECTION_FORBIDDEN : enrollments.ENROLLMENT_REVOKED);
+        const grants = await enrollments.listGrants({ workspaceId, userId });
+        assert.deepEqual(grants.map((row) => row.status), ["revoked"]);
+      } finally {
+        await deletion.query("ROLLBACK");
+        deletion.release();
+        await pending;
+      }
+    });
+  }
+
   describe("creating a grant", () => {
     it("stores only a hash, never the secret, and returns the secret once", async () => {
       const { grant, plaintextGrant } = await grantFor();

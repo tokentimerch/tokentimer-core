@@ -457,6 +457,7 @@ export function parseRevocationOrigins(value = '') {
     .split(/[\s,]+/)
     .filter(Boolean);
   if (origins.length > 128) return { ok: false };
+  const distinct = new Set();
   for (const origin of origins) {
     if (origin.length > 2048) return { ok: false };
     try {
@@ -470,11 +471,12 @@ export function parseRevocationOrigins(value = '') {
         url.pathname !== '/'
       )
         return { ok: false };
+      distinct.add(url.origin);
     } catch {
       return { ok: false };
     }
   }
-  return { ok: true, origins: [...new Set(origins)] };
+  return { ok: true, origins: [...distinct] };
 }
 
 export function buildObserveConfig({ os, directories = [] }) {

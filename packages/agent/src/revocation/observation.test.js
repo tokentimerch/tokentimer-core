@@ -116,3 +116,14 @@ test("unreadable local trust is explained and never treated as a check", async (
   });
   assert.deepEqual(await checker({}), { verdict: "unknown", chainStatus: "unknown", detail: "local trust material unavailable", reason: "chain_unavailable", approvedOriginCount: 1 });
 });
+
+test("an oversized trust store is reported without a network check", async () => {
+  const checker = await createScanChecker({ enabled: true, allowedOrigins: ["https://ca.test"] }, {
+    load() { throw Object.assign(new Error("over limit"), { code: "CERTOPS_TRUST_LIMITS_EXCEEDED" }); },
+    inspect() { return {}; },
+    check() { throw new Error("must not fetch"); },
+  });
+  const result = await checker({});
+  assert.equal(result.verdict, "unknown");
+  assert.equal(result.reason, "trust_limits_exceeded");
+});

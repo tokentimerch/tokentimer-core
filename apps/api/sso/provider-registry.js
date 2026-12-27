@@ -621,11 +621,24 @@ async function deleteProvider(pool, slug, opts = {}) {
     }
     if (dependencies.admin_grants_count > 0) {
       const { rows } = await client.query(
-        "DELETE FROM sso_system_admin_grants WHERE provider_slug = $1 RETURNING user_id",
+        `DELETE FROM sso_system_admin_grants g USING users u
+          WHERE g.provider_slug = $1 AND u.id = g.user_id
+          RETURNING g.user_id, u.is_admin AS was_admin`,
         [slug],
       );
       for (const grant of rows) {
-        await recomputeSystemAdmin(client, grant.user_id, { actorUserId: userId ?? null });
+        const updated = await recomputeSystemAdmin(client, grant.user_id, { actorUserId: userId ?? null });
+        if (grant.was_admin && updated?.is_admin === false) {
+          await writeAudit({
+            client,
+            actorUserId: userId ?? null,
+            subjectUserId: grant.user_id,
+            action: "SYSTEM_ADMIN_CHANGED",
+            targetType: "user",
+            targetId: grant.user_id,
+            metadata: { is_admin: false, ...updated.workspaceAccess },
+          });
+        }
       }
       // The retiring provider cannot be the source of the recovery account's admin rights.
       await requireLocalAdmin(client);
