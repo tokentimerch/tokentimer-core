@@ -7914,6 +7914,13 @@ paths:
                 properties:
                   weekly_digest_day:
                     $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
+                  contact_groups:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkspaceAlertContactGroup"
+                  default_contact_group_id:
+                    type: string
+                    nullable: true
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7937,6 +7944,15 @@ paths:
               properties:
                 weekly_digest_day:
                   $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
+                contact_groups:
+                  type: array
+                  description: Replaces the entire saved list when supplied. An existing empty group keeps its assignments. A new empty group is ignored. Omitting a saved group from this list removes its assignments. A blank name for an existing group fails the update.
+                  items:
+                    $ref: "#/components/schemas/WorkspaceAlertContactGroup"
+                default_contact_group_id:
+                  type: string
+                  nullable: true
+                  description: Accepts a saved group ID. Send this field by itself to change the default without editing groups. A null or unknown ID selects the first saved group with a contact or webhook, if any.
       responses:
         "200":
           description: Alert settings update result
@@ -19743,6 +19759,31 @@ components:
         expiresAt: "2027-12-31"
         created_at: "2026-03-13T18:00:00.000Z"
         updated_at: "2026-03-13T18:00:00.000Z"
+    WorkspaceAlertContactGroup:
+      type: object
+      required: [id, name]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        email_contact_ids:
+          type: array
+          items:
+            type: string
+        whatsapp_contact_ids:
+          type: array
+          items:
+            type: string
+        webhook_names:
+          type: array
+          items:
+            type: string
+        thresholds:
+          type: array
+          items:
+            type: integer
     WorkspaceWeeklyDigestDay:
       type: integer
       minimum: 1
