@@ -422,8 +422,26 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         )).rows[0].state;
         if (source === "token") {
           await pool.query("UPDATE operator_action_requests SET approval_expires_at=NOW()-INTERVAL '1 minute' WHERE job_id=$1", [job.id]);
-          const maintenance = require("../../apps/api/services/operator/requestMaintenance");
-          assert.equal(await run(client => maintenance.endLapsedWindows(client, workspaceId)), 1);
+          const worker = await import("../../apps/worker/src/certops-worker.js");
+          const env = Object.fromEntries(Object.values(worker.CERTOPS_SWEEP_CONFIG)
+            .map(({ enableEnv }) => [enableEnv, "false"]));
+          env.CERTOPS_SWEEP_OPERATOR_REQUESTS_ENABLED = "true";
+          const maintenance = await worker.runCertOpsMaintenance({
+            dbPool: pool,
+            env,
+            log: { info() {}, warn() {}, error() {} },
+            pushMetricsFn: async () => {},
+          });
+          assert.equal(maintenance.operatorRequestSweep.status, "success");
+          assert.deepEqual(maintenance.operatorRequestSweep.result, { lapsed: 1, orphaned: 0 });
+          const expiredRequest = await pool.query(
+            "SELECT state_override, state_reason FROM operator_action_requests WHERE job_id=$1",
+            [job.id],
+          );
+          assert.deepEqual(expiredRequest.rows[0], {
+            state_override: "expired",
+            state_reason: "approval_window_ended",
+          });
         } else {
           const withdrawn = await post(`/api/v1/operator/requests/${result.body.requestRecordId}/cancel`, {}, secret);
           assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));

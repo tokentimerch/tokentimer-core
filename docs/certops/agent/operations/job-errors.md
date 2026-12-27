@@ -29,6 +29,8 @@ jobs arrives as `policy.checked` items; execution steps report
   the installation, the historical job details identify the resolving job.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
+  If **Recover on original agent** is unavailable, preserve the agent journal,
+  original CA order and local key. Contact support before requesting a replacement.
 
 ## Dispatch and policy
 
@@ -73,6 +75,18 @@ jobs arrives as `policy.checked` items; execution steps report
   block (or `declaredTargetSelectors`); the control plane cannot override this.
 
 ## Delivery and service errors
+
+- **`could not verify the live endpoint` or `fingerprint mismatch`**: check the
+  service on the agent's configured verification host and port. A connection
+  refusal, timeout, TLS error or missing peer certificate means no fingerprint
+  was available. A mismatch means a different certificate was served.
+  `default site:` identifies the check without SNI. If the job shows a name
+  starting with `tokentimer-probe.` and the server requires a configured name,
+  use the exact hostname in the [deployment check](../execution.md#renewal-execution-chain).
+- **`could not read a valid certificate from the deployed file`**: check that
+  the agent can read the deployed PEM after reload. Check the rollback
+  evidence and [recover the job](../operations.md#recover-a-failed-job) before
+  retrying.
 
 - **`acme step failed` with "the command was killed (SIGKILL) before it
   finished"**: something stopped the ACME client, usually the memory limit of

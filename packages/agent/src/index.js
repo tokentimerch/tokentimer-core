@@ -6489,9 +6489,46 @@ async function runDeployReloadVerify({
 
   // Verify step: always fingerprint the deployed PEM; probe the live
   // endpoint only when the job provides a host (job.verifyHost).
+  async function failVerification(message, summary, fingerprintSha256) {
+    await reportStepEvidence(client, jobId, [
+      buildEvidenceItem({
+        eventType: "validation.failed",
+        observedAt: new Date().toISOString(),
+        fingerprintSha256,
+        summary,
+        metadata: [{ name: "step", value: "verify" }],
+      }),
+    ]);
+    const failedOutcome = {
+      status: "failed",
+      errorMessage: boundErrorMessage("verify step failed: " + message),
+      deployResult,
+    };
+    if (retainBackups === true) return failedOutcome;
+    const rollback = await rollbackAfterFailedTail({
+      job,
+      jobId,
+      policyEngine,
+      client,
+      deployResult,
+      failedStep: "verify",
+      log,
+    });
+    return { ...withRollbackNote(failedOutcome, rollback), deployResult };
+  }
+
   emitInfo(`job ${jobId}: verifying deployed certificate at ${certPath}`);
-  const deployedPem = fs.readFileSync(certPath, "utf8");
-  const fingerprint = computeCertificateFingerprint(deployedPem);
+  let deployedPem;
+  let fingerprint;
+  try {
+    deployedPem = fs.readFileSync(certPath, "utf8");
+    fingerprint = computeCertificateFingerprint(deployedPem);
+  } catch {
+    return failVerification(
+      "could not read a valid certificate from the deployed file",
+      `Deployed certificate verification failed for job ${jobId}: the deployed file is missing, unreadable or invalid.`,
+    );
+  }
   let verifySummary = `Verified deployed certificate fingerprint for job ${jobId}.`;
   if (typeof job.verifyHost === "string" && job.verifyHost.length > 0) {
     // Authorization gate: verifyHost/verifyPort are job-controlled and
@@ -6554,34 +6591,11 @@ async function runDeployReloadVerify({
       const message = probe.actualFingerprintSha256
         ? "live endpoint does not serve the deployed certificate"
         : "could not verify the live endpoint";
-      await reportStepEvidence(client, jobId, [
-        buildEvidenceItem({
-          eventType: "validation.failed",
-          observedAt: new Date().toISOString(),
-          fingerprintSha256: fingerprint,
-          summary: `Live endpoint verification failed for job ${jobId}: ${cause}.`,
-          metadata: [{ name: "step", value: "verify" }],
-        }),
-      ]);
-      const failedOutcome = {
-        status: "failed",
-        errorMessage: boundErrorMessage(
-          "verify step failed: " + message +
-            (servername ? ` for ${servername}` : "") + ` (${cause})`,
-        ),
-        deployResult,
-      };
-      if (retainBackups === true) return failedOutcome;
-      const rollback = await rollbackAfterFailedTail({
-        job,
-        jobId,
-        policyEngine,
-        client,
-        deployResult,
-        failedStep: "verify",
-        log,
-      });
-      return { ...withRollbackNote(failedOutcome, rollback), deployResult };
+      return failVerification(
+        message + (servername ? ` for ${servername}` : "") + ` (${cause})`,
+        `Live endpoint verification failed for job ${jobId}: ${cause}.`,
+        fingerprint,
+      );
     }
     verifySummary = `Verified deployed certificate fingerprint for job ${jobId} against live endpoint.`;
   }

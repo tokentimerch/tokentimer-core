@@ -63,6 +63,8 @@ async function collectReport(client) {
 async function runReport(database) {
   const client = await database.connect();
   let releaseError;
+  const onError = (error) => { releaseError = error; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '60s'");
@@ -73,6 +75,7 @@ async function runReport(database) {
     } catch (error) {
       releaseError = error;
     }
+    client.off("error", onError);
     client.release(releaseError);
   }
 }
