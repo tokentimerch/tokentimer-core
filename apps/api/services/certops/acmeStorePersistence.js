@@ -77,8 +77,8 @@ async function cancelUnstartedAcmeStoreEnrollmentTx({ client, workspaceId, jobId
   return closed === 1;
 }
 
-// Bulk cancellations and old queues have no live claim lock or operator
-// decision about prior attempts. Only release orders with no claim history.
+// Bulk cancellations may only release orders with evidence that the agent
+// never had authority to start. A queued job alone does not prove that.
 function releaseUnclaimedAcmeStoreEnrollmentsTx(client, jobs) {
   if (!jobs.length) return 0;
   return closeUnstartedEnrollments(client, jobs, true);
@@ -86,6 +86,8 @@ function releaseUnclaimedAcmeStoreEnrollmentsTx(client, jobs) {
 
 async function closeUnstartedEnrollments(client, jobs, requireUnclaimed) {
   transaction(client);
+  // The first confirmed lease sets started_at. The reaper never clears it and
+  // records the exact attempt that expired before lease confirmation.
   const result = await client.query(`WITH unstarted AS (
     SELECT e.id FROM certops_acme_store_enrollments e
     JOIN certificate_jobs j ON j.workspace_id=e.workspace_id AND j.id=e.original_job_id
@@ -98,10 +100,21 @@ async function closeUnstartedEnrollments(client, jobs, requireUnclaimed) {
       AND j.assigned_agent_id=e.agent_id AND j.status IN ('cancelled','rejected')
       AND j.lease_renewed_at IS NULL AND j.needs_operator_reconciliation IS NOT TRUE
       AND (NOT $3::boolean OR (
-        j.attempt_count=0 AND j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL
-        AND j.lease_expires_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM certops_consumed_nonces n
-          WHERE (n.workspace_id,n.job_id)=(j.workspace_id,j.id))
+        j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL AND j.lease_expires_at IS NULL
+        AND (
+          (j.attempt_count=0 AND NOT EXISTS (SELECT 1 FROM certops_consumed_nonces n
+            WHERE (n.workspace_id,n.job_id)=(j.workspace_id,j.id)))
+          OR (j.operation='renew' AND j.status='cancelled' AND j.canceled_at IS NOT NULL
+            AND j.executor_kind='agent' AND j.started_at IS NULL AND j.attempt_count>0
+            AND EXISTS (SELECT 1 FROM operator_action_requests r
+              WHERE (r.workspace_id,r.job_id)=(j.workspace_id,j.id)
+                AND r.operation='renew' AND r.subject_id=e.certificate_id)
+            AND EXISTS (SELECT 1 FROM certificate_job_log l
+              WHERE (l.workspace_id,l.job_id)=(j.workspace_id,j.id)
+                AND l.event_type='job.status_updated' AND l.status='pending'
+                AND l.metadata->>'sweep'='lease-reaper' AND l.metadata->>'outcome'='requeued'
+                AND l.metadata->>'attemptCount'=j.attempt_count::text))
+        )
       ))
       AND e.csr_sha256 IS NULL AND e.csr_spki_sha256 IS NULL
       AND e.fingerprint_sha256 IS NULL AND e.order_reference_sha256 IS NULL
@@ -203,6 +216,18 @@ async function readAcmeStoreRecoveryBinding({ client, workspaceId, jobId, enroll
       j.assigned_agent_id,j.operation,j.mode,j.executor_kind,j.subject_id,j.subject_type,
       original.operation AS original_operation,original.payload AS original_payload,
       original.subject_id AS original_subject_id,a.status AS agent_status,
+      (j.id=e.original_job_id AND j.status='cancelled' AND j.canceled_at IS NOT NULL AND j.operation='renew'
+        AND j.attempt_count>0 AND j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL
+        AND j.lease_expires_at IS NULL
+        AND EXISTS (SELECT 1 FROM operator_action_requests r
+          WHERE (r.workspace_id,r.job_id)=(j.workspace_id,j.id)
+            AND r.operation='renew' AND r.subject_id=e.certificate_id)
+      ) AS cancelled_operator_renewal,
+      (e.fingerprint_sha256 IS NOT NULL AND EXISTS (
+        SELECT 1 FROM certops_acme_store_receipts receipt
+        WHERE (receipt.workspace_id,receipt.enrollment_id)=(e.workspace_id,e.id)
+          AND receipt.resulting_state='issued'
+      )) AS issuance_recorded,
       CASE WHEN j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL AND j.lease_expires_at IS NULL
         AND j.completed_at IS NOT NULL
         AND j.error_code='effects_unknown'
@@ -222,11 +247,13 @@ async function readAcmeStoreRecoveryBinding({ client, workspaceId, jobId, enroll
 }
 
 function hasUncertainAcmeStoreOutcome(row) {
-  return row?.status === "orphaned_unknown_effect" && row.needs_operator_reconciliation === true;
+  return (row?.status === "orphaned_unknown_effect" && row.needs_operator_reconciliation === true) ||
+    (row?.cancelled_operator_renewal === true && !["installed", "cancelled_no_effect"].includes(row.state));
 }
 
 function matchesAcmeStoreRecoveryOwner(row) {
-  if (row?.status !== "orphaned_unknown_effect" || row.agent_status !== "active" ||
+  if (!row || (row.status !== "orphaned_unknown_effect" && row.cancelled_operator_renewal !== true) ||
+      row.agent_status !== "active" ||
       row.assigned_agent_id !== row.agent_id || row.mode !== "real" || row.executor_kind !== "agent" ||
       row.subject_type !== "managed_certificate" || row.subject_id !== row.certificate_id ||
       !["issue", "renew"].includes(row.original_operation) || row.original_subject_id !== row.certificate_id) {
@@ -236,8 +263,11 @@ function matchesAcmeStoreRecoveryOwner(row) {
   return row.operation === expectedOperation;
 }
 
-function isRecoverableAcmeStoreOrphan(row) {
+function isRecoverableAcmeStoreOutcome(row) {
   if (!matchesAcmeStoreRecoveryOwner(row) || !hasUncertainAcmeStoreOutcome(row)) return false;
+  // A cancelled request may only reuse issuance recorded on its original
+  // enrollment. The agent still requires its own matching durable journal.
+  if (row.cancelled_operator_renewal === true) return row.issuance_recorded === true;
   // The worker clears the expired claim and records its own terminal event in the same transaction.
   const ownerClaim = Boolean(row.claim_id && row.claimed_by_agent_id === row.agent_id);
   return ownerClaim || row.lease_reaped === true;
@@ -248,7 +278,7 @@ async function lookupAcmeStoreRecoveryByJob({ client, workspaceId, jobId }) {
   if (!row) return null;
   return { enrollmentId: String(row.id), state: row.state,
     outcomeUncertain: hasUncertainAcmeStoreOutcome(row),
-    recoveryAvailable: row.current_job_id === row.job_id && isRecoverableAcmeStoreOrphan(row) };
+    recoveryAvailable: row.current_job_id === row.job_id && isRecoverableAcmeStoreOutcome(row) };
 }
 
 // The recovery route authorizes the operator and holds its transaction through audit commit.
@@ -267,7 +297,7 @@ async function continueAcmeStoreEnrollmentTx({ client, workspaceId, enrollmentId
     if (!prior) fail("another enrollment attempt already superseded this job");
     return { jobId: String(prior.id), created: false };
   }
-  if (!isRecoverableAcmeStoreOrphan(row)) fail("the exact uncertain owner enrollment is required");
+  if (!isRecoverableAcmeStoreOutcome(row)) fail("the exact uncertain owner enrollment is required");
   // Validate original frozen identity before any executable job is created.
   await loadAcmeStoreBindingTx({ client, workspaceId, jobId: orphanedJobId, agentId: String(row.agent_id) });
   const { createCertificateJob } = require("./jobs");
@@ -278,6 +308,11 @@ async function continueAcmeStoreEnrollmentTx({ client, workspaceId, enrollmentId
     idempotencyKey: recoveryKey, payload: recoveryPayload(row.original_payload) });
   if (!outcome.created) fail("recovery job identity is already in use");
   await client.query("UPDATE certops_acme_store_enrollments SET current_job_id=$3::uuid,updated_at=NOW() WHERE workspace_id=$1 AND id=$2::uuid", [workspaceId, enrollmentId, outcome.job.id]);
+  if (row.cancelled_operator_renewal === true) {
+    await client.query(`UPDATE certificate_jobs
+      SET needs_operator_reconciliation=TRUE,reconciliation_reason='cancelled_acme_store_recovery_requested',updated_at=NOW()
+      WHERE workspace_id=$1 AND id=$2::uuid`, [workspaceId, orphanedJobId]);
+  }
   const write = audit || require("../audit").writeAudit;
   await write({ client, workspaceId, actorUserId, subjectUserId: actorUserId, action: "CERTOPS_ACME_STORE_RECOVERY_REQUESTED",
     targetType: "certificate_job", targetId: null, metadata: { enrollmentId, orphanedJobId, continuationJobId: outcome.job.id, reason: require("../../utils/secretMaterial").redactGenericSecrets(reason.trim()) } });
@@ -313,7 +348,8 @@ async function reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId, agentI
     result_metadata=COALESCE(j.result_metadata,'{}'::jsonb) || jsonb_build_object('reconciliationJobId',$2::text),
     updated_at=NOW()
   FROM installed e
-  WHERE j.workspace_id=$1 AND j.id<>$2::uuid AND j.status='orphaned_unknown_effect'
+  WHERE j.workspace_id=$1 AND j.id<>$2::uuid AND (j.status='orphaned_unknown_effect'
+    OR (j.status='cancelled' AND j.reconciliation_reason='cancelled_acme_store_recovery_requested'))
     AND j.needs_operator_reconciliation=TRUE AND j.id IN (SELECT id FROM attempts)
     AND e.original_job_id IN (SELECT id FROM attempts)
   RETURNING e.enrollment_id,e.original_job_id`, [workspaceId, jobId, agentId]);

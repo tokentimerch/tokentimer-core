@@ -27,6 +27,25 @@ it('does not expose the action to users without management access', () => {
   expect(mocks.get).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'Recover on original agent' })).toBeNull();
 });
+it.each([true, false])('uses API recovery eligibility for a cancelled Windows store renewal (%s)', async recoveryAvailable => {
+  mocks.get.mockResolvedValue({
+    data: { enrollmentId: 'enrollment-1', outcomeUncertain: true, recoveryAvailable },
+  });
+  render(
+    <ChakraProvider>
+      <AcmeStoreRecovery
+        job={{
+          id: 'job-1', status: 'cancelled', operation: 'renew',
+          payload: { target: { type: 'windows-cert-store' } },
+        }}
+      />
+    </ChakraProvider>
+  );
+  expect(await screen.findByText(/ACME outcome is uncertain/)).toBeInTheDocument();
+  const button = screen.queryByRole('button', { name: 'Recover on original agent' });
+  if (recoveryAvailable) expect(button).toBeDisabled();
+  else expect(button).toBeNull();
+});
 it('shows the verified recovery on historical jobs without making them actionable', () => {
   render(
     <ChakraProvider>

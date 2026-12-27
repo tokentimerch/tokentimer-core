@@ -17,6 +17,11 @@ export default function AcmeStoreRecovery({ job }) {
     job?.reconciliationReason ===
       'installation_verified_by_acme_continuation' &&
     job.resultMetadata?.reconciliationJobId;
+  const canHaveRecovery =
+    job?.status === 'orphaned_unknown_effect' ||
+    (job?.status === 'cancelled' &&
+      job.operation === 'renew' &&
+      job.payload?.target?.type === 'windows-cert-store');
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId || '')}/certops/acme-store-enrollments`;
   useEffect(() => {
     setEnrollment(null);
@@ -27,7 +32,7 @@ export default function AcmeStoreRecovery({ job }) {
       !workspaceId ||
       !canManage ||
       reconciliationJobId ||
-      job?.status !== 'orphaned_unknown_effect' ||
+      !canHaveRecovery ||
       !job?.id
     )
       return undefined;
@@ -43,7 +48,7 @@ export default function AcmeStoreRecovery({ job }) {
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, canManage, job?.id, job?.status, base, reconciliationJobId]);
+  }, [workspaceId, canManage, job?.id, canHaveRecovery, base, reconciliationJobId]);
   if (reconciliationJobId) {
     return (
       <Text fontSize='xs'>

@@ -443,6 +443,20 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
             state_reason: "approval_window_ended",
           });
         } else {
+          const { reapExpiredLeases } = await import("../../apps/worker/src/certops-worker.js");
+          const workerClient = await pool.connect();
+          try {
+            await pool.query(
+              `UPDATE certificate_jobs SET status='claimed',claim_id=$2,claimed_by_agent_id=$3,
+                attempt_count=1,lease_expires_at=NOW()-INTERVAL '10 hours' WHERE id=$1`,
+              [job.id, crypto.randomUUID(), agentId],
+            );
+            const sweep = await reapExpiredLeases({ client: workerClient, batchSize: 1 });
+            assert.equal(sweep.requeued, 1);
+            assert.equal((await jobRow(job.id)).status, "pending");
+          } finally {
+            workerClient.release();
+          }
           const withdrawn = await post(`/api/v1/operator/requests/${result.body.requestRecordId}/cancel`, {}, secret);
           assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
         }
@@ -468,10 +482,98 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
           assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
           assert.equal(blocked.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
           assert.equal(await enrollmentState(recovered.body.jobId), "keygen_intent");
+          const persistence = require("../../apps/api/services/certops/acmeStorePersistence");
+          const lookup = jobId => persistence.lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId });
+          const uncertain = await lookup(recovered.body.jobId);
+          assert.equal(uncertain.outcomeUncertain, true);
+          assert.equal(uncertain.recoveryAvailable, false);
         } else {
           await connections.revokeConnection({ workspaceId, connectionId: assistant.id, revokedBy: manager });
           assert.equal((await jobRow(next.body.jobId)).status, "cancelled");
           assert.equal(await enrollmentState(next.body.jobId), "cancelled_no_effect");
+
+          const tokenRoute = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
+          const tokenPlan = await post(`${tokenRoute}/preview`, { identityId: cert.identityId }, token.plaintextToken);
+          assert.equal(tokenPlan.status, 201, JSON.stringify(tokenPlan.body));
+          const queued = await post(`${tokenRoute}/requests`, {
+            planId: tokenPlan.body.planId, planHash: tokenPlan.body.planHash, requestId: crypto.randomUUID(),
+          }, token.plaintextToken);
+          assert.equal(queued.status, 201, JSON.stringify(queued.body));
+          const jobId = queued.body.jobId;
+          const persistence = require("../../apps/api/services/certops/acmeStorePersistence");
+          const { rows: [enrollment] } = await pool.query(
+            "SELECT id,container_name,request_sha256 FROM certops_acme_store_enrollments WHERE workspace_id=$1 AND original_job_id=$2",
+            [workspaceId, jobId],
+          );
+          const claimId = crypto.randomUUID();
+          await pool.query(
+            `UPDATE certificate_jobs SET status='running',claim_id=$2,claimed_by_agent_id=$3,attempt_count=1,
+              started_at=NOW(),lease_renewed_at=NOW(),lease_expires_at=NOW()+INTERVAL '5 minutes' WHERE id=$1`,
+            [jobId, claimId, agentId],
+          );
+          const spki = "b".repeat(64);
+          const record = (state, fields, currentJobId = jobId, currentClaim = claimId) => run(client => persistence.applyAcmeStoreReceiptTx({
+            client, workspaceId, enrollmentId: enrollment.id, authenticatedAgentRowId: agentId, claimId: currentClaim,
+            receiptId: crypto.randomUUID(),
+            evidence: {
+              agentId, jobId: currentJobId, enrollmentId: enrollment.id, claimId: currentClaim, state,
+              containerName: enrollment.container_name, requestSha256: enrollment.request_sha256,
+              csrSha256: "a".repeat(64), csrSpkiSha256: spki, ...fields,
+            },
+          }));
+          await record("prepared");
+          await record("submitting");
+          await record("issued", { leafSpkiSha256: spki, fingerprintSha256: "c".repeat(64) });
+          // An older installation may already have a terminal cancellation with a durable receipt.
+          await pool.query(
+            `UPDATE certificate_jobs SET status='cancelled',canceled_at=NOW(),
+              claim_id=NULL,claimed_by_agent_id=NULL,lease_expires_at=NULL WHERE id=$1`,
+            [jobId],
+          );
+          const lookup = () => persistence.lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId });
+          assert.deepEqual(await lookup(), {
+            enrollmentId: enrollment.id, state: "issued", outcomeUncertain: true, recoveryAvailable: true,
+          });
+          const continuation = await run(client => persistence.continueAcmeStoreEnrollmentTx({
+            client, workspaceId, enrollmentId: enrollment.id, orphanedJobId: jobId,
+            actorUserId: owner, acknowledgeUnknownEffect: true, reason: "Resume the recorded order on its owner",
+          }));
+          assert.equal(continuation.created, true);
+          const continuationJob = await jobRow(continuation.jobId);
+          assert.equal(continuationJob.operation, "continue-enrollment");
+          assert.equal(continuationJob.assigned_agent_id, agentId);
+          assert.equal(continuationJob.status, "pending_approval");
+          const binding = await run(client => persistence.loadAcmeStoreBindingTx({
+            client, workspaceId, jobId: continuation.jobId, agentId,
+          }));
+          assert.equal(binding.enrollmentId, enrollment.id);
+          assert.equal(binding.originalJobId, jobId);
+          assert.equal(binding.requestSha256, enrollment.request_sha256);
+          assert.equal((await lookup()).recoveryAvailable, false);
+          const audit = await pool.query(`SELECT actor_user_id FROM audit_events
+            WHERE workspace_id=$1 AND action='CERTOPS_ACME_STORE_RECOVERY_REQUESTED'
+              AND metadata->>'continuationJobId'=$2`, [workspaceId, continuation.jobId]);
+          assert.deepEqual(audit.rows, [{ actor_user_id: owner }]);
+          const continuationClaim = crypto.randomUUID();
+          await pool.query(
+            `UPDATE certificate_jobs SET status='running',claim_id=$2,claimed_by_agent_id=$3,
+              lease_expires_at=NOW()+INTERVAL '5 minutes' WHERE id=$1`,
+            [continuation.jobId, continuationClaim, agentId],
+          );
+          const fingerprintSha256 = "c".repeat(64);
+          await record("installing", { fingerprintSha256 }, continuation.jobId, continuationClaim);
+          await record("installed", {
+            fingerprintSha256, store: "LocalMachine\\My",
+            keyPossessionVerified: true, machineKey: true, nonExportable: true,
+          }, continuation.jobId, continuationClaim);
+          await run(async client => {
+            await client.query("UPDATE certificate_jobs SET status='succeeded',completed_at=NOW() WHERE id=$1", [continuation.jobId]);
+            await persistence.reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId: continuation.jobId, agentId });
+          });
+          const historical = await jobRow(jobId);
+          assert.equal(historical.status, "cancelled");
+          assert.equal(historical.needs_operator_reconciliation, false);
+          assert.equal(historical.result_metadata.reconciliationJobId, continuation.jobId);
         }
         await clearInFlight();
       }
