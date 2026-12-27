@@ -565,6 +565,78 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     await pool.end();
   });
 
+  it("approves first renewal setup before linking a profile on verified success", async () => {
+    const { handleProfileDerivationIntent } = await import("../../apps/worker/src/certops-worker.js");
+    const agent = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+         credential_prefix, credential_hash, status, platform, declared_capabilities, capabilities_updated_at)
+       VALUES($1, $2, $3, 'Setup', '0.24.0', '1.0.0', $4, $5, 'active', 'linux', $6, NOW())`,
+      [agent, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
+        crypto.randomBytes(32).toString("hex"), JSON.stringify(["acme-http01-webroot-v1", "evidence-claim-binding-v1"])],
+    );
+    const path = `/api/v1/workspaces/${workspaceId}/certops`;
+    try {
+      for (const http of [false, true]) {
+        await clearInFlight();
+        await pool.query("UPDATE workspaces SET certops_require_approval_always=$2 WHERE id=$1", [workspaceId, http]);
+        const cert = await seedRenewable(workspaceId, http ? "approval-http" : "approval-dns");
+        const certPath = http ? "/etc/ssl/http.pem" : "/etc/ssl/dns.pem";
+        await pool.query("UPDATE managed_certificates SET status='active', profile_id=NULL, deployed_agent_id=$2, deployed_cert_path=$3 WHERE id=$1",
+          [cert.managedId, agent, certPath]);
+        const payload = {
+          commandRef: "renew.web", caEndpoint: "https://acme.example.test/directory",
+          ...(http ? { challengeType: "http-01", webrootRef: "site" } : { dnsProvider: "cloudflare", dnsZone: "example.com" }),
+        };
+        const setup = await request(app).post(`${path}/certificates/${cert.managedId}/renewal-setup`)
+          .set(as(manager)).send({ payload, requiresApproval: !http });
+        assert.equal(setup.status, 201, JSON.stringify(setup.body));
+        const job = await jobRow(setup.body.job.id);
+        assert.equal(job.status, "pending_approval");
+        const snapshot = job.payload.renewalProfile;
+        assert.equal(snapshot.profileId, null);
+        assert.equal(snapshot.target.certPath, certPath);
+        assert.equal(snapshot.acme.commandRef, payload.commandRef);
+        assert.equal(snapshot.ca.endpoint, payload.caEndpoint);
+        assert.deepEqual(snapshot.sanPolicy.sans, ["app.example.com"]);
+        assert.equal(snapshot.keyRotationPolicy.rotateOnRenew, false);
+        if (http) assert.deepEqual(snapshot.challenge, { type: "http-01", webrootRef: "site" });
+        else assert.deepEqual(snapshot.dns, { provider: "cloudflare", zone: "example.com" });
+
+        const decide = user => request(app).post(`${path}/jobs/${job.id}/approve`).set(as(user)).send({ reason: "Reviewed setup" });
+        assert.equal((await decide(manager)).status, 403);
+        const approved = await decide(approver);
+        assert.equal(approved.status, 200, JSON.stringify(approved.body));
+        const pending = await jobRow(job.id);
+        assert.equal(pending.status, "pending");
+        assert.deepEqual(pending.payload, job.payload);
+        assert.ok(pending.approved_payload_hash);
+        const linkedProfile = async () => (await pool.query("SELECT profile_id FROM managed_certificates WHERE id=$1", [cert.managedId])).rows[0].profile_id;
+        assert.equal(await linkedProfile(), null);
+
+        // Simulate the agent's verified result and run the real outbox handler.
+        const row = (await pool.query(
+          `UPDATE certops_outbox SET claim_id=gen_random_uuid(), claimed_until=NOW()+INTERVAL '1 minute'
+            WHERE workspace_id=$1 AND event_type='profile_derivation_requested' AND payload->>'jobId'=$2 RETURNING *`,
+          [workspaceId, job.id],
+        )).rows[0];
+        const derive = () => handleProfileDerivationIntent({ dbPool: pool, row, claimId: row.claim_id, payload: row.payload });
+        assert.equal((await derive()).deferred, true);
+        const claim = crypto.randomUUID();
+        await pool.query("UPDATE certificate_jobs SET status='succeeded',claim_id=$2,completed_at=NOW() WHERE id=$1", [job.id, claim]);
+        await pool.query(
+          `INSERT INTO certificate_evidence(workspace_id,job_id,claim_id,evidence_type,metadata)
+           VALUES($1,$2,$3,'validation.passed','{"step":"verify"}')`, [workspaceId, job.id, claim],
+        );
+        assert.equal((await derive()).terminalStatus, "succeeded");
+        assert.ok(await linkedProfile());
+      }
+    } finally {
+      await clearInFlight();
+      await pool.query("UPDATE workspaces SET certops_require_approval_always=TRUE WHERE id=$1", [workspaceId]);
+    }
+  });
+
   it("reviews issuance, follows workspace approval, and does not repeat a request", async () => {
     const c = await newConnection(manager, ["mcp:identity:read", "mcp:certs:read", "mcp:jobs:read", "mcp:issue:request"]);
     const agent = (await pool.query(
