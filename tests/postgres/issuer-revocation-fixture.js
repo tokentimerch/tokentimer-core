@@ -41,7 +41,8 @@ async function user(label) {
 async function createWorkspace({ approval = true, receipt = true } = {}) {
   const workspaceId = randomUUID(), registrationId = randomUUID(), agentRowId = randomUUID();
   const owner = await user("Owner"), requester = await user("Requester"), approver = await user("Approver");
-  const env = { ...process.env, TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true", CERTOPS_DISABLE_JOB_APPROVALS: "true" };
+  const env = { ...process.env, TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true" };
+  delete env.CERTOPS_DISABLE_JOB_APPROVALS;
   await query("INSERT INTO workspaces(id, name, created_by, certops_require_approval_always) VALUES ($1, 'Issuer revocation', $2, $3)", [workspaceId, owner, approval]);
   for (const id of [requester, approver]) {
     await query("INSERT INTO workspace_memberships(workspace_id, user_id, role) VALUES ($1, $2, 'workspace_manager')", [workspaceId, id]);

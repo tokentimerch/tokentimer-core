@@ -297,7 +297,29 @@ function buildEmailContent(alert, resolvedDays) {
   return { subject, text: templateText, html };
 }
 
+// Read only the failure code and the retry decision saved when this alert
+// was queued. Do not send job payloads or internal errors to recipients.
+const RENEWAL_DELIVERY_JOB_SQL = `SELECT j.id, j.error_code,
+  (SELECT l.metadata->>'retryStage' FROM certificate_job_log l
+    WHERE l.workspace_id = j.workspace_id AND l.job_id = j.id
+      AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
+      AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
+      AND l.metadata->>'renewalAlert' = 'queued'
+    ORDER BY l.created_at DESC LIMIT 1) AS retry_stage
+  FROM certificate_jobs j WHERE j.id = $1 AND j.workspace_id = $2`;
+
+function renewalRetryAdvice(job) {
+  if (job?.retry_stage === "eligible") {
+    return "An automatic retry is eligible after one hour. Check the job log and current status before intervening.";
+  }
+  if (job?.retry_stage === "exhausted") {
+    return "The last automatic retry failed. Review the job log and resolve the cause before starting a new renewal.";
+  }
+  return "";
+}
+
 function buildCertRenewalFailedEmailContent(alert, job) {
+  const guidance = renewalRetryAdvice(job) || "Review the job log and check for issuance before retrying.";
   const name = alert.name || `Certificate #${alert.token_id}`;
   const jobId =
     (job && job.id) || String(alert.alert_key || "").split(":")[1] || "unknown";
@@ -313,7 +335,7 @@ function buildCertRenewalFailedEmailContent(alert, job) {
     `Renewal job: ${jobId}`,
     `Error code: ${errorCode}`,
     "",
-    "The automated renewal job for this certificate reached a terminal failure. Review the job log and retry the renewal.",
+    guidance,
     "",
     `View your dashboard: ${frontendUrl}`,
   ];
@@ -323,7 +345,7 @@ function buildCertRenewalFailedEmailContent(alert, job) {
     <div style="background: #FFF5F5; border: 1px solid #FEB2B2; border-radius: 8px; padding: 16px 20px; margin: 16px 0;">
       <span style="font-size: 18px; font-weight: 700; color: #e53e3e;">Renewal failed</span>
       <br/>
-      <span style="font-size: 14px; color: #4A5568;">The automated renewal job for this certificate reached a terminal failure.</span>
+      <span style="font-size: 14px; color: #4A5568;">${guidance}</span>
     </div>
     <ul style="color: #4a5568; line-height: 1.8; padding-left: 20px; margin: 0;">
       <li><strong>Certificate:</strong> ${name}</li>
@@ -352,7 +374,7 @@ function getCertRenewalFailedContext(alert, job) {
     jobId,
     errorCode,
     title: "Certificate Renewal Failed",
-    description: `The automated renewal job for ${name} reached a terminal failure.`,
+    description: [`The automated renewal job for ${name} reached a terminal failure.`, renewalRetryAdvice(job)].filter(Boolean).join(" "),
   };
 }
 
@@ -370,6 +392,7 @@ function buildCertRenewalFailedWebhookPayload(
     name: context.name,
     job_id: context.jobId,
     error_code: context.errorCode,
+    ...(renewalRetryAdvice(job) ? { guidance: renewalRetryAdvice(job) } : {}),
   };
 
   if (kind === "slack") {
@@ -1598,6 +1621,7 @@ export const _test = {
   writeAlertAudit,
   buildAgentHealthEmailContent,
   buildAgentHealthWebhookPayload,
+  buildCertRenewalFailedEmailContent,
   buildCertRenewalFailedWebhookPayload,
   escapeMarkdown,
   escapeSlackMrkdwn,
@@ -2295,12 +2319,12 @@ export async function deliveryWorkerJob({
                 let certRenewalJob = null;
                 if (isCertRenewalFailedAlert) {
                   // Best-effort job lookup for the error code (zero-custody:
-                  // only id + error_code, never payloads).
+                  // only id, error code and retry stage, never payloads).
                   try {
                     const certJobId = alert.alert_key.split(":")[1];
                     const jobRes = await client.query(
-                      "SELECT id, error_code FROM certificate_jobs WHERE id = $1",
-                      [certJobId],
+                      RENEWAL_DELIVERY_JOB_SQL,
+                      [certJobId, alert.workspace_id],
                     );
                     certRenewalJob = jobRes.rows[0] || null;
                   } catch (_err) {
@@ -2707,8 +2731,8 @@ export async function deliveryWorkerJob({
                     try {
                       const certJobId = alert.alert_key.split(":")[1];
                       const jobRes = await client.query(
-                        "SELECT id, error_code FROM certificate_jobs WHERE id = $1",
-                        [certJobId],
+                        RENEWAL_DELIVERY_JOB_SQL,
+                        [certJobId, alert.workspace_id],
                       );
                       certRenewalWebhookJob = jobRes.rows[0] || null;
                     } catch (_err) {

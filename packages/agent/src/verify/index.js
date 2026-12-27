@@ -505,26 +505,34 @@ const SERVER_NAME = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i;
  * @param {string} options.certificatePem the deployed certificate or chain.
  * @param {string} options.host the checked host.
  * @param {string} [options.reference] the job's target reference.
- * @returns {string|undefined} undefined when the certificate has no DNS name.
+ * @returns {{servername: string|undefined, inferred: boolean}}
  */
-function resolveCheckServername({ certificatePem, host, reference }) {
+function resolveCheckSite({ certificatePem, host, reference }) {
   const leaf = new crypto.X509Certificate(certificatePem);
-  const covered = [host, reference]
-    // Certificates and SNI carry neither a final dot nor Unicode names.
-    .map((name) => domainToASCII(String(name ?? "").replace(/\.$/, "")))
-    .find(
-      (name) =>
-        SERVER_NAME.test(name) &&
-        net.isIP(name) === 0 &&
-        leaf.checkHost(name) !== undefined,
-    );
-  if (covered) return covered;
-  const names = parseDnsSans(leaf.subjectAltName);
-  return (
-    names.find((name) => SERVER_NAME.test(name)) ??
-    // Only wildcards: any label reaches the site behind them.
-    names[0]?.replace("*.", "tokentimer-probe.")
+  // Certificates and SNI carry neither a final dot nor Unicode names.
+  const [destination, target] = [host, reference].map((name) =>
+    domainToASCII(String(name ?? "").replace(/\.$/, "")),
   );
+  const covered = (name) =>
+    SERVER_NAME.test(name) && net.isIP(name) === 0 && leaf.checkHost(name) !== undefined;
+  const explicit = [destination, target].find(covered);
+  if (explicit) return { servername: explicit, inferred: false };
+
+  const names = parseDnsSans(leaf.subjectAltName);
+  // Prefer the requested wildcard over unrelated SANs. A synthetic name
+  // cannot identify a site configured with an exact hostname.
+  const underWildcard = (name) => {
+    if (!name?.startsWith("*.")) return undefined;
+    const probe = name.replace("*.", "tokentimer-probe.");
+    return covered(probe) ? probe : undefined;
+  };
+  const servername = (names.includes(target) ? underWildcard(target) : undefined) ??
+    names.find(covered) ?? underWildcard(names.find((name) => name.startsWith("*.")));
+  return { servername, inferred: true };
+}
+
+function resolveCheckServername(options) {
+  return resolveCheckSite(options).servername;
 }
 
 /**
@@ -539,7 +547,7 @@ function resolveCheckServername({ certificatePem, host, reference }) {
  * @param {object} options
  * @param {string} options.host hostname or IP to connect to.
  * @param {number} [options.port] TCP port, default 443.
- * @param {string} [options.servername] SNI name; defaults to `host` unless
+ * @param {string|null} [options.servername] SNI name. null omits SNI. Defaults to `host` unless
  *   that is an IP address. Node's tls.connect sends no SNI by itself. Pass it
  *   explicitly when verifying by IP against an SNI-routed endpoint.
  * @param {string} options.expectedFingerprintSha256 sha256 fingerprint of
@@ -553,7 +561,7 @@ function resolveCheckServername({ certificatePem, host, reference }) {
  *   getPeerCertificate/end/destroy/setTimeout).
  * @returns {Promise<
  *   { verified: true, actualFingerprintSha256: string }
- *   | { verified: false, actualFingerprintSha256: string|null, detail: string }
+ *   | { verified: false, actualFingerprintSha256: string|null, reason: string, detail: string }
  * >}
  */
 function verifyDeployedCertificate({
@@ -613,22 +621,28 @@ function verifyDeployedCertificate({
       resolve(result);
     }
 
-    function fail(detail) {
-      settle({ verified: false, actualFingerprintSha256: null, detail });
+    function fail(detail, reason = "TLS connection failed") {
+      settle({ verified: false, actualFingerprintSha256: null, reason, detail });
+    }
+
+    function connectionFailed(err) {
+      const reason = err?.code === "ECONNREFUSED" ? "connection refused" :
+        err?.code === "ETIMEDOUT" ? "TLS probe timed out" : "TLS connection failed";
+      fail(`TLS connection to ${host}:${port} failed: ${err?.message || err}`, reason);
     }
 
     // One overall wall-clock budget covering connect + handshake, enforced
     // locally instead of relying on socket idle timeouts (which reset on
     // activity and would not bound a slow-loris handshake).
     timer = setTimeout(() => {
-      fail(`Connection to ${host}:${port} timed out after ${timeoutMs} ms.`);
+      fail(`Connection to ${host}:${port} timed out after ${timeoutMs} ms.`, "TLS probe timed out");
     }, timeoutMs);
 
     try {
       socket = connectImpl({
         host,
         port,
-        ...(servername !== undefined ? { servername } : {}),
+        ...(servername ? { servername } : {}),
         // Deliberate: fingerprint pinning, not chain validation. See the
         // module header for the full rationale (fresh deploys, private CAs,
         // staging endpoints). The sha256 comparison below is the actual
@@ -637,7 +651,7 @@ function verifyDeployedCertificate({
         rejectUnauthorized: false,
       });
     } catch (err) {
-      fail(`TLS connect to ${host}:${port} failed: ${err?.message || err}`);
+      connectionFailed(err);
       return;
     }
 
@@ -648,6 +662,7 @@ function verifyDeployedCertificate({
       } catch (err) {
         fail(
           `Could not obtain peer certificate from ${host}:${port}: ${err?.message || err}`,
+          "peer certificate unavailable",
         );
         return;
       }
@@ -656,6 +671,7 @@ function verifyDeployedCertificate({
       if (!Buffer.isBuffer(der) || der.length === 0) {
         fail(
           `Peer at ${host}:${port} presented no certificate (or an empty one).`,
+          "peer certificate unavailable",
         );
         return;
       }
@@ -667,6 +683,7 @@ function verifyDeployedCertificate({
         settle({
           verified: false,
           actualFingerprintSha256: actual,
+          reason: "fingerprint mismatch",
           detail:
             `Fingerprint mismatch at ${host}:${port}: expected ${expected}, ` +
             `endpoint presented ${actual}.`,
@@ -674,14 +691,13 @@ function verifyDeployedCertificate({
       }
     });
 
-    socket.on("error", (err) => {
-      fail(`TLS connection to ${host}:${port} failed: ${err?.message || err}`);
-    });
+    socket.on("error", connectionFailed);
   });
 }
 
 module.exports = {
   validateCertificateForDeploy,
+  resolveCheckSite,
   resolveCheckServername,
   verifyDeployedCertificate,
   computeCertificateFingerprint,

@@ -459,7 +459,7 @@ request awaiting the CA's decision.
 
 ### CertOps maintenance sweeps (worker)
 
-The `certops` worker target runs twelve independent sweeps. Each has an enable
+The `certops` worker target runs independent sweeps. Each has an enable
 flag (default enabled) and a per-sweep timeout (default `120000` ms,
 `DEFAULT_SWEEP_TIMEOUT_MS`). Disabling a sweep is an operational escape hatch,
 not a normal configuration.

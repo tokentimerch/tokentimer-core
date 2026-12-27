@@ -1181,6 +1181,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                           ...prev,
                           fromId,
                           toId,
+                          expiryIds: null,
                           loading: true,
                           search: '',
                           selected: new Set(),
@@ -1620,6 +1621,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                         ...prev,
                         fromId,
                         toId,
+                        expiryIds: null,
                         loading: true,
                         tokens: [],
                         selected: new Set(),
@@ -1868,7 +1870,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               }}
                             />
                           </Td>
-                          <Td>{t.name}</Td>
+                          <Td>
+                            {t.name}
+                            {transferState.expiryIds?.has(Number(t.id)) && (
+                              <Text fontSize='sm' fontWeight='semibold'>
+                                Automation token expiry · stays here
+                              </Text>
+                            )}
+                          </Td>
                           <Td>{t.category}</Td>
                           <Td>{t.type}</Td>
                           <Td>
@@ -1930,6 +1939,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           </AlertDialogBody>
           <AlertDialogFooter {...footerProps}>
             <HStack w='full' justify='flex-end' flexWrap='wrap' spacing={3}>
+              {Array.from(transferState.selected).some(id =>
+                transferState.expiryIds?.has(Number(id))
+              ) && (
+                <Text role='alert' fontSize='sm' flex='1'>
+                  Deselect the marked expiry records before transferring.
+                  Nothing moved.
+                </Text>
+              )}
               <Button
                 ref={cancelRef}
                 onClick={() => setTransferOpen(false)}
@@ -1984,7 +2001,18 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                         new CustomEvent('tt:tokens-updated')
                       );
                     } catch (_) {}
-                  } catch (_) {}
+                  } catch (failure) {
+                    if (failure?.expiryIds?.length) {
+                      setTransferState(prev =>
+                        prev.fromId === transferState.fromId
+                          ? {
+                              ...prev,
+                              expiryIds: new Set(failure.expiryIds),
+                            }
+                          : prev
+                      );
+                    }
+                  }
                 }}
               >
                 Transfer selected

@@ -8,6 +8,7 @@ const NEVER_EXPIRES = "2099-12-31";
 function badScanOption(message) {
   const error = new Error(message);
   error.status = 400;
+  error.code = "INVALID_VAULT_SCAN_OPTION";
   return error;
 }
 
@@ -58,7 +59,11 @@ function parseRotationDate(value, dateSource, now) {
 function vaultRotationDeadline(path, metadata, rules, now = new Date()) {
   const rule = rules.find(({ prefix }) => path === prefix || path.startsWith(prefix + "/"));
   if (!rule) return { reason: "no_rule" };
-  const value = rule.dateSource === "updated_time" ? metadata?.updated_time : metadata?.custom_metadata?.last_rotated_at;
+  // Keep the saved rule identifier. OpenBao can also advance the top-level
+  // updated_time on metadata edits that leave the current KV version intact.
+  const value = rule.dateSource === "updated_time"
+    ? metadata?.versions?.[metadata.current_version]?.created_time
+    : metadata?.custom_metadata?.last_rotated_at;
   if (value === undefined || value === null || value === "") return { ...rule, reason: "missing_date" };
   const date = parseRotationDate(value, rule.dateSource, now);
   if (!date) return { ...rule, reason: "invalid_date" };
@@ -115,7 +120,8 @@ function vaultRetainedDeadline(rotationDeadline, existing) {
 }
 
 async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
-  const candidates = items.filter(item => item.kvRotation && item.sourceKind === "vault-kv");
+  const candidates = items.filter(item => item.sourceKind === "vault-kv" &&
+    (item.kvRotation || item.kvDeadline === "needed"));
   if (!candidates.length) return;
 
   // Use the same identity and legacy fallback as a scan-bound import.
@@ -138,7 +144,7 @@ async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
   );
   const existingByObject = new Map(rows.map(row => [row.object_id, row]));
   for (const item of candidates) {
-    const retained = vaultRetainedDeadline(item.kvRotation.deadline, existingByObject.get(item.sourceObjectId));
+    const retained = vaultRetainedDeadline(item.kvRotation?.deadline, existingByObject.get(item.sourceObjectId));
     if (retained) item.kvRetainedDeadline = retained;
   }
 }

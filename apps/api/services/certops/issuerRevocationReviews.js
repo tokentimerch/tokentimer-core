@@ -1,6 +1,6 @@
 "use strict";
 
-const { hasActiveJobApprover, isSoloConfirmationEnabled } = require("./jobApprovalAuthority");
+const { hasActiveJobApprover } = require("./jobApprovalAuthority");
 
 const CONFIRMATION_CLEARED = "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED";
 const CONFIRM_AGAIN = "The person who requested this revocation must confirm it again. A manager can also cancel it.";
@@ -16,7 +16,7 @@ function failure(message, code, statusCode = 409) {
 
 // lock: "wait" and "skip" need a transaction. "skip" returns null when another
 // transaction is changing the workspace.
-async function loadPolicy(client, workspaceId, env, { lock = "wait" } = {}) {
+async function loadPolicy(client, workspaceId, { lock = "wait" } = {}) {
   const { rows: [row] } = await client.query(
     `SELECT certops_manual_rollout_revision, certops_require_approval_always, certops_paused
        FROM workspaces WHERE id = $1${lock === "none" ? "" : ` FOR SHARE${lock === "skip" ? " SKIP LOCKED" : ""}`}`,
@@ -25,7 +25,7 @@ async function loadPolicy(client, workspaceId, env, { lock = "wait" } = {}) {
   if (!row) return null;
   return {
     revision: String(row.certops_manual_rollout_revision),
-    independent: row.certops_require_approval_always === true || !isSoloConfirmationEnabled(env),
+    independent: row.certops_require_approval_always === true,
     paused: row.certops_paused === true,
   };
 }
@@ -84,8 +84,8 @@ async function clearReview({ client, job, reason }) {
 
 // Called by approveJob in its transaction, so the job approval and the review
 // it answers are recorded together. An earlier approval never covers a new review.
-async function approveReview({ client, workspaceId, jobId, approverUserId, env }) {
-  const policy = await loadPolicy(client, workspaceId, env, { lock: "skip" });
+async function approveReview({ client, workspaceId, jobId, approverUserId }) {
+  const policy = await loadPolicy(client, workspaceId, { lock: "skip" });
   if (!policy) {
     throw failure("The workspace settings are being changed. Try again.", "CERTOPS_ISSUER_REVOCATION_BUSY");
   }
