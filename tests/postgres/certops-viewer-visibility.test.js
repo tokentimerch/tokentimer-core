@@ -2,8 +2,11 @@
 
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
+const { readFileSync } = require("node:fs");
 const { createRequire } = require("node:module");
 const { after, before, describe, it } = require("node:test");
+const Ajv = require("ajv");
+const addFormats = require("ajv-formats");
 const supertest = require("supertest");
 
 Object.assign(process.env, { TT_MODE: "oss", TT_DEPLOYMENT: "self-hosted", CERTOPS_ENABLED: "true" });
@@ -11,8 +14,13 @@ const { createViewerWorkspace, pool } = require("./fixtures/certops-viewer-works
 const { requireAuth } = require("../../apps/api/middleware/auth");
 const { loadWorkspace, requireWorkspaceMembership } = require("../../apps/api/services/rbac");
 const { createAutomationToken } = require("../../apps/api/services/automationTokens");
+const { bindAuthenticatedAgent } = require("../../apps/api/services/certops/agentCredentialFence");
+const { persistAgentDiscoveryEvidenceBatch } = require("../../apps/api/services/certops/agentObservations");
 
-const express = createRequire(require.resolve("../../apps/api/package.json"))("express");
+const apiRequire = createRequire(require.resolve("../../apps/api/package.json"));
+const express = apiRequire("express");
+const yaml = createRequire(apiRequire.resolve("swagger-jsdoc"))("yaml");
+const spec = yaml.parse(readFileSync(require.resolve("../../packages/contracts/openapi/openapi.yaml"), "utf8"));
 const routers = ["workspaces", "certops", "certops-enrollments", "automation-tokens", "automation-renewals"].map((name) => require(`../../apps/api/routes/${name}`));
 const MISSING = "00000000-0000-4000-8000-000000000000";
 const namesIn = (response) => [...new Set(response.text.match(/zz-[a-z0-9-]+/g) || [])].sort();
@@ -155,6 +163,59 @@ describe("CertOps details by workspace role", () => {
     assert.equal(metadata("CERTOPS_CERTIFICATE_ISSUED").commonName, "app.example.com");
   });
 
+  it("uses the same role for job search, row count and pagination", async () => {
+    for (const user of ["viewer", "manager", "owner"]) {
+      for (const q of ["zz-agent-id", "zz-agent-host", "zz-agent-name", "zz-cert-path", "app.example.com", world.fingerprint]) {
+        const { items, pagination } = (await certops(user, "jobs")
+          .query({ q, limit: 1, canReadTopology: "true" }).expect(200)).body;
+        const total = user === "viewer" && q.startsWith("zz-") ? 0 : 2;
+        assert.equal(pagination.total, total, `${user} searching for ${q}`);
+        assert.equal(items.length, Math.min(1, total));
+        if (user === "viewer") assert.doesNotMatch(JSON.stringify(items), /zz-/);
+      }
+    }
+  });
+
+  it("marks identity rows and details when references are hidden", async () => {
+    const list = (await certops("viewer", "certificate-identities").expect(200)).body;
+    assert.equal(list.items.find((row) => row.identityId === world.identityId).topologyRedacted, true);
+    const detail = (await certops("viewer", `certificate-identities/${world.identityId}`).expect(200)).body;
+    assert.equal(detail.certificate.topologyRedacted, true);
+  });
+
+  for (const path of ["jobs", "jobs/{jobId}", "targets"]) {
+    it(`matches the OpenAPI response for ${path} for both workspace roles`, async () => {
+      const route = spec.paths[`/api/v1/workspaces/{id}/certops/${path}`].get;
+      const schema = route.responses[200].content["application/json"].schema;
+      const ajv = new Ajv({ allErrors: true, strict: false });
+      addFormats(ajv);
+      const validate = ajv.compile({ components: spec.components, ...schema });
+      for (const user of ["viewer", "manager"]) {
+        const { body } = await certops(user, path.replace("{jobId}", world.failedJobId)).expect(200);
+        assert.ok(validate(body), `${user} ${JSON.stringify(validate.errors)}`);
+      }
+    });
+  }
+
+  it("orders certificates by values that the caller can see", async () => {
+    const ids = [randomUUID(), randomUUID()].sort();
+    for (const [index, id] of ids.entries()) {
+      await pool.query(
+        `INSERT INTO managed_certificates(id, workspace_id, status, source, key_mode, key_reference, source_ref, not_after)
+         VALUES ($1, $2, 'active', 'manual', 'external-unknown', $3, $3, NOW() + INTERVAL '30 days')`,
+        [id, world.workspaceId, index ? "zz-first" : "zz-last"],
+      );
+    }
+    for (const sort of ["keyLocality", "certificate"]) {
+      for (const user of ["viewer", "manager"]) {
+        const { items } = (await certops(user, "certificates")
+          .query({ sort, direction: "asc", canReadTopology: "true" }).expect(200)).body;
+        const order = items.map((item) => item.id).filter((id) => ids.includes(id));
+        assert.deepEqual(order, user === "viewer" ? ids : [...ids].reverse(), `${user} ${sort}`);
+      }
+    }
+  });
+
   it("shows a viewer the renewal an automation token asked for, without names", async () => {
     const { plaintextToken } = await createAutomationToken({ workspaceId: world.workspaceId, userId: world.manager,
       options: { name: "CI renewals", scopes: ["renew"], days: 1, track: false } });
@@ -176,5 +237,66 @@ describe("CertOps details by workspace role", () => {
     const job = await certops("viewer", `jobs/${request.jobId}`).expect(200);
     assert.deepEqual(namesIn(job), []);
     assert.equal(job.body.job.topologyRedacted, true);
+  });
+
+  it("uses public labels on discovery and refreshes only unchanged, generated asset details", async () => {
+    const { rows: [row] } = await pool.query("SELECT * FROM certops_agents WHERE id = $1", [world.agentRowId]);
+    const agent = bindAuthenticatedAgent({
+      id: row.id, agentId: row.agent_id, workspaceId: world.workspaceId,
+    }, row.credential_hash);
+    const host = "zz-original-host";
+    const fingerprint = "b".repeat(64);
+    const discover = async (sequence) => {
+      const result = await persistAgentDiscoveryEvidenceBatch({
+        dbPool: pool, agent, envelope: { sequence }, evidenceItems: [{
+          evidenceId: randomUUID(), eventType: "certificate.observed",
+          observedAt: new Date().toISOString(), fingerprintSha256: fingerprint,
+          metadata: [
+            { name: "targetHost", value: host }, { name: "filePath", value: "/zz-path/root.pem" },
+            { name: "subject", value: "C=CH, O=Example Trust" },
+            { name: "notAfter", value: "2038-01-01T00:00:00.000Z" },
+          ],
+        }],
+      });
+      return result.items[0].managedCertificateId;
+    };
+    const id = await discover(1);
+    const readLabels = async () => (await pool.query(
+      `SELECT mc.common_name, i.id AS identity_id, i.common_name AS identity_label, t.id AS token_id,
+              t.name, t.domains, t.location, t.notes
+       FROM managed_certificates mc JOIN tokens t ON t.id = mc.token_id AND t.workspace_id = mc.workspace_id
+       JOIN certops_certificate_identities i ON i.workspace_id = mc.workspace_id AND i.fingerprint_sha256 = mc.fingerprint_sha256
+       WHERE mc.workspace_id = $1 AND mc.id = $2`, [world.workspaceId, id],
+    )).rows[0];
+    const first = await readLabels();
+    assert.equal(first.name, "Example Trust");
+    assert.doesNotMatch(JSON.stringify(first), /zz-/);
+    const seedOldLabels = async (name) => {
+      await pool.query("UPDATE managed_certificates SET common_name = $1, name = $1 WHERE id = $2", [host, id]);
+      await pool.query("UPDATE certops_certificate_identities SET common_name = $1 WHERE workspace_id = $2 AND fingerprint_sha256 = $3",
+        [host, world.workspaceId, fingerprint]);
+      await pool.query(
+        `UPDATE certops_identity_detail_history
+            SET certificate_details = jsonb_set(certificate_details, '{commonName}', to_jsonb($1::text))
+          WHERE workspace_id = $2 AND identity_id = $3`,
+        [host, world.workspaceId, first.identity_id],
+      );
+      await pool.query(
+        "UPDATE tokens SET name = $1, domains = ARRAY[$2::text], location = $2, notes = $3 WHERE id = $4",
+        [name, host, first.notes.replace("Example Trust", host), first.token_id],
+      );
+    };
+    await seedOldLabels(host);
+    assert.equal(await discover(2), id);
+    assert.deepEqual(await readLabels(), first);
+    const path = `certificate-identities/${first.identity_id}`;
+    const detail = (await certops("viewer", path).expect(200)).body.certificate;
+    assert.equal(detail.certificateSnapshot.commonName, first.name);
+    assert.doesNotMatch(JSON.stringify(detail), /zz-/);
+    const history = (await certops("manager", path).expect(200)).body.certificate;
+    assert.equal(history.certificateSnapshot.commonName, host);
+    await seedOldLabels("Operator label");
+    assert.equal(await discover(3), id);
+    assert.equal((await readLabels()).name, "Operator label");
   });
 });

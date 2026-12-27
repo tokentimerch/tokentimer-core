@@ -70,6 +70,8 @@ describe("pack-release (H10)", () => {
     assert.match(list.stdout,/package\/src\/windows-material\/connector\.ps1/);
     assert.match(list.stdout,/package\/src\/windows-material\/MaterialImport\.cs/);
     assert.match(list.stdout,/package\/src\/material-store\/azure\.js/);
+    assert.match(list.stdout, /^package\/bin\/explain-memory-stop\.sh$/m);
+    assert.match(list.stdout, /^package\/bin\/dns_certops\.sh$/m);
   });
 
   it("builds only amd64 for --windows-architecture and rejects unsupported combinations", () => {

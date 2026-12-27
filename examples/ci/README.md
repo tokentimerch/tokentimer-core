@@ -30,4 +30,8 @@ Create a [workspace automation token](../../docs/MANUAL_INTEGRATION_SCANS.md#cre
 
 For GitHub Actions, copy [github-vault-scan.yml](github-vault-scan.yml) to `.github/workflows/` and retain [vault-scan-import.cjs](vault-scan-import.cjs). Configure the same URLs and mounts as variables and the two tokens as secrets in the protected `tokentimer-vault` environment. The workflow can run on the default branch from **Run workflow** or daily at 02:15 UTC. Use a trusted runner that can reach TokenTimer.
 
-The script reports success without printing scan data. It exits nonzero on HTTP failures, incomplete scans, and item import errors. It does not request cleanup.
+The script never requests cleanup. It stops on HTTP failures, incomplete scans and import errors without printing scan data.
+
+- If TokenTimer uses a private CA, configure the scheduler to trust that CA using `NODE_EXTRA_CA_CERTS` before starting Node.
+- Keep CertOps publication bundles on a separate mount. Remove mounts with excluded paths from `VAULT_MOUNTS`.
+- Deleted KV versions can remain listed. If Vault omits deletion details, allow metadata reads for those paths so TokenTimer can confirm deletion. An unconfirmed read failure stops the entire import.
