@@ -502,8 +502,9 @@ test(
       fingerprintSha256: computeCertificateFingerprint(caCertificate),
     };
     await saveBundle(invalidCa, true);
-    await assert.rejects(execute(jobFor(0, 4, invalidCa)), {
-      code: "material_bundle_invalid",
+    assert.deepEqual(await execute(jobFor(0, 4, invalidCa)), {
+      status: "failed",
+      errorMessage: "material_bundle_invalid",
     });
     assert.equal(
       JSON.parse(
