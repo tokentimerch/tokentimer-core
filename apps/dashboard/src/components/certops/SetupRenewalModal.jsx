@@ -749,7 +749,10 @@ function setupErrorMessage(err) {
     return 'This certificate already has a renewal profile. Detach it before setting renewal up again.';
   }
   if (code === 'CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE') {
-    return "TokenTimer does not hold this certificate's key, so it is monitored only and cannot be renewed by an agent.";
+    return (
+      err?.response?.data?.error ||
+      'Check the deployment agent and key location before setting up renewal.'
+    );
   }
   if (code === 'CERTOPS_RENEWAL_SETUP_NO_DEPLOYED_PATH') {
     return 'No discovered deployment path is recorded for this certificate, so automatic renewal has nowhere to deploy to.';

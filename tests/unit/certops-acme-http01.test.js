@@ -157,6 +157,21 @@ describe("HTTP-01 job requests", () => {
     await assert.rejects(createJob(orphan, "renew", payload), { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" });
     assert.equal(orphan.inserted.length, 0);
   });
+
+  it("refuses a different HTTP-01 owner in previews and job requests", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    const payload = { ...BASE, ...HTTP01 };
+    const error = { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" };
+    for (const deployed_agent_id of [AGENT, null]) {
+      const client = database({ key_mode: "agent-local", status: "active", source: "agent_filesystem", deployed_agent_id });
+      await assert.rejects(preflightManualRenewalRouting({
+        client, workspaceId: WORKSPACE, certificateId: CERTIFICATE, payload: { ...payload, assignedAgentId: other },
+      }), error);
+      await assert.rejects(createJob(client, "renew", payload, { assignedAgentId: other }), error);
+      await assert.rejects(createJob(client, "renew", { ...payload, assignedAgentId: other }, { assignedAgentId: AGENT }), error);
+      assert.equal(client.inserted.length, 0);
+    }
+  });
 });
 
 describe("HTTP-01 renewal profiles", () => {

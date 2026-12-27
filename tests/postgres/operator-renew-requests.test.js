@@ -360,6 +360,54 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     }
   };
 
+  it("keeps HTTP-01 setup and manual renewals on the agent serving the webroot", async () => {
+    const deployed = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    for (const id of [deployed, other]) {
+      await pool.query(
+        `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+           credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
+         VALUES($1, $2, $3, $4, '0.24.0', '1.0.0', $5, $6, 'active', 'linux', $7, $8, NOW())`,
+        [id, workspaceId, crypto.randomUUID(), "web-" + id, "ttagent_" + crypto.randomBytes(8).toString("hex"),
+          crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
+          JSON.stringify(["acme-http01-webroot-v1", "evidence-claim-binding-v1"])],
+      );
+    }
+    const base = `/api/v1/workspaces/${workspaceId}/certops`;
+    const target = { type: "domain", reference: "app.example.com", certPath: "/etc/ssl/app.pem" };
+    const renewalProfile = { ...profile(), target, deploymentTargets: [target], challenge: { type: "http-01", webrootRef: "site" } };
+    delete renewalProfile.dns;
+    try {
+      for (const setup of [true, false]) {
+        await clearInFlight();
+        const cert = await seedRenewable(workspaceId, setup ? "http-setup" : "http-manual");
+        await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
+          [cert.profileId, JSON.stringify({ renewalProfile })]);
+        await pool.query(
+          "UPDATE managed_certificates SET status='active', deployed_agent_id=$2, deployed_cert_path=$3, profile_id=$4 WHERE id=$1",
+          [cert.managedId, deployed, setup ? "/etc/ssl/setup.pem" : target.certPath, setup ? null : cert.profileId],
+        );
+        const path = setup ? `${base}/certificates/${cert.managedId}/renewal-setup` : `${base}/jobs`;
+        const body = setup
+          ? { payload: { challengeType: "http-01", webrootRef: "site", commandRef: "renew.web", caEndpoint: "https://acme.example.test/directory" } }
+          : { operation: "renew", subjectType: "managed_certificate", subjectId: cert.managedId };
+        const send = assignedAgentId => request(app).post(path).set(as(manager)).send({ ...body, assignedAgentId });
+        const refused = await send(other);
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.equal(refused.body.code, "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE");
+        assert.equal(await countJobs(cert.managedId), 0);
+        for (const agentId of [undefined, deployed]) {
+          const accepted = await send(agentId);
+          assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+          assert.equal((await jobRow(accepted.body.job.id)).assigned_agent_id, deployed);
+          await clearInFlight();
+        }
+      }
+    } finally {
+      await clearInFlight();
+    }
+  });
+
   it("binds Windows ACME store renewals to the original agent for tokens and assistants", async () => {
     const { createAutomationToken } = require("../../apps/api/services/automationTokens");
     const token = await createAutomationToken({

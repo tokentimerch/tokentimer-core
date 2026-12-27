@@ -1316,13 +1316,28 @@ function resolveExecutorKindAndRouting(options, source, payload, autoAssignedAge
     );
   }
 
+  // The webroot and deployment paths are local to the recorded agent.
+  // A manual pin may confirm that agent, never move the renewal to another host.
+  const httpRenewal = options.operation === "renew" && usesHttp01(payload);
+  if (httpRenewal) {
+    const pins = [options.assignedAgentId, payload.assignedAgentId]
+      .map(value => normalizeOptionalShortText(value, "assignedAgentId"));
+    if (!autoAssignedAgentId || pins.some(id => id && id.toLowerCase() !== autoAssignedAgentId)) {
+      throw serviceError(
+        "HTTP-01 renewal requires the agent that serves this certificate's webroot. Check the recorded deployment agent.",
+        CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+      );
+    }
+  }
+
   // Derive the same raw requirements consumed by dispatch and renewal-path
   // health, then apply this write path's validation and normalization.
   const rawRouting = resolveAgentJobRoutingRequirements({
     operation: options.operation,
     executorKind,
-    assignedAgentId:
-      options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
+    assignedAgentId: httpRenewal
+      ? autoAssignedAgentId
+      : options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
     requiredTargetSelector: options.requiredTargetSelector,
     requiredDnsProvider: options.requiredDnsProvider,
     requiredCommandProfile: options.requiredCommandProfile,
@@ -1600,8 +1615,8 @@ async function resolveManagedCertificateJobDefaults({
 
   // The webroot belongs to one host, so an HTTP-01 renewal stays with the
   // agent that installed the certificate.
-  if (operation === "renew" && usesHttp01(payload) && row.deployed_agent_id) {
-    return { autoAssignedAgentId: row.deployed_agent_id };
+  if (operation === "renew" && usesHttp01(payload)) {
+    return { autoAssignedAgentId: row.deployed_agent_id || null };
   }
 
   // The ACME store creator binds renewals to the original agent. Include
@@ -1832,7 +1847,7 @@ async function preflightManualRenewalRouting({ client, workspaceId, certificateI
     db: client, workspaceId, source: "api", operation: "renew",
     subjectType: "managed_certificate", subjectId: certificateId, payload, assignedAgentId: payload.assignedAgentId,
   });
-  return resolveExecutorKindAndRouting({}, "api", payload, autoAssignedAgentId);
+  return resolveExecutorKindAndRouting({ operation: "renew" }, "api", payload, autoAssignedAgentId);
 }
 
 function jobFromRow(row, viewerUserId = null) {
@@ -2332,7 +2347,7 @@ async function createCertificateJob(options) {
     requiredTargetSelector,
     requiredDnsProvider,
     requiredCommandProfile,
-  } = resolveExecutorKindAndRouting(options, source, payload, autoAssignedAgentId);
+  } = resolveExecutorKindAndRouting({ ...options, operation }, source, payload, autoAssignedAgentId);
   if (["renew", "issue", "continue-enrollment"].includes(operation) && payload.target?.type === "windows-iis") {
     await require("./windowsIisConsent").assertIndependentIisTarget({ client:db,workspaceId,
       agentId:assignedAgentId,target:payload.target,recovery:operation === "continue-enrollment" });
