@@ -94,7 +94,7 @@ for (const algorithm of ["rsa", "prime256v1", "secp384r1"]) test(
     // Windows refuses the file password before it writes anything.
     const refused = await executePinnedDeployment(options(1, { password: "wrong" }));
     assert.deepEqual([refused.status, refused.errorMessage], ["failed", "material_windows_import_failed"]);
-    assert.deepEqual([fs.existsSync(record), storeHas(thumbprint), addedKeys()], [false, false, []]);
+    assert.deepEqual([recorded().uncertain, recorded().installed, storeHas(thumbprint), addedKeys()], [false, false, false, []]);
 
     // Windows saves the private key, then the helper stops before it adds the certificate.
     const partial = options(2, { thumbprint: "0".repeat(40) });
@@ -108,7 +108,8 @@ for (const algorithm of ["rsa", "prime256v1", "secp384r1"]) test(
 
     // Once the leftover key is gone, the recovery command releases the destination.
     fs.rmSync(path.join(keyDirectory, addedKeys()[0]));
-    await assert.rejects(() => reconcilePinnedDeployment({ ...next, originalJobId: partial.job.jobId }), { code: "material_windows_import_failed" });
+    const absent = await reconcilePinnedDeployment({ ...next, originalJobId: partial.job.jobId });
+    assert.deepEqual(absent, { reconciled: true, installed: false, bindingId, generation: 2, fingerprintSha256: issued.fingerprintSha256 });
     assert.deepEqual(recover(), { reconciled: true, installed: false, bindingId, generation: 2 });
     const installed = await executePinnedDeployment(next);
     assert.deepEqual([installed.status, installed.errorMessage, installed.deploymentReceipt.installed], ["succeeded", null, true]);

@@ -7,6 +7,38 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
+describe("issuer revocation configuration", () => {
+  const { validateIssuerRevocationMappings } = require("./index");
+  const stat = { isFile: () => true, isSymbolicLink: () => false, uid: 1200, mode: 0o600 };
+  const accountId = "a".repeat(32);
+  const entry = { workspaceId: "w", registrationId: "r", agentId: "a", accountId,
+    accountUri: "https://ca.example/account/1", directoryUrl: "https://ca.example/directory",
+    approvedOrigin: "https://ca.example", accountDirectory: "/accounts/" + accountId };
+  const check = (list, overrides = {}, platform = "linux") =>
+    validateIssuerRevocationMappings(list, "/state/config.json", { ...stat, ...overrides }, platform, 1200);
+
+  it("accepts complete mappings and an empty list on Linux", () => {
+    assert.deepEqual(check([entry]), [entry]);
+    assert.deepEqual(check([]), []);
+  });
+  it("distinguishes the platform, file, owner and mode", () => {
+    assert.throws(() => check([], {}, "win32"), /only on Linux/);
+    assert.throws(() => check([], { isSymbolicLink: () => true }), /regular file/);
+    assert.throws(() => check([], { uid: 1 }), /agent user/);
+    assert.throws(() => check([], { mode: 0o640 }), /config\.json.*chmod 600/);
+    assert.throws(() => check({}), /array/);
+    assert.throws(() => check(Array(101).fill(entry)), /100 entries/);
+  });
+  it("rejects invalid fields without echoing names or values from the entry", () => {
+    assert.throws(() => check([{ ...entry, accountUri: undefined }]), /entry 1.*accountUri/);
+    assert.throws(() => check([{ ...entry, privateField: "sensitive" }]), err =>
+      /unexpected field/.test(err.message) && !/privateField|sensitive/.test(err.message));
+    assert.throws(() => check([{ ...entry, accountDirectory: "relative" }]), /absolute/);
+    assert.throws(() => check([{ ...entry, approvedOrigin: "https://other.example" }]), /approvedOrigin/);
+    assert.throws(() => check([{ ...entry, accountUri: "invalid" }]), /valid directoryUrl/);
+  });
+});
+
 const {
   resolveConfigDir,
   ensureConfigDir,

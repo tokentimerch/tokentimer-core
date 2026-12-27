@@ -6,7 +6,7 @@ const { createWorkspace, pool, query } = require("./issuer-revocation-fixture");
 const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
 const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
 
-const { fenceAgentInFlightWork } = require("../../apps/api/services/certops/agentRegistry");
+const { fenceAgentInFlightWork, retireAgent } = require("../../apps/api/services/certops/agentRegistry");
 const { validateSignedJob } = require("../../packages/contracts/certops/validate-signed-job.cjs");
 
 const DAY = 86400000;
@@ -91,6 +91,47 @@ test("evidence that is stale, future, untrusted, incomplete or about the issuer 
   await assert.rejects(f.report(signed, { status: "succeeded" }), { code: "CERTOPS_AGENT_RESULT_STATUS_INVALID" });
   const [{ n }] = await query("SELECT count(*)::int AS n FROM certops_issuer_revocation_observations WHERE request_job_id = $1", [jobId]);
   assert.equal(n, cases.length);
+});
+
+test("a failed request without a first lease confirmation was never sent", async () => {
+  const f = await createWorkspace({ approval: false });
+  const { job } = await f.request();
+  for (let i = 0; i < 3; i++) {
+    if (i) await query("UPDATE certificate_jobs SET next_attempt_at = NOW() WHERE id = $1", [job.id]);
+    assert.equal((await f.claim())[0].jobId, job.id);
+    await reapLease(f, job.id);
+  }
+  const row = await f.job(job.id);
+  assert.deepEqual([row.status, row.issuer_revocation_started_at], ["failed", null]);
+  assert.equal((await only(f)).caResponse.state, "not_sent");
+  assert.equal((await f.request()).created, true);
+});
+
+test("concurrent status checks share one job regardless of UUID case", async () => {
+  const f = await createWorkspace();
+  const jobId = await f.finish("ca_accepted", "succeeded");
+  const checks = await Promise.all([f.check(jobId.toUpperCase()), f.check(jobId)]);
+  assert.equal(checks[0].job.id, checks[1].job.id);
+  assert.equal((await f.job(checks[0].job.id)).subject_id, jobId);
+  assert.equal(await count(f, "verify-issuer-revocation"), 1);
+});
+
+test("retirement closes queued checks and requests without resending or discarding the original result", async () => {
+  for (const operation of ["request", "check"]) {
+    const f = await createWorkspace({ approval: false });
+    const sent = operation === "check" ? await f.finish("ca_accepted", "succeeded") : null;
+    const { job } = sent ? await f.check(sent) : await f.request();
+    await retireAgent({ workspaceId: f.workspaceId, agentId: f.agentRowId, retiredBy: f.owner, env: f.env });
+    await f.sweep();
+    const shown = await only(f);
+    assert.equal((await f.job(job.id)).status, "rejected");
+    assert.equal(shown.confirmation.agentRetired, true);
+    assert.equal(shown.confirmation.nextCheckAt, null);
+    assert.equal(shown.confirmation.checkInProgress, false);
+    assert.equal(shown.actions.checkNow, false);
+    assert.equal(shown.caResponse.state, sent ? "accepted" : "none");
+    if (!sent) assert.equal(shown.request.state, "cancelled");
+  }
 });
 
 test("a lost reply is checked and never sent again", async () => {
@@ -211,6 +252,24 @@ test("a request that cannot be checked does not hold back the others", async () 
     await query("DROP FUNCTION refuse_test_check()");
   }
   assert.deepEqual([await checks(ids[0]), await checks(ids[1])], [0, 1]);
+});
+
+test("the CA response exposes only known refusal codes for the reported outcome", async () => {
+  const f = await createWorkspace({ approval: false });
+  for (const [outcome, errorMessage, expected] of [
+    ["refused", "issuer_origin_denied", "issuer_origin_denied"],
+    ["refused", "issuer_account_unavailable", "issuer_account_unavailable"],
+    ["pre_send_failure", "issuer_ca_unreachable", "issuer_ca_unreachable"],
+    ["ca_rejected", "issuer_ca_rejected", "issuer_ca_rejected"],
+    ["ca_rejected", "issuer_origin_denied", null],
+    ["refused", "issuer_ca_unreachable", null],
+    ["pre_send_failure", "account directory /private/example", null],
+  ]) {
+    await f.finish(outcome, "blocked", { errorMessage });
+    const shown = await only(f);
+    assert.equal(shown.caResponse.reasonCode, expected);
+    assert.doesNotMatch(JSON.stringify(shown), /private\/example/);
+  }
 });
 
 test("a CA rejection and a proven non-send allow one new request", async () => {

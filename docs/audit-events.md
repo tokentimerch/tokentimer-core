@@ -34,7 +34,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `AUTOMATION_TOKEN_CREATED` and `AUTOMATION_TOKEN_REVOKED` record `automation_token_id`, `automation_token_prefix`, and `automation_token_name`. Creation also records `scopes`, `expires_at`, and `inventory_token_id` when tracking is enabled. Scans, imports, cleanup and renewal requests that use the token show **Workspace automation token (HTTP API)** on the activity, not a `LOGIN_SUCCESS`. Their details include the same token identifiers, never its secret. Integration activity using a signed-in session or the internal worker also identifies that authentication method.
 - `TOKEN_CREATED` records `name`, `type`, and `category`. An operator inventory import records type and category with operator provenance.
 - `TOKEN_UPDATED` records `fields` and optional `changes`, `name`, or `bulk`. Integration refreshes may include `reason`, `name`, `type`, `category`, `source`, `mount`, and `path`.
-- `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. An obsolete-token removal uses `reason: import_cleanup`.
+- `TOKEN_DELETED` records `name` and, when available, `reason`, `bulk`, `location`, or `provider`. Reasons include `import_cleanup` for obsolete tokens and `automation_token_revoked` for expiry records removed on revocation.
 - `TOKEN_IMPORTED` records `source`, `name`, `type`, `category`, and optional Vault `mount` and `path`. `TOKENS_IMPORTED` records `source`, `created_count`, `updated_count`, `error_count`, `deleted_count`, `detached_count` and optional `filtered_out_count` or an `errors` summary.
 - `TOKENS_TRANSFERRED_BETWEEN_WORKSPACES` records `from_workspace_id`, `to_workspace_id`, `moved`, `dropped_contact_groups`, `moved_monitors`, and `moved_certificates`.
 - `TOKENS_REASSIGNED_CONTACT_GROUP` records `from_group_id`, `to_group_id`, and `updated`.
@@ -94,5 +94,9 @@ Connection and read events also name the represented user and never contain cred
 - **If recording fails**, the assistant still gets its answer. The API logs `Operator activity audit write failed`. Acquiring a database connection and waiting for a lock each have a 250 ms limit. Each statement has a one-second limit. Changes still require their own audit events.
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
+
+## Personal history
+
+Personal history and its CSV and JSON exports use your current access in each workspace for CertOps events. As a viewer, you can search these events by action and read their [public details](certops/audit-events.md). After leaving the workspace, you no longer see its CertOps events. Account activity and system administrator access are unchanged.
 
 Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.

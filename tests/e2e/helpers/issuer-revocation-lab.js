@@ -5,9 +5,9 @@
 //   agent --> https://acme.lab.test (counting proxy) --> Pebble on loopback
 //   agent --> http://status.lab.test (OCSP or CRL signed by Pebble's issuer)
 //
-// Both names resolve to 198.51.100.10, a documentation address (RFC 5737) that
-// exists only on this host. The agent refuses loopback responders and CAs, and
-// that rule stays untouched here.
+// The production CA transport rejects loopback and documentation ranges.
+// Keep the simulated public endpoint on this disposable host. Install a
+// fallback unreachable route before publishing either test name.
 //
 // The proxy's own TLS root enters the host trust store for the run and is
 // removed in close(). Pebble's issuing root is trusted only by the agent's
@@ -22,7 +22,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 
-const ADDRESS = "198.51.100.10";
+const ADDRESS = "192.31.196.254";
 const ACME_HOST = "acme.lab.test";
 const STATUS_HOST = "status.lab.test";
 const HOST_ROOT = "/usr/local/share/ca-certificates/tokentimer-issuer-revocation-lab.crt";
@@ -85,8 +85,14 @@ async function startLab({ directory, statusKind = "ocsp" }) {
     undo.push(() => { fs.rmSync(HOST_ROOT, { force: true }); run("update-ca-certificates", ["--fresh"]); });
     fs.copyFileSync(pem(directory, "tls-root.pem"), HOST_ROOT);
     run("update-ca-certificates", []);
-    undo.push(() => run("ip", ["addr", "del", `${ADDRESS}/32`, "dev", "lo"]));
-    run("ip", ["addr", "add", `${ADDRESS}/32`, "dev", "lo"]);
+    const prefix = `${ADDRESS}/32`;
+    run("ip", ["route", "add", "unreachable", prefix]);
+    undo.push(() => run("ip", ["route", "del", "unreachable", prefix]));
+    run("ip", ["addr", "add", prefix, "dev", "lo", "noprefixroute"]);
+    undo.push(() => run("ip", ["addr", "del", prefix, "dev", "lo"]));
+    const [route] = JSON.parse(run("ip", ["-j", "route", "get", ADDRESS]));
+    assert.equal(route.type, "local");
+    assert.equal(route.dev, "lo");
     // Rewritten in place: containers bind-mount this file.
     const hosts = fs.readFileSync("/etc/hosts", "utf8");
     undo.push(() => fs.writeFileSync("/etc/hosts", hosts));

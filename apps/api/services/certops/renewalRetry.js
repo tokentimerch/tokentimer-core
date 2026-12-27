@@ -14,10 +14,10 @@ const RETRY_DELAYS_HOURS = Object.freeze([1, 3, 6, 12, 24, 24, 24]);
 /**
  * The host is unchanged and no certificate was issued: the ACME client reported
  * a failure, or the lease expired before an agent started. A client that was
- * killed or timed out has no exit code: its order may have completed. That case
- * and later failures stay manual, because each new attempt would order one more
- * certificate. So do shared publications and Windows store jobs, which resume
- * their original order.
+ * killed or timed out can report no exit code or a signal-style code (128+).
+ * Its order may have completed. That case and later failures stay manual,
+ * because each new attempt would order one more certificate. Shared
+ * publications and Windows store jobs resume their original order.
  */
 const SAFE_FAILURE_SQL = `(
   j.operation = 'renew' AND j.mode = 'real' AND j.status = 'failed'
@@ -31,7 +31,7 @@ const SAFE_FAILURE_SQL = `(
        AND e.created_by_agent_id IS NOT NULL
        AND e.evidence_type = 'validation.failed'
        AND e.metadata->>'step' = 'acme'
-       AND e.metadata->>'exitCode' ~ '^[0-9]+$'))
+       AND e.metadata->>'exitCode' ~ '^([1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])$'))
 )`;
 
 const retryKey = (initialKey, attempt) => `${initialKey}:retry:${attempt}`;
@@ -40,7 +40,8 @@ const retryKey = (initialKey, attempt) => `${initialKey}:retry:${attempt}`;
  * Decides whether a due certificate gets a renewal job now.
  *
  * The newest renewal of the certificate decides, whoever requested it: a
- * refused, cancelled or uncertain job stops the series.
+ * refused, deliberately cancelled or uncertain job stops the series. An
+ * operator request that expired before execution never took its place.
  *
  * @returns {Promise<{ key: string, attempt: number, previousJobId?: string }
  *   | { existingId: string }>} the key of the job to create, or the job that
@@ -70,6 +71,12 @@ async function nextRenewalAttempt({ client, workspaceId, certificateId, initialK
        FROM certificate_jobs j
       WHERE j.workspace_id = $1 AND j.operation = 'renew' AND j.mode = 'real'
         AND j.subject_type = 'managed_certificate' AND j.subject_id = $2
+        AND NOT (j.status = 'cancelled' AND COALESCE(j.error_code, '') IN
+            ('approval_window_ended', 'connection_expired') AND EXISTS (
+          SELECT 1 FROM operator_action_requests r
+           WHERE r.workspace_id = j.workspace_id AND r.job_id = j.id
+             AND r.state_reason = j.error_code AND r.state_override IN ('expired', 'cancelled')
+        ))
       ORDER BY j.created_at DESC, j.id DESC
       LIMIT 1`,
     [workspaceId, String(certificateId), RETRY_DELAYS_HOURS[attempt - 1]],
@@ -79,20 +86,26 @@ async function nextRenewalAttempt({ client, workspaceId, certificateId, initialK
 }
 
 /**
- * True for a failed retry that another retry follows. The first failure of a
- * series alerts, and so does the last one.
+ * Classify the failed job at enqueue time. Eligibility is not a guarantee
+ * that the scheduler or an agent will be able to start the next job.
  */
-async function isFollowedByRetry({ client, workspaceId, jobId }) {
+async function renewalRetryStage({ client, workspaceId, jobId }) {
   const result = await client.query(
     `SELECT j.idempotency_key FROM certificate_jobs j
       WHERE j.workspace_id = $1 AND j.id = $2 AND j.source = 'automation'
         AND ${SAFE_FAILURE_SQL}`,
     [workspaceId, jobId],
   );
-  const attempt = Number(
-    /:retry:(\d+)$/.exec(result.rows[0]?.idempotency_key || "")?.[1] || 0,
-  );
-  return attempt > 0 && attempt < RETRY_DELAYS_HOURS.length;
+  const key = result.rows[0]?.idempotency_key;
+  if (!key?.startsWith("certops-renewal:")) return null;
+  const attempt = Number(/:retry:(\d+)$/.exec(key)?.[1] || 0);
+  if (attempt === 0) return "eligible";
+  return attempt < RETRY_DELAYS_HOURS.length ? "intermediate" : "exhausted";
 }
 
-module.exports = { RETRY_DELAYS_HOURS, isFollowedByRetry, nextRenewalAttempt };
+// Workers that only consume the suppression decision can upgrade separately.
+async function isFollowedByRetry(context) {
+  return (await renewalRetryStage(context)) === "intermediate";
+}
+
+module.exports = { RETRY_DELAYS_HOURS, isFollowedByRetry, renewalRetryStage, nextRenewalAttempt };

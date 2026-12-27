@@ -106,8 +106,8 @@ describe("Vault KV scan behavior", () => {
     const metadata = { status: 200, body: {
       data: {
         current_version: 1,
-        versions: { 1: { destroyed: false, deletion_time: "" } },
-        updated_time: "2026-01-31T23:00:00Z",
+        versions: { 1: { destroyed: false, deletion_time: "", created_time: "2026-01-31T23:00:00Z" } },
+        updated_time: "2026-03-01T23:00:00Z",
         custom_metadata: { last_rotated_at: "2026-01-15", sentinel: "do-not-return-this" },
       },
     } };
@@ -717,6 +717,88 @@ describe("Vault KV scan behavior", () => {
       } finally {
         await vault.close();
       }
+    });
+  });
+
+  describe("listed KV versions and denied mount listings", () => {
+    const mounts = { data: {
+      "secret/": { type: "kv", options: { version: "2" } },
+      "pki/": { type: "pki" },
+    } };
+    const live = { data: { data: { expires_at: "2030-01-01" } } };
+    async function scan(routes, include = { kv: true, pki: false }) {
+      const vault = await startFakeVault({
+        "GET /v1/sys/mounts": { status: 200, body: mounts },
+        "LIST /v1/secret/metadata/": { status: 200, body: { data: { keys: ["live", "other"] } } },
+        "GET /v1/secret/data/live": { status: 200, body: live },
+        ...routes,
+      });
+      try {
+        return await mod.scanVault({ address: vault.address, token: "fixture", include });
+      } finally {
+        await vault.close();
+      }
+    }
+
+    it("continues after a confirmed deletion or destruction without extra read privileges", async () => {
+      for (const metadata of [
+        { version: 1, destroyed: false, deletion_time: "2020-01-01T01:02:03Z" },
+        { version: 2, destroyed: true, deletion_time: "" },
+      ]) {
+        const result = await scan({
+          "GET /v1/secret/data/other": { status: 404, body: { data: { data: null, metadata } } },
+          "GET /v1/secret/metadata/other": { status: 403, body: { errors: ["denied"] } },
+        });
+        expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+        expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+      }
+    });
+
+    it("accepts a deletion confirmed by the current metadata version when the data response is empty", async () => {
+      const result = await scan({
+        "GET /v1/secret/metadata/other": { status: 200, body: {
+          data: { current_version: 2, versions: { 2: { destroyed: true, deletion_time: "" } } },
+        } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items).to.have.length(1);
+    });
+
+    it("keeps unconfirmed 404s, future deletions and failed reads ineligible for cleanup", async () => {
+      const missing = { status: 404, body: { errors: [] } };
+      const future = { version: 2, destroyed: false, deletion_time: "2099-01-01T00:00:00Z" };
+      for (const response of [
+        missing,
+        { status: 404, body: { data: { data: null, metadata: future } } },
+        { status: 404, body: { data: { data: null, metadata: { ...future, deletion_time: "1" } } } },
+        { status: 404, body: { data: { metadata: { destroyed: "true" } } } },
+        { status: 500, body: { data: { data: null, metadata: { ...future, destroyed: true } } } },
+      ]) {
+        const result = await scan({ "GET /v1/secret/data/other": response });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true });
+      }
+    });
+
+    it("does not treat a live or unreadable metadata version as a confirmed deletion", async () => {
+      for (const metadata of [
+        { status: 200, body: { data: {
+          current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } },
+        } } },
+        { status: 403, body: { errors: ["denied"] } },
+      ]) {
+        const result = await scan({ "GET /v1/secret/metadata/other": metadata });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true, permissionDenied: metadata.status === 403 });
+      }
+    });
+
+    it("reports access denied on both KV and PKI listings", async () => {
+      const denied = { status: 403, body: { errors: ["denied"] } };
+      const result = await scan({
+        "LIST /v1/secret/metadata/": denied,
+        "LIST /v1/pki/certs": denied,
+      }, { kv: true, pki: true });
+      expect(result.summary).to.have.length(2);
+      for (const entry of result.summary) expect(entry).to.include({ complete: false, permissionDenied: true });
     });
   });
 
