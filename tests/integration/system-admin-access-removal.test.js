@@ -253,6 +253,26 @@ describe("Workspace access after system admin removal", () => {
     for (const id of [added, raised]) expect(await roleIn(id)).to.equal("admin");
   });
 
+  it("distinguishes removed invitations from grants that still explain manager access", async () => {
+    const ids = [];
+    for (const grant of ["MEMBER_INVITED_OR_UPDATED", "WORKSPACE_MEMBERSHIP_ACCEPTED"]) {
+      const id = await createWorkspace([[person, "workspace_manager"]]);
+      ids.push(id);
+      await TestUtils.execQuery(
+        `INSERT INTO audit_events (actor_user_id, subject_user_id, action, workspace_id, metadata)
+         VALUES ($1, $2, $3, $4, '{"role":"workspace_manager"}'),
+                ($5, $2, 'MEMBER_REMOVED', $4, '{"removed_role":"workspace_manager"}')`,
+        [grant === "WORKSPACE_MEMBERSHIP_ACCEPTED" ? person.id : owner.id, person.id, grant, id, owner.id],
+      );
+    }
+    await setSystemAdmin(person, true);
+    const removal = await setSystemAdmin(person, false);
+    expect(removal.body.manager_access_to_review.map((item) => item.workspace_id)).to.have.members(ids);
+    const entry = (await runReport(pool)).former_system_admins.find((item) => item.user_id === person.id);
+    expect(entry.workspaces.map((item) => item.workspace_id)).to.have.members(ids);
+    for (const id of ids) expect(await roleIn(id)).to.equal("workspace_manager");
+  });
+
   it("keeps and reports access of unknown origin", async () => {
     const [unknown, raised, accepted] = [
       await createWorkspace([[person, "workspace_manager"]]),
