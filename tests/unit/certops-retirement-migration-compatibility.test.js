@@ -51,6 +51,32 @@ test("retirement preview keeps an already applied rotation tail before recovery"
   }
 });
 
+test("compact previews preserve automation and membership history that predates ACME receipts", () => {
+  const sso = [...ledger.filter((row) => row.version <= 114), { version: 115, name: "shared_sso_schema" }];
+  const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
+  const oldRegistry = migrations.filter(({ version }) => version !== 140 && version <= 148);
+  for (const initial of [preview, sso]) {
+    const before = identities(composeMigrations(oldRegistry, initial));
+    const start = before.findIndex(({ name }) => name === "workspace_automation_tokens");
+    assert.deepEqual(before.slice(start).map(({ name }) => name), [
+      "workspace_automation_tokens", "automation_renewal_requests", "system_admin_membership_origin",
+    ]);
+    for (let count = 1; count <= 3; count++) {
+      const applied = before.slice(0, start + count);
+      const plan = identities(composeMigrations(migrations, applied));
+      assert.deepEqual(plan.slice(0, applied.length), applied);
+      assert.equal(plan[applied.length].name, "certops_acme_file_issuance_receipts");
+      validateMigrationHistory(plan);
+      assert.deepEqual(identities(composeMigrations(migrations, plan)), plan);
+    }
+    const swapped = before.slice();
+    swapped[start] = { ...before[start], name: before[start + 1].name };
+    swapped[start + 1] = { ...before[start + 1], name: before[start].name };
+    assert.throws(() => composeMigrations(migrations, swapped), /Unsupported Core/);
+    assert.throws(() => composeMigrations(migrations, before.filter((_, i) => i !== start + 1)), /Unsupported Core/);
+  }
+});
+
 test("an upgraded preview receives migrations 143 to 147 before or after 148 and 149", () => {
   const identities = (rows) => rows.map(({ version, name }) => ({ version, name }));
   const reserved = [143, 144, 145, 146, 147];
