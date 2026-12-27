@@ -30,6 +30,9 @@ function fixture() {
       },
     },
     "../utils/logger": { logger: { debug: noop, warn: noop } },
+    "../services/certops/auditVisibility": {
+      loadPersonalAuditRows: () => assert.fail("Requeue must not read personal audit history"),
+    },
     "../services/audit": {
       async writeAudit(event) {
         calls.audit.push(event);
