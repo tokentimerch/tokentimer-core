@@ -1428,11 +1428,13 @@ export default function CertOpsCertificates() {
         onClose={() => setSetupTarget(null)}
         workspaceId={workspaceId}
         certificate={setupTarget}
-        onSetUp={() => {
-          showSuccess(
-            'Renewing now',
-            'Automatic renewal will be configured once this renewal job succeeds.'
-          );
+        onSetUp={job => {
+          if (job?.status !== 'pending_approval') {
+            showSuccess(
+              'Renewing now',
+              'Automatic renewal will be configured once this renewal job succeeds.'
+            );
+          }
           refresh();
         }}
       />
