@@ -7,13 +7,14 @@ const { spawnSync } = require("node:child_process");
 const { createServer } = require("node:net");
 const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
-const { test, after } = require("node:test");
+const { test, after, before } = require("node:test");
 const express = require("../../apps/api/node_modules/express");
 const request = require("supertest");
 const { pool } = require("../../apps/api/db/database");
 const { persistScan } = require("../../apps/api/services/integrationScans");
 const { guardAutomationTokenRoutes } = require("../../apps/api/middleware/automation-token-boundary");
 
+before(migrate);
 after(() => pool.end());
 
 function migrate() {
@@ -28,8 +29,7 @@ function migrate() {
   }
 }
 
-test("workspace tokens scan and import without a user and survive creator removal", async (t) => {
-  migrate();
+async function setupWorkspace(t) {
   const workspace = randomUUID();
   const other = randomUUID();
   const users = {};
@@ -44,7 +44,11 @@ test("workspace tokens scan and import without a user and survive creator remova
   t.after(async () => {
     await pool.query("DELETE FROM audit_events WHERE actor_user_id = $1 AND action = 'INTEGRATION_SCAN'", [users.manager]);
     await pool.query("DELETE FROM workspaces WHERE id = ANY($1::uuid[])", [[workspace, other]]);
-    await pool.query("DELETE FROM users WHERE id = ANY($1::int[])", [Object.values(users)]);
+    // Keep subjects still referenced by the immutable ledger in this disposable database.
+    await pool.query(
+      "DELETE FROM users u WHERE id = ANY($1::int[]) AND NOT EXISTS (SELECT 1 FROM audit_events WHERE subject_user_id = u.id)",
+      [Object.values(users)],
+    );
   });
   await pool.query("INSERT INTO workspaces (id, name, created_by) VALUES ($1, 'Automation', $3), ($2, 'Other', $3)", [workspace, other, users.owner]);
   await pool.query(
@@ -64,11 +68,122 @@ test("workspace tokens scan and import without a user and survive creator remova
   app.use(require("../../apps/api/routes/integrations"));
   app.use(require("../../apps/api/routes/automation-tokens"));
   app.use(require("../../apps/api/routes/usage"));
+  app.use(require("../../apps/api/routes/workspaces"));
+  app.use(require("../../apps/api/routes/tokens"));
 
   const path = `/api/v1/workspaces/${workspace}/automation-tokens`;
   const vault = "/api/v1/integrations/vault";
   const issue = (options = {}) => request(app).post(path).set("x-test-user", "creator")
     .send({ name: "Vault automation fixture", scopes: ["scan", "import"], ...options }).expect(201);
+  return { app, path, vault, issue, users, workspace, other };
+}
+
+test("a mixed transfer is rejected atomically and only the actor sees their personal audit", async (t) => {
+  const { app, issue, path, workspace, other, users } = await setupWorkspace(t);
+  await pool.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'workspace_manager')", [other, users.manager]);
+  const { body: { token } } = await issue();
+  const id = token.inventory_token_id;
+  const { rows: [ordinary] } = await pool.query(
+    `INSERT INTO tokens(workspace_id,user_id,created_by,name,type,category,expiration)
+     VALUES ($1,$2,$2,'Ordinary','secret','key_secret','2099-01-01') RETURNING id`,
+    [workspace, users.manager],
+  );
+  const transfer = (user, ids) => request(app).post(`/api/v1/workspaces/${other}/transfer-tokens`)
+    .set("x-test-user", user).send({ from_workspace_id: workspace, token_ids: ids });
+  const selection = [ordinary.id, String(id), id];
+  await transfer("creator", selection).expect(403);
+  const { body } = await transfer("manager", selection).expect(409);
+  assert.equal(body.code, "TRANSFER_CONFLICT");
+  const remaining = await pool.query("SELECT id FROM tokens WHERE workspace_id=$1 AND id=ANY($2::int[])", [workspace, selection]);
+  assert.equal(remaining.rowCount, 2);
+  await transfer("manager", [ordinary.id]).expect(200);
+  await request(app).delete(`/api/tokens/${id}`).set("x-test-user", "viewer").expect(403);
+  await request(app).delete(`${path}/${token.id}`).set("x-test-user", "manager").expect(200);
+
+  // Unrelated actor-only events stay outside the personal scope.
+  await pool.query(
+    `INSERT INTO audit_events(workspace_id, actor_user_id, action, target_type, metadata)
+     VALUES ($1, $2, 'INTEGRATION_SCAN', 'integration', $3)`,
+    [workspace, users.manager, { automation_token_id: token.id }],
+  );
+  for (const url of ["/api/audit-events", "/api/account/export-audit"]) {
+    const actionsFor = async user => {
+      const { body: data } = await request(app).get(url).set("x-test-user", user).query({ scope: "user" }).expect(200);
+      return (data.events || data)
+        .filter(row => row.metadata?.automation_token_id === token.id || (row.action === "TOKEN_DELETED" && row.target_id === id))
+        .map(row => row.action).sort();
+    };
+    assert.deepEqual(await actionsFor("creator"), ["AUTOMATION_TOKEN_CREATED"]);
+    assert.deepEqual(await actionsFor("manager"), ["AUTOMATION_TOKEN_REVOKED", "TOKEN_DELETED"]);
+  }
+});
+
+// Queue both requests behind the same inventory row. The second request can
+// wait on the first row waiter, so count both levels of the blocking chain.
+async function contendForRecord(id, first, second) {
+  const blocker = await pool.connect();
+  const pending = [];
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT id FROM tokens WHERE id=$1 FOR UPDATE", [id]);
+    for (const operation of [first, second]) {
+      pending.push(Promise.resolve(operation));
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        const { rows } = await blocker.query(
+          `WITH waiting AS (
+             SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_locks WHERE NOT granted
+           )
+           SELECT pid FROM waiting WHERE pg_backend_pid()=ANY(blockers)
+             OR blockers && ARRAY(SELECT pid FROM waiting WHERE pg_backend_pid()=ANY(blockers))`,
+        );
+        if (rows.length >= pending.length) break;
+        assert.ok(Date.now() < deadline, "Both requests must wait on the inventory row");
+        await delay(20);
+      }
+    }
+  } finally {
+    await blocker.query("ROLLBACK");
+    blocker.release();
+    await Promise.allSettled(pending);
+  }
+  return Promise.all(pending);
+}
+
+test("revocation and competing deletions produce exactly one deletion audit", async (t) => {
+  const { app, issue, path, workspace, users } = await setupWorkspace(t);
+  for (const [first, second] of [["single", "revoke"], ["bulk", "revoke"], ["revoke", "single"], ["revoke", "bulk"], ["single", "single"]]) {
+    const { body: { token } } = await issue();
+    const id = token.inventory_token_id;
+    const remove = (kind, user) => {
+      if (kind === "revoke") return request(app).delete(`${path}/${token.id}`).set("x-test-user", user);
+      if (kind === "bulk") return request(app).delete("/api/tokens/bulk").set("x-test-user", user).send({ ids: [id] });
+      return request(app).delete(`/api/tokens/${id}`).set("x-test-user", user);
+    };
+    const [winner, follower] = await contendForRecord(id, remove(first, "manager"), remove(second, "creator"));
+    assert.equal(winner.status, 200);
+    if (first === "bulk") assert.deepEqual(winner.body.results.success, [id]);
+    assert.equal(follower.status, second === "single" ? 404 : 200);
+    if (second === "single") assert.equal(follower.body.code, "TOKEN_NOT_FOUND");
+    if (second === "bulk") {
+      assert.equal(follower.body.successCount, 0);
+      assert.deepEqual(follower.body.results.failed, [{ id, reason: "Not found" }]);
+    }
+    const { rows: [state] } = await pool.query("SELECT revoked_at, inventory_token_id FROM workspace_automation_tokens WHERE id=$1", [token.id]);
+    assert.equal(state.inventory_token_id, null);
+    assert.equal(Boolean(state.revoked_at), [first, second].includes("revoke"));
+    const events = await pool.query(
+      "SELECT actor_user_id, metadata FROM audit_events WHERE workspace_id=$1 AND action='TOKEN_DELETED' AND target_id=$2",
+      [workspace, id],
+    );
+    assert.equal(events.rowCount, 1);
+    assert.equal(events.rows[0].actor_user_id, users.manager);
+    assert.equal(events.rows[0].metadata.name, token.name);
+  }
+});
+
+test("workspace tokens scan and import without a user and survive creator removal", async (t) => {
+  const { app, path, vault, issue, users, workspace, other } = await setupWorkspace(t);
   await request(app).get(path).set("x-test-user", "viewer").expect(403);
   await request(app).post(path).set("x-test-user", "viewer").send({ name: "Vault", scopes: ["scan"] }).expect(403);
   await request(app).post(path).set("x-test-user", "creator").send({ name: "🔑🔑", scopes: ["scan"] }).expect(400);

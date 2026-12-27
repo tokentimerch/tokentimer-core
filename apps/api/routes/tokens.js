@@ -1636,13 +1636,17 @@ router.delete(
           [authorizedIds],
         );
 
-        // Delete the tokens
-        await pool.query("DELETE FROM tokens WHERE id = ANY($1::int[])", [
-          authorizedIds,
-        ]);
+        // A concurrent delete or revocation can remove a record after authorization.
+        const { rows: deleted } = await pool.query(
+          "DELETE FROM tokens WHERE id = ANY($1::int[]) RETURNING id, workspace_id, name",
+          [authorizedIds],
+        );
+        const deletedIds = new Set(deleted.map((token) => token.id));
+        for (const id of authorizedIds) {
+          if (!deletedIds.has(id)) results.failed.push({ id, reason: "Not found" });
+        }
 
-        // 4. Audit deletion (async/background if possible, but here we'll do it sequentially for simplicity but in one batch soon)
-        for (const token of authorizedTokens) {
+        for (const token of deleted) {
           results.success.push(token.id);
           try {
             await writeAudit({
@@ -1721,9 +1725,12 @@ router.delete(
         parseInt(id, 10),
       ]);
       const deletedToken = await Token.delete(id);
+      if (!deletedToken) {
+        return res.status(404).json({ error: "Token not found", code: "TOKEN_NOT_FOUND" });
+      }
       try {
         // Ensure delivery log rows remain associated with the original workspace for stats
-        if (deletedToken?.workspace_id) {
+        if (deletedToken.workspace_id) {
           await pool.query(
             "UPDATE alert_delivery_log SET workspace_id = $1 WHERE token_id = $2 AND workspace_id IS NULL",
             [deletedToken.workspace_id, parseInt(id, 10)],
@@ -1745,7 +1752,7 @@ router.delete(
           channel: null,
           workspaceId: existing.workspace_id || null,
           metadata: {
-            name: deletedToken?.name || null,
+            name: deletedToken.name || null,
             reason: reason || null,
           },
         });

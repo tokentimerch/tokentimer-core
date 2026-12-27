@@ -35,9 +35,17 @@ function redactAuditTopologyForRole(row, role) {
   return metadata === row.metadata ? row : { ...row, metadata };
 }
 
-// The account history is scoped to the subject. A management role elsewhere
-// opens the page, but only the current role in an event's own workspace can
-// authorize access to its CertOps details. Apply this before filtering or paging.
+// Workspace credentials survive creator deletion. Their immutable lifecycle
+// events identify the person acting on the credential only as the actor.
+const PERSONAL_AUDIT_SCOPE = `(ae.subject_user_id = $1 OR (
+  ae.subject_user_id IS NULL AND ae.actor_user_id = $1 AND (
+    ae.action IN ('AUTOMATION_TOKEN_CREATED', 'AUTOMATION_TOKEN_REVOKED')
+    OR (ae.action = 'TOKEN_DELETED' AND ae.metadata->>'reason' = 'automation_token_revoked')
+  )
+))`;
+
+// Only the current role in an event's own workspace can authorize access
+// to its CertOps details. Apply this before filtering or paging.
 async function loadPersonalAuditRows({
   db, userId, systemAdmin, limit, offset = 0, since, until, actionFilter, searchQuery,
 }) {
@@ -59,7 +67,7 @@ async function loadPersonalAuditRows({
               ae.target_type, ae.target_id, ae.channel, ae.metadata,
               COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid) AS workspace_id
          FROM audit_events ae
-        WHERE ae.subject_user_id = $1
+        WHERE ${PERSONAL_AUDIT_SCOPE}
      ), visible AS (
        SELECT p.*, u.display_name AS actor_display_name, w.name AS workspace_name,
               (starts_with(p.action, 'CERTOPS_') AND p.workspace_id IS NOT NULL
