@@ -26,7 +26,10 @@
  *      24-hour inactivity TTL via the four-branch orphan-retirement state
  *      machine (apps/api/services/certops/agentRegistry.js, ADR-0012
  *      decision 7).
- *   7. Trust-anchor reconciliation sweep: revalidate/reschedule or report
+ *   7. Issuer revocation checks: schedule read-only OCSP/CRL checks for
+ *      revocation requests and stop them at their deadline; never sends a
+ *      request (apps/api/services/certops/issuerRevocationVerification.js).
+ *   8. Trust-anchor reconciliation sweep: revalidate/reschedule or report
  *      stale certops_trust_anchor_installations rows past their
  *      next_reconcile_at (apps/api/services/certops/trustAnchors.js,
  *      ADR-0012 decision 20b/20f/20h).
@@ -65,6 +68,9 @@ const { sweepExpiredRegistrationReplays } = require(
 );
 const { sweepOperatorRequests } = require(
   "../../api/services/operator/requestMaintenance.js",
+);
+const { sweepIssuerRevocations } = require(
+  "../../api/services/certops/issuerRevocationVerification.js",
 );
 const { runRenewalSchedulerSweep } = require(
   "../../api/services/certops/renewalScheduler.js",
@@ -220,6 +226,10 @@ export const CERTOPS_SWEEP_CONFIG = Object.freeze({
   "iis-proof-purge": Object.freeze({
     enableEnv: "CERTOPS_SWEEP_IIS_PROOF_PURGE_ENABLED",
     timeoutEnv: "CERTOPS_SWEEP_IIS_PROOF_PURGE_TIMEOUT_MS",
+  }),
+  "issuer-revocation-checks": Object.freeze({
+    enableEnv: "CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED",
+    timeoutEnv: "CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_TIMEOUT_MS",
   }),
   "enrollment-continuations": Object.freeze({
     enableEnv: "CERTOPS_SWEEP_ENROLLMENT_CONTINUATIONS_ENABLED",
@@ -718,8 +728,9 @@ export async function reapExpiredLeases({
     for (const row of expired.rows) {
       const attemptCount = row.attempt_count ?? 0;
       const maxAttempts = row.max_attempts ?? 3;
-      const sideEffectsPossible =
-        row.status === "running" || row.lease_renewed_at != null;
+      // An issuer status check only reads public evidence.
+      const sideEffectsPossible = row.operation !== "verify-issuer-revocation" &&
+        (row.status === "running" || row.lease_renewed_at != null);
       const hasRetryBudget =
         !sideEffectsPossible &&
         row.status === "claimed" &&
@@ -1619,6 +1630,7 @@ export async function runCertOpsMaintenance({
   nonceSweeper = sweepExpiredNonces,
   registrationReplaySweeper = sweepExpiredRegistrationReplays,
   operatorRequestSweeper = sweepOperatorRequests,
+  issuerRevocationSweeper = sweepIssuerRevocations,
   renewalSweeper = runRenewalSchedulerSweep,
   outboxDrainer = drainCertOpsOutbox,
   distributionScheduler = args => require("../../api/services/certops/distributionScheduler.js").runDistributionScheduler(args),
@@ -1889,6 +1901,12 @@ export async function runCertOpsMaintenance({
     { enabled: isSweepEnabled("iis-proof-purge", env), timeoutMs: resolveSweepTimeoutMs("iis-proof-purge", env) },
   );
 
+  results.issuerRevocationChecks = await runIsolated(
+    "issuer-revocation-checks", log,
+    () => issuerRevocationSweeper({ dbPool, env }),
+    { enabled: isSweepEnabled("issuer-revocation-checks", env), timeoutMs: resolveSweepTimeoutMs("issuer-revocation-checks", env) },
+  );
+
   log.info("CertOps maintenance worker finished", {
     leaseReaper:
       results.leaseReaper.status === "success"
@@ -1936,6 +1954,8 @@ export async function runCertOpsMaintenance({
         : results.agentLogPurge.status,
     iisProofPurge:
       results.iisProofPurge.status === "success" ? results.iisProofPurge.result : results.iisProofPurge.status,
+    issuerRevocationChecks:
+      results.issuerRevocationChecks.status === "success" ? results.issuerRevocationChecks.result : results.issuerRevocationChecks.status,
   });
 
   await pushMetricsFn("certops").catch((e) =>

@@ -626,7 +626,7 @@
     {
       "id": "9dd82ec990cd4e0a09af",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 278,
+      "line": 298,
       "name": "POSIX hook executes non-executable archive bytes with spaces and quotes in the path",
       "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -635,7 +635,7 @@
     {
       "id": "cc33ada98dd841a0d39e",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 796,
+      "line": 816,
       "name": "acme.sh wrapper uses the explicit runtime and never falls back to PATH",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -956,6 +956,15 @@
       "workflowJob": "backend_quality"
     },
     {
+      "id": "b048055e982c5d0a9ed1",
+      "file": "packages/agent/src/issuers/certbot-account.test.js",
+      "line": 16,
+      "name": "first issuance maps local account without certificate ID and creates a proven receipt",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
       "id": "5afa4005085b4f4112dd",
       "file": "packages/agent/src/keys/keys.test.js",
       "line": 180,
@@ -1129,6 +1138,105 @@
       "line": 144,
       "name": "writes the store file with 0600 permissions on non-win32",
       "kind": "it(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "5040988b1d66e7f19376",
+      "file": "packages/agent/src/revocation/issuer-helper.test.js",
+      "line": 11,
+      "name": "helper gate, claim loss, and duplicate gate fail closed",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "c5cf1ebe9c0010318bd1",
+      "file": "packages/agent/src/revocation/issuer-helper.test.js",
+      "line": 77,
+      "name": "helper re-authorization is bounded and each POST needs a live claim",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "7049c9603b5bf4f22a42",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 29,
+      "name": "crash after durable intent never sends again",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "0656a31980e936c7cb01",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 46,
+      "name": "marker fences concurrent calls and later retries",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "34f3a3ee1e2c453cfb08",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 62,
+      "name": "journal refuses a group-accessible state directory",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "3c0da5860273507ff105",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 85,
+      "name": "pre-send failure archives the fence and a new job may send",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "0258baf417b1e460becc",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 100,
+      "name": "CA rejection archives the fence and the same job never resends",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "cdd62a4ee77343a856b0",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 111,
+      "name": "a live file is a fence even when the claim is lost or the file is unreadable",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "3ad1c79c0619ab2ddb0f",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 124,
+      "name": "a failed archive rename leaves the leaf closed",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "677b9fb74ea3c585f7e7",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 136,
+      "name": "a claim lost before send is archived as refused and invalid job IDs create nothing",
+      "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "4878b5967f98b04ab69d",
+      "file": "packages/agent/src/revocation/issuer-journal.test.js",
+      "line": 150,
+      "name": "an unsafe account directory is refused before the journal is written",
+      "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },

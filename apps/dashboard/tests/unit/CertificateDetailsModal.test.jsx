@@ -334,6 +334,25 @@ describe('CertificateDetailsModal', () => {
     }
   );
 
+  it('asks for a new status when the operator refreshes the addresses', async () => {
+    const refresh = vi.fn();
+    renderModal({
+      canManageRevocation: true,
+      workspaceId: 'workspace-1',
+      certOps: {
+        certificate: {
+          ...certificate,
+          fingerprintSha256: 'a'.repeat(64),
+          observedRevocation: { verdict: 'disabled' },
+        },
+        refresh,
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review addresses' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps renewal badges in the header and private key in the body', () => {
     renderModal({
       certOps: {

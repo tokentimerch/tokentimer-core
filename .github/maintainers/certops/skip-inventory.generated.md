@@ -8,7 +8,7 @@ Every skip below must carry a `// skip-reason: <tag>` comment immediately above 
 - `prerequisite`: needs the fixture or privilege supplied by its owning CI job
 - `unimplemented`: skipped because the feature does not exist yet
 
-Total skips found: 219
+Total skips found: 231
 
 | File | Line | Test/suite name | Kind | Reason |
 |---|---|---|---|---|
@@ -54,8 +54,8 @@ Total skips found: 219
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 753 | recovery refuses a journal with inherited, unprotected ACL | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 788 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
-| `packages/agent/src/acme/acme.test.js` | 278 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
-| `packages/agent/src/acme/acme.test.js` | 796 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/src/acme/acme.test.js` | 298 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/command.test.js` | 61 | a POSIX client killed from outside explains itself, unlike one the agent stopped | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 121 | sets 0700 permissions on non-win32 platforms | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/config/config.test.js` | 129 | re-asserts 0700 on every call even if the mode was loosened | it(..., { skip }) option-object | `platform` |
@@ -90,6 +90,7 @@ Total skips found: 219
 | `packages/agent/src/index.test.js` | 4527 | refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/issuers/adcs-enrollment-reconcile.test.js` | 420 | skips E_ACCESSDENIED and denied probes so a later unique match can attach | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/issuers/adcs-enrollment.test.js` | 170 | pins a CA cert under stateDir/adcs-ca and refuses a pin mismatch | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/src/issuers/certbot-account.test.js` | 16 | first issuance maps local account without certificate ID and creates a proven receipt | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/keys/keys.test.js` | 180 | sets 0600 on the key file and 0700 on the parent dir on non-win32 | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/keys/keys.test.js` | 209 | refuses to write through a symlink at the key path | it(..., { skip }) option-object | `platform` |
 | `packages/agent/src/keys/keys.test.js` | 499 | verifies the CSR with openssl when available | it(..., { skip }) option-object | `prerequisite` |
@@ -110,6 +111,17 @@ Total skips found: 219
 | `packages/agent/src/protocol/credential-pipe.test.js` | 132 | socket failure after proof is sanitized and does not escape as an unhandled error | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/protocol/credential-pipe.test.js` | 148 | disposing an in-flight session refuses a proof made with the cleared key and sends no credential | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/replay/replay.test.js` | 144 | writes the store file with 0600 permissions on non-win32 | it(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-helper.test.js` | 11 | helper gate, claim loss, and duplicate gate fail closed | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-helper.test.js` | 77 | helper re-authorization is bounded and each POST needs a live claim | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 29 | crash after durable intent never sends again | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 46 | marker fences concurrent calls and later retries | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 62 | journal refuses a group-accessible state directory | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 85 | pre-send failure archives the fence and a new job may send | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 100 | CA rejection archives the fence and the same job never resends | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 111 | a live file is a fence even when the claim is lost or the file is unreadable | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 124 | a failed archive rename leaves the leaf closed | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 136 | a claim lost before send is archived as refused and invalid job IDs create nothing | test(..., { skip }) option-object | `platform` |
+| `packages/agent/src/revocation/issuer-journal.test.js` | 150 | an unsafe account directory is refused before the journal is written | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/trust-store/receipt.test.js` | 559 | reports {corrupt: true} for a symlink at the receipt path, never following it | dynamic (this.skip() / t.skip()) | `platform` |
 | `packages/agent/src/windows-material/pkcs12.test.js` | 14 | Windows CryptoAPI parses encrypted PKCS#12 and proves private-key association without persisting a key | test(..., { skip }) option-object | `platform` |
 | `packages/mcp/src/config.test.js` | 168 | refuses a stored credential that other users can read, and says how to fix it | it(..., { skip }) option-object | `platform` |

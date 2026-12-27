@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
 )
+
+var errResponderUnverified = errors.New("delegated responder revocation not verified")
 
 // CheckOCSP validates a signed response. The caller must establish CertID
 // issuer's chain. The issuer name and key hashes are checked independently.
@@ -73,17 +76,20 @@ func CheckOCSP(der []byte, leaf, issuer *x509.Certificate, now time.Time, checkR
 		}
 		if !noCheck {
 			if checkResponder == nil {
-				return "unknown", time.Time{}, fmt.Errorf("delegated responder revocation not verified")
+				return "unknown", time.Time{}, errResponderUnverified
 			}
 			status, until := checkResponder(resp.Certificate)
 			if status != "good" || until.IsZero() || !now.Before(until) {
-				return "unknown", time.Time{}, fmt.Errorf("delegated responder revocation not verified")
+				return "unknown", time.Time{}, errResponderUnverified
 			}
 			responderUntil = until
 		}
 	}
-	if resp.ThisUpdate.IsZero() || now.Before(resp.ThisUpdate) || resp.NextUpdate.IsZero() || !now.Before(resp.NextUpdate) || (!resp.ProducedAt.IsZero() && now.Before(resp.ProducedAt)) {
-		return "unknown", resp.NextUpdate, fmt.Errorf("OCSP response is not fresh")
+	if resp.NextUpdate.IsZero() {
+		return "unknown", resp.NextUpdate, because(ReasonUnsupportedFormat, "OCSP response has no expiry")
+	}
+	if resp.ThisUpdate.IsZero() || now.Before(resp.ThisUpdate) || !now.Before(resp.NextUpdate) || (!resp.ProducedAt.IsZero() && now.Before(resp.ProducedAt)) {
+		return "unknown", resp.NextUpdate, because(ReasonResponseStale, "OCSP response is not fresh")
 	}
 	if !responderUntil.IsZero() && responderUntil.Before(resp.NextUpdate) {
 		resp.NextUpdate = responderUntil
@@ -97,6 +103,6 @@ func CheckOCSP(der []byte, leaf, issuer *x509.Certificate, now time.Time, checkR
 		}
 		return "revoked", resp.NextUpdate, nil
 	default:
-		return "unknown", resp.NextUpdate, fmt.Errorf("responder returned unknown")
+		return "unknown", resp.NextUpdate, because(ReasonResponderUnknownStatus, "responder returned unknown")
 	}
 }

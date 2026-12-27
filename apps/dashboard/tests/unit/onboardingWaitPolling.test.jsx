@@ -13,7 +13,11 @@ import {
 
 vi.mock('../../src/hooks/useDashboardTheme', async importOriginal => ({
   ...(await importOriginal()),
-  useDashboardTheme: () => ({ muted: 'gray.500' }),
+  useDashboardTheme: () => ({
+    muted: 'gray.500',
+    border: 'gray.200',
+    dashboard: { text: { secondary: 'gray.500' } },
+  }),
 }));
 
 const setHidden = hidden => {

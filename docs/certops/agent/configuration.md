@@ -40,7 +40,8 @@ Top level:
 | `policy` | object or null | null | Agent-local allowlists (below). Null means every allowlist is empty: default deny. |
 | `discovery` | object or null | null | Filesystem discovery is off until `discovery.directories` is configured. The default interval is 60 minutes. |
 | `windowsDiscovery` | object or null | enabled | Windows scans `LocalMachine\\My` every 30 minutes and also observes stores referenced by IIS or HTTP.sys bindings. For GPO-distributed CA certificates, use `stores: ["My", "Root", "CA"]`. |
-| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. Add approved HTTP(S) responder origins to `allowedOrigins` and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
+| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. [Review the addresses that certificates advertise](configuration/trust.md#approve-origins), add the approved HTTP(S) origins to `allowedOrigins`, and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
+| `issuerRevocationMappings` | object[] | absent | Linux only, at most 100 entries. Maps a certificate to the local Certbot account that may revoke it. Requires a `config.json` that only the agent user can read. See [Revoke at the issuing CA](configuration/trust.md#revoke-at-the-issuing-ca). |
 | `execution` | object or null | null | Null is treated as `{ enabled: false }` (observe-only mode). |
 | `caBundlePath` | string or null | null | Path to a PEM CA bundle trusted for the agent-to-control-plane HTTPS channel (private-CA control planes). Env override: `TOKENTIMER_AGENT_CA_BUNDLE`. Fail-loud at startup: a missing/unreadable file, a file without a `BEGIN CERTIFICATE` block, or a file containing private key material aborts before any network call. When set, the bundle replaces the default trust store for control-plane requests (it does not extend it); plain `http` URLs are unaffected. When unset, Node's default CA trust applies. The [Windows installer](install-windows.md) keeps an explicit per-service trust policy and stops when machine `NODE_OPTIONS` contains CA settings. It does not turn on system CA trust by itself. `caBundlePath` configures API trust only. Configure private CA trust separately for the ACME client and DNS hook. |
 | `dnsProviders` | object or null | null | Native DNS-01 solver configuration (see "DNS-01 providers" in [DNS and ACME](dns-and-acme.md)). Maps provider id to `{ credentialsFile: <absolute path>, ...non-secret options }`, plus a reserved `zoneProviderMap` key (zone to provider id). Credentials never live in `config.json`, only the path to a 0600 credentials file does. Fail-loud validation: unknown provider ids, relative paths, and `zoneProviderMap` entries naming unconfigured providers abort startup. |
@@ -89,6 +90,14 @@ For [trust-store commands](configuration/trust.md), grant each named profile sep
 | `intervalMs` | positive int | 3600000 | Hourly by default. |
 
 See [revocation checks](configuration/trust.md#check-revocation) for responder URLs, trust files and troubleshooting.
+
+## Contact groups for discovered certificates
+
+In **Certificate Management → Agents**, workspace managers and admins can choose **Contact groups** in **Deploy an agent** or **Edit alerting**, even with downtime alerts off. These groups apply to downtime alerts and newly discovered certificates.
+
+- The first agent to discover a certificate sets its groups. Rediscovery, rotation and later agent changes preserve them. Edit the certificate to change its groups.
+- Without an assigned group that still has a contact or webhook, discovery uses the workspace default.
+- If no assigned group can receive alerts, [the default group takes over](../../CONFIGURATION_BASICS.md#unreachable-group) at its own thresholds, leaving assignments intact. Check its weekly digest settings too.
 
 ## Related
 
