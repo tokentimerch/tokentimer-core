@@ -2432,6 +2432,13 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     },
   };
 
+  const renderHiddenDetailsNotice = ev =>
+    ev.metadata?.topologyRedacted === true ? (
+      <Text color={secondaryText} fontSize='sm' mt={2}>
+        Some details are hidden for this event.
+      </Text>
+    ) : null;
+
   const renderMobileAuditCard = ev => {
     const eventId = getAuditEventKey(ev);
     const isExpanded = expandedEventIds.has(eventId);
@@ -2471,6 +2478,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 {metadataPreview}
               </Text>
             )}
+            {renderHiddenDetailsNotice(ev)}
           </Box>
 
           <IconButton
@@ -3008,7 +3016,11 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   <DashboardState
                     py={6}
                     title='No audit events found.'
-                    description='Try adjusting the filters or date range.'
+                    description={
+                      scope === 'user' && query.trim()
+                        ? 'For events with hidden details, search by action.'
+                        : 'Try adjusting the filters or date range.'
+                    }
                   />
                 ) : (
                   <>
@@ -3111,6 +3123,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                   text={formatMetadata(ev)}
                                   maxLines={3}
                                 />
+                                {renderHiddenDetailsNotice(ev)}
                                 <Box as='details' mt={2}>
                                   <Box
                                     as='summary'
