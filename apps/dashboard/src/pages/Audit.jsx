@@ -760,6 +760,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       const md = ev?.metadata || {};
       const parts = [];
       if (md.name) parts.push(`Name: ${md.name}`);
+      if (
+        ev.action === 'TOKEN_DELETED' &&
+        typeof md.reason === 'string' &&
+        md.reason
+      )
+        parts.push(`Reason: ${md.reason}`);
       if (md.token_name) parts.push(`Token: ${md.token_name}`);
       if (md.old_name && md.new_name)
         parts.push(`Renamed: ${md.old_name} -> ${md.new_name}`);

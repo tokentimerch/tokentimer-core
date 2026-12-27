@@ -71,6 +71,9 @@ hold at least **2** workspace memberships in total. Otherwise the request is
 rejected with `403 FORBIDDEN`. The move is transactional and audited as
 `TOKENS_TRANSFERRED_BETWEEN_WORKSPACES`.
 
+Automation token expiry records stay in their original workspace. Selecting one blocks
+the entire transfer with `409 TRANSFER_CONFLICT`. Deselect the marked records and retry.
+
 Linked domain monitors and managed certificates move with the token, together
 with their associated targets, instances, jobs, and evidence. Destination
 identity or idempotency conflicts can block the transfer. Renewal profiles stay

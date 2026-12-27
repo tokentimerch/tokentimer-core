@@ -1309,6 +1309,25 @@ export const workspaceAPI = {
       } catch (_) {}
       return res.data;
     } catch (e) {
+      const { status, data } = e.response || {};
+      if (
+        status === 409 &&
+        data?.code === 'TRANSFER_CONFLICT' &&
+        Array.isArray(data.details)
+      ) {
+        const expiryIds = data.details
+          .filter(
+            item =>
+              item?.code === 'AUTOMATION_TOKEN_EXPIRY' &&
+              Number.isInteger(item.tokenId)
+          )
+          .map(item => item.tokenId);
+        if (expiryIds.length)
+          throw Object.assign(
+            new Error('Automation token expiry records cannot be transferred.'),
+            { expiryIds }
+          );
+      }
       throw new Error(handleApiError(e));
     }
   },
