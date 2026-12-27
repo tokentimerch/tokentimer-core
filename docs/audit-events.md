@@ -87,11 +87,11 @@ In **Audit**, select **This workspace** to follow a colleague’s assistant. Sea
 Connection and read events also name the represented user and never contain credentials, prompts, tool arguments, returned data or the client's name. When you read them:
 
 - **A handshake is not always a new session.** Clients that use the 2026-07-28 protocol version can reconnect without a handshake, which records no connection, or repeat it during a session, which records another one. Their reads are recorded either way.
-- **Repeated reads are grouped.** The first use of a tool is recorded, then the same tool on the same connection is not recorded again for one hour. A new handshake starts a new group. The event shows that the tool was used, not how many times. The limit is 24 events per tool and day for each connection, plus those that follow a new handshake.
+- **Repeated reads are grouped.** The first use of a tool is recorded, then the same tool on the same connection is not recorded again for one hour. A recorded handshake starts a new group. The event shows that the tool was used, not how many times. The limit is 24 events per tool and day for each connection, plus those that follow a recorded handshake.
 - **A local adapter's start is not visible.** Its handshake stays on the user's computer. Its first recorded read shows activity, not the start of a session.
 - **Disconnections are not recorded.** No event does not mean that an assistant is disconnected.
 - **Only successful reads are recorded.** Previews, listing the available tools and refused requests are not. One tool can appear with another: `tt_get_certificate` with a fingerprint also records `tt_list_certificates`.
-- **If recording fails**, the assistant still gets its answer. The API logs `Operator activity audit write failed`. Acquiring a database connection and waiting for a lock each have a 250 ms limit. Each statement has a one-second limit. Changes still require their own audit events.
+- **If recording fails**, the assistant still gets its answer. The API logs `Operator activity audit write failed` and skips the event without retrying. `AUDIT_POOL_TIMEOUT` means no database connection was available within 250 ms, even if the pool was still growing. The lock wait limit is 250 ms. Each statement has a one-second limit. Changes still require their own audit events.
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
