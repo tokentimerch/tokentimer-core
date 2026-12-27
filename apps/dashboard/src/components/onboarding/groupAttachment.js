@@ -424,7 +424,7 @@ export function describeNoToken(
 export function describeNoCertificate(defaultName = '', goal = '') {
   if (goal === 'certops_observe') {
     return defaultName
-      ? `No certificates found yet. Certificates your agent finds later use the workspace default group ${quoted(defaultName)}.`
+      ? `No certificates found yet. Certificates your agent finds later use its contact groups, or the workspace default group ${quoted(defaultName)} if it has none.`
       : 'No certificates found yet, and no default group is set.';
   }
   if (goal === 'certops_adcs') {

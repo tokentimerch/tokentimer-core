@@ -64,6 +64,20 @@ function messageForEligibility({ job, agent, reason }) {
       "adcs-enroll-v1 and has heartbeated recently."
     );
   }
+  if (reason === "issuer_revocation_capability_unavailable") {
+    return (
+      "This agent has not declared (or recently re-declared) support for " +
+      "requesting revocation from the certificate authority. Confirm that the " +
+      "assigned Linux agent runs a qualified build and has heartbeated recently."
+    );
+  }
+  if (reason === "certbot_account_evidence_capability_unavailable") {
+    return (
+      "This agent has not declared (or recently re-declared) support for " +
+      "recording the Certbot account that issues a certificate. Confirm that the " +
+      "assigned Linux agent runs a qualified build and has heartbeated recently."
+    );
+  }
   if (reason === "trust_anchor_deploy_capability_unavailable") {
     return (
       "This agent has not declared (or recently re-declared) support for " +
@@ -82,6 +96,9 @@ function isAgentOffline(agent) {
 }
 
 function pendingReasonForJob(job, agent) {
+  if (job?.status === "pending_approval" && job.errorCode === "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED") {
+    return { code: "issuer_revocation_confirmation_required", message: job.errorMessage };
+  }
   if (!job || !AWAITING_EXECUTION_STATUSES.has(job.status)) return null;
 
   if (job.errorCode === IIS_STORE_OWNERSHIP_CHANGED) {

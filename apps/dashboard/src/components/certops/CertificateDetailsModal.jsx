@@ -3,6 +3,7 @@ import {
   ObservedRevocationBadge,
   hasObservedRevocationContext,
 } from './CertOpsBadge.jsx';
+import { CertificateRevocationSection } from './RevocationOrigins.jsx';
 import Section from '../DashboardDetailsSection.jsx';
 import AutoSyncProvenance from '../AutoSyncProvenance.jsx';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
@@ -52,6 +53,7 @@ import {
 import CertificateDeployments from './CertificateDeployments.jsx';
 import CertificateInstances from './CertificateInstances.jsx';
 import CertificateTimeline from './CertificateTimeline.jsx';
+import IssuerRevocationPanel from './IssuerRevocationPanel.jsx';
 import CertificateObservationHistory from './CertificateObservationHistory.jsx';
 import KeyLocalityPlaces from './KeyLocalityPlaces.jsx';
 import RenewalBadge from './RenewalBadge.jsx';
@@ -357,6 +359,7 @@ export default function CertificateDetailsModal({
   isOpen,
   onClose,
   isViewer,
+  canManageRevocation = !isViewer,
   contactGroups = [],
   workspaceContacts = [],
   onTokenUpdated,
@@ -1089,6 +1092,18 @@ export default function CertificateDetailsModal({
               </Section>
             ) : null}
 
+            {hasRevocation && !isEditing ? (
+              <CertificateRevocationSection
+                certificate={certificate}
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                canManage={canManageRevocation}
+                enclosed={compactTableSections}
+                onRefresh={certOps.refresh}
+              />
+            ) : null}
+
             {hasCertificateOperations ? (
               <Section
                 title='Certificate operations'
@@ -1286,6 +1301,14 @@ export default function CertificateDetailsModal({
               </Box>
             ) : null}
 
+            {certificate?.id ? (
+              <IssuerRevocationPanel
+                workspaceId={
+                  workspaceId || certOps.workspaceId || token.workspace_id
+                }
+                certificateId={certificate.id}
+              />
+            ) : null}
             {certificate?.id ? (
               <CertificateTimeline
                 compact

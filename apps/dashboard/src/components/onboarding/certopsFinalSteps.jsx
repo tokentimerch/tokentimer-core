@@ -16,6 +16,7 @@ import {
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { RevocationOriginsPanel } from '../certops/RevocationOrigins.jsx';
 import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock, ErrorText } from './blocks.jsx';
@@ -25,6 +26,7 @@ import {
   effectiveInfrastructure,
   pickGoalAgent,
   reportedCertificates,
+  windowsDestinationFor,
 } from './certopsMatrix.js';
 import {
   buildVaultConfigs,
@@ -103,6 +105,15 @@ function DiscoveredCertificateStep({ ctx }) {
   });
   // The agent reports on its own schedule: read again until one arrives.
   useSummaryPolling(ctx.refresh, total === 0, WAIT_POLL_MS);
+  // The agent of this setup only: another agent of the workspace, such as the
+  // one of an earlier setup, approves its own addresses.
+  const setupAgent = pickGoalAgent(
+    ctx.summary?.certops?.agents?.items,
+    saved.objective,
+    infra,
+    saved.chosenAgentId,
+    windowsDestinationFor(saved)
+  );
   // Only what the summary really carries: the agent's last check-in, or the
   // controller's last report. Nothing is inferred.
   const discoveryEvents =
@@ -181,6 +192,25 @@ function DiscoveredCertificateStep({ ctx }) {
             label='Discovery timeline'
             events={discoveryEvents}
           />
+        ) : null}
+        {total > 0 && setupAgent?.wireAgentId ? (
+          <DetailsSection
+            summary='Check these certificates for revocation (optional)'
+            testId='onboarding-revocation'
+          >
+            <Text fontSize='sm' mb={3}>
+              Agent:{' '}
+              <strong>
+                {setupAgent.name ||
+                  setupAgent.hostname ||
+                  setupAgent.wireAgentId}
+              </strong>
+            </Text>
+            <RevocationOriginsPanel
+              workspaceId={ctx.workspaceId}
+              agentId={setupAgent.wireAgentId}
+            />
+          </DetailsSection>
         ) : null}
         {total === 0 ? (
           <Callout kind='check' title='If nothing shows up'>

@@ -195,6 +195,9 @@ const JOB_OPERATIONS = Object.freeze([
   "reconcile-from-store",
   "reload",
   "revoke",
+  "revoke-from-issuer",
+  // Read-only status check of an issuer revocation request.
+  "verify-issuer-revocation",
   "noop",
   "protocol_smoke",
   "distribute-trust",
@@ -819,6 +822,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
   ]),
   reload: new Set(["reloadService", "verifyHost", "verifyPort"]),
   revoke: new Set(),
+  "revoke-from-issuer": new Set(),
+  "verify-issuer-revocation": new Set(),
   // AD CS continuation carries the same Windows key custody marker as the
   // original renew. The scheduler copies that payload forward.
   "continue-enrollment": new Set(["keyMode"]),
@@ -905,7 +910,7 @@ function validateIssueDeploymentTargets(payload, operation) {
 // from the control plane's issuer and enrollment records (ADR-0014). Signed
 // dispatch spreads the stored payload, so a client-supplied value would be
 // signed as if the control plane had resolved it. Refused even when null.
-const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof"]);
+const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof", "certbotAccountEvidence"]);
 
 function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = false } = {}) {
   for (const fieldName of DISPATCH_ATTACHED_FIELD_NAMES) {
@@ -2001,6 +2006,27 @@ async function createCertificateJob(options) {
     "operation",
   );
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
+  if (operation === "revoke-from-issuer" &&
+      (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
+       options.requestedByApiTokenId || options.requestedByConnectionId || !options.assignedAgentId ||
+       options.source !== "api" || options.mode !== "real" || options.subjectType !== "managed_certificate")) {
+    throw serviceError("Issuer revocation requires a confirmed workspace session and an exact issuance receipt", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  const issuerRevocationCheck = operation === "verify-issuer-revocation";
+  if (issuerRevocationCheck &&
+      (options.allowIssuerRevocationCheck !== true || !options.client || !options.assignedAgentId ||
+       options.source !== "control-plane" || options.mode !== "real" || options.subjectType !== "external" ||
+       !SUBJECT_ID_UUID_PATTERN.test(options.subjectId || "") || Object.keys(options.payload || {}).length > 0)) {
+    throw serviceError("Issuer revocation checks are created only for an existing revocation request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (operation !== "revoke-from-issuer" && options.payload &&
+      Object.keys(options.payload).some(key => key.startsWith("issuerRevocation"))) {
+    throw serviceError("Issuer revocation fields require the dedicated request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (options.payload?.certbotAccount !== undefined &&
+      (options.allowCertbotAccount !== true || operation !== "issue" || !options.client)) {
+    throw serviceError("Certbot account evidence requires the dedicated issuance service", CERTOPS_JOB_OPERATION_INVALID);
+  }
   // protocol_smoke is diagnostic-only and must never enter through the
   // general-purpose job-creation path: allowing it here would let a
   // protocol_smoke job pick up an approval gate, a per-CA cap check, a
@@ -2069,9 +2095,10 @@ async function createCertificateJob(options) {
   // workspace lock may still pass the column value as a hint; an explicit
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
-  // other approval-flow concept.
+  // other approval-flow concept. An issuer revocation check is exempt because
+  // it only reads public status for a request that was already authorized.
   const workspaceForcesApproval =
-    operation !== "protocol_smoke" &&
+    operation !== "protocol_smoke" && !issuerRevocationCheck &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,

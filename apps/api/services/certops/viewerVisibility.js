@@ -63,6 +63,9 @@ const PAYLOAD_FIELDS = Object.freeze({
   target: { type: CODE, fingerprintSha256: FACT, managedCertificateId: CODE, certificateInstanceId: CODE },
   deploymentTargets: { type: CODE },
   enrollment: { enrollmentId: CODE, attempt: CODE, terminalState: CODE },
+  // The exact certificate and why, without the agent, the ACME account and the
+  // address of the CA.
+  issuerRevocation: { certificateSha256: CODE, issuerSha256: CODE, reason: CODE },
 });
 
 const METADATA_FIELDS = Object.freeze({
@@ -125,10 +128,16 @@ const METADATA_FIELDS = Object.freeze({
   // Observed revocation, without its free-text detail.
   observedRevocationVerdict: CODE,
   observedRevocationState: CODE,
+  observedRevocationReason: CODE,
   observedRevocationCheckedAt: FACT,
   observedRevocationValidUntil: FACT,
   revocationVerdict: CODE,
   revocationCheck: CODE,
+  // Revocation at the CA.
+  issuerRevocationSubmissionOutcome: CODE,
+  observationId: CODE,
+  sourceJobId: CODE,
+  checkedAt: FACT,
   // Secret-redaction markers added before storage.
   redaction: { applied: CODE, count: CODE },
   redactionApplied: CODE,
@@ -383,6 +392,29 @@ function targetForViewer(target) {
   });
 }
 
+/** The CA address can name an internal server. The number of deployments stays. */
+function issuerRevocationForViewer(view) {
+  const hider = createHider();
+  const { certificate, deployments } = view;
+  hider.hide(deployments.items);
+  return hider.mark({
+    ...view,
+    certificate: certificate && {
+      ...certificate,
+      directoryOrigin: hider.hide(certificate.directoryOrigin),
+      agentName: hider.hide(certificate.agentName),
+    },
+    deployments: { ...deployments, items: [] },
+    requests: view.requests.map((request) => ({
+      ...request,
+      confirmation: {
+        ...request.confirmation,
+        lastObservation: hideRevocationDetail(request.confirmation.lastObservation, hider),
+      },
+    })),
+  });
+}
+
 /** Accepts a job list item or a full job. The error code always stays. */
 function jobForViewer(job) {
   if (!job) return job;
@@ -463,6 +495,7 @@ module.exports = {
   forRole,
   identityForViewer,
   instanceForViewer,
+  issuerRevocationForViewer,
   jobForViewer,
   jobLogEntryForViewer,
   targetForViewer,

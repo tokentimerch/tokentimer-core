@@ -29,6 +29,7 @@ const {
   parseSubjectAltNames,
 } = require("./parser");
 const { normalizeObservedRevocation } = require("./observedRevocation");
+const { withoutRevocationDiagnostics } = require("./observedRevocationDiagnostics");
 const { retainObservedRevocationOnUnverifiedGoodSql } = require("./certificateSecurity");
 const {
   upsertManagedCertificateByMonitorSource,
@@ -793,6 +794,7 @@ async function upsertInventoryForObservation(client, observation) {
         workspaceId: observation.workspaceId,
         name: displayName,
         tokenNotesSourceLabel,
+        contactGroupsFromAgentRowId: observation.agentRowId,
       },
       existingManagedCertificate,
     );
@@ -1078,7 +1080,7 @@ async function persistOneObservation(client, observation) {
   delete clientMetadata.certificatePem;
 
   const metadata = {
-    ...clientMetadata,
+    ...withoutRevocationDiagnostics(clientMetadata),
     // Security-relevant invariant: server-owned fields win.
     agentId: observation.agentId,
     summary: observation.summary,

@@ -517,6 +517,48 @@ async function createCertificateIssuanceJob(options = {}) {
       "createCertificateIssuanceJob requires the kill-switch-locked client",
     );
   }
+  let certbotAccount;
+  if (options.payload?.certbotAccount !== undefined) {
+    const tuple = options.payload.certbotAccount;
+    const validKeys = isPlainObject(tuple) &&
+      Object.keys(tuple).length === 3 && ["accountId", "accountUri", "directoryUrl"].every(
+        field => typeof tuple[field] === "string" && tuple[field].length > 0 && tuple[field].length <= 2048,
+      );
+    const https = raw => {
+      try {
+        const value = new URL(raw);
+        return value.protocol === "https:" && !value.username && !value.password && !value.hash ? value : null;
+      } catch (_) { return null; }
+    };
+    const directory = validKeys && https(tuple.directoryUrl);
+    const account = validKeys && https(tuple.accountUri);
+    if (!require("./issuerRevocationJobs").isCoreIssuerRevocationDeployment(options.env) ||
+        options.source !== "api" || !options.requestedByUserId ||
+        options.requestedByApiTokenId || options.requestedByConnectionId ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(options.assignedAgentId || "") ||
+        !directory || !account || directory.origin !== account.origin ||
+        tuple.directoryUrl !== options.payload.caEndpoint || !/^[a-f0-9]{32}$/.test(tuple.accountId) ||
+        (options.payload.acmeKind != null && options.payload.acmeKind !== "certbot") ||
+        options.payload.issuerId || options.payload.publicationDestination || !options.payload.certPath ||
+        (options.payload.keyMode != null && options.payload.keyMode !== "agent-local") ||
+        ["windows-cert-store", "windows-iis"].includes(options.payload.target?.type)) {
+      throw issuanceError("Issuing-account evidence requires a pinned Linux file target and an explicit Certbot account.");
+    }
+    const { rows: [agent] } = await client.query(
+      `SELECT platform, declared_capabilities, capabilities_updated_at
+         FROM certops_agents WHERE workspace_id = $1 AND id = $2 AND status = 'active' FOR SHARE`,
+      [options.workspaceId, options.assignedAgentId],
+    );
+    const { hasFreshCapability, CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY } =
+      require("./agentJobEligibility");
+    if (agent?.platform !== "linux" ||
+        ![CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability =>
+          hasFreshCapability({ declaredCapabilities: agent.declared_capabilities,
+            capabilitiesUpdatedAt: agent.capabilities_updated_at, capability, env: options.env }))) {
+      throw issuanceError("The assigned Linux agent lacks qualified Certbot account evidence support.");
+    }
+    certbotAccount = { accountId: tuple.accountId, accountUri: tuple.accountUri, directoryUrl: tuple.directoryUrl };
+  }
   // The ordinary issue endpoint chooses the server-owned ACME admission;
   // an operator cannot supply an internal creator or bypass its transaction.
   if (options.payload?.target?.type === "windows-cert-store" && !options.payload?.issuerId) {
@@ -681,6 +723,11 @@ async function createCertificateIssuanceJob(options = {}) {
   let publication = null;
   const executionPayload = { ...options.payload };
   delete executionPayload.publicationDestination;
+  if (certbotAccount) {
+    executionPayload.certbotAccount = certbotAccount;
+    executionPayload.acmeKind = "certbot";
+    executionPayload.keyMode = "agent-local";
+  }
   if (publicationDestination) {
     const group = await require("./materialDistribution").createGroupForSource({ client, workspaceId,
       certificateId, issuerAgentId: options.assignedAgentId, ...publicationDestination });
@@ -700,6 +747,7 @@ async function createCertificateIssuanceJob(options = {}) {
     idempotencyKey,
     subjectType: "managed_certificate",
     subjectId: certificateId,
+    allowCertbotAccount: Boolean(certbotAccount),
     payload: {
       ...executionPayload,
       // Server-assigned: the agent uses certificateId as the job's identity
