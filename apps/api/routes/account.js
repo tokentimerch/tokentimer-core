@@ -263,13 +263,41 @@ router.delete(
       );
       // section_memberships legacy table removed - no action needed
 
-      // Delete alert artifacts owned by this user
-      await client.query("DELETE FROM alert_delivery_log WHERE user_id = $1", [
-        userId,
-      ]);
-      await client.query("DELETE FROM alert_queue WHERE user_id = $1", [
-        userId,
-      ]);
+      // A queue entry belongs to its token or agent. Deleting a workspace cascades
+      // to those entries. Retain sent keys and pending attempts for surviving ones.
+      await client.query(
+        `UPDATE alert_queue q
+            SET user_id = w.created_by
+           FROM workspaces w
+          WHERE q.user_id = $1 AND w.created_by <> $1
+            AND w.id = COALESCE(
+              (SELECT workspace_id FROM tokens WHERE id = q.token_id),
+              (SELECT workspace_id FROM certops_agents WHERE id = q.certops_agent_id)
+            )`,
+        [userId],
+      );
+
+      // Delivery history can outlive both the queue and the asset. Keep the
+      // original workspace attribution, but bill the current owner of a live asset.
+      await client.query(
+        `WITH retained AS (
+           SELECT d.id, w.created_by
+             FROM alert_delivery_log d
+             LEFT JOIN alert_queue q ON q.id = d.alert_queue_id
+             LEFT JOIN tokens t ON t.id = COALESCE(d.token_id, q.token_id)
+             LEFT JOIN certops_agents a ON a.id = q.certops_agent_id
+             JOIN workspaces w ON w.id = COALESCE(t.workspace_id, a.workspace_id, d.workspace_id)
+            WHERE d.user_id = $1
+         ), reassigned AS (
+           UPDATE alert_delivery_log d
+              SET user_id = r.created_by
+             FROM retained r
+            WHERE d.id = r.id AND d.user_id = $1 AND r.created_by <> $1
+         )
+         DELETE FROM alert_delivery_log d
+          WHERE d.user_id = $1 AND NOT EXISTS (SELECT 1 FROM retained r WHERE r.id = d.id)`,
+        [userId],
+      );
 
       // Remove the remaining references to this user. Do not catch an error here:
       // PostgreSQL cancels the whole transaction after a failed statement.

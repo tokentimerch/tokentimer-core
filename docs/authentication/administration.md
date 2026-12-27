@@ -20,25 +20,25 @@ If the link expires, request a new one. If no email arrives, confirm the address
 
 ## Recover a workspace without an owner
 
-A workspace can lose its owner, for example when that person [deletes their account](#account-deletion). An operator with access to the API container can choose a new one. The person needs an active account. A local account must have a verified email address.
+An older workspace may have no owner. [Deleting an account](#account-deletion) can delete its workspaces. This command cannot restore them. Check both IDs before you run it. You cannot replace an active owner. Choose an active account with a verified email address for local sign-in.
 
 For Docker Compose, run this from your deployment directory:
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/recover-workspace-admin.js \
-  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+docker compose exec -T api node apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/recover-workspace-admin.js \
-  --workspace <workspace-id> --user <user-id-or-email> --reason "Owner left, approved by IT"
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/recover-workspace-admin.js \
+  --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
 The command records the new owner as the workspace creator. The previous creator keeps any existing membership until you change or remove it. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
 
-The command stops with `ACTIVE_ADMIN_EXISTS` while the workspace has an owner whose account was not deleted. This includes a creator without a membership, who still has owner access. No option overrides this check.
+If the report suggests `add_creator_membership`, pass `creator_user_id` to `--user`. That person still has owner access. Choosing anyone else returns `ACTIVE_ADMIN_EXISTS`.
 
 ## Invitations
 
@@ -51,13 +51,13 @@ Find workspaces without an owner, accounts that may no longer need access, Manag
 For Docker Compose, run it from your deployment directory:
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+docker compose exec -T api node apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/workspace-access-report.js > workspace-access.json
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/workspace-access-report.js > workspace-access.json
 ```
 
 On success, the file contains one JSON document. Start with `summary`, which counts the entries in each list. Read `workspaces_without_admin` and `creator_role_conflicts` before you remove anyone. Do not remove the creators they name, even if another list includes them. If the command prints `Workspace access report failed`, check that the API container can reach PostgreSQL, then run it again.
@@ -70,6 +70,7 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed there. If the owner's account was deleted, [choose a new owner](#recover-a-workspace-without-an-owner), which also removes that entry. Keep the others with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first, which also ends their automatic access since version 0.24.0. Otherwise their next sign-in restores it. For older access, see [Former system administrators](#former-system-administrators). |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
+| `connections_using_creator_access` | Active assistant connections for creators without a membership | Check who should own the workspace and revoke unexpected connections in **MCP assistants**. |
 | `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
 
 The other lists are usually empty. Keep any entries with the result.
@@ -85,13 +86,13 @@ System admins automatically become Manager of every workspace. When you remove t
 To list former system administrators who still have such access, run this command after every API replica runs 0.24.0. It only reads the database.
 
 ```bash
-docker compose exec -T api node /app/apps/api/scripts/former-system-admin-access.js
+docker compose exec -T api node apps/api/scripts/former-system-admin-access.js
 ```
 
 For Helm, replace the namespace and deployment name if yours differ. `kubectl get deployments -n <namespace>` lists them.
 
 ```bash
-kubectl exec -n tokentimer deployment/tokentimer-api -- node /app/apps/api/scripts/former-system-admin-access.js
+kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/former-system-admin-access.js
 ```
 
 `former_system_admins` gives the user and workspace IDs, the SSO provider if one manages the access, and the last role found in the audit history. To see a workspace's name and members, sign in as a system administrator and open `/workspaces?workspace=<workspace-id>` in the dashboard. To find a person's name, match the user ID with [List members](api.md#list-members). Ask the workspace owner. If the access is no longer needed, change the role to **Viewer** in **Workspaces → Members**. If you remove the person from every workspace, their next sign-in can make them Manager of the [Default workspace](roles.md#default-workspace-on-join). For SSO access, check the [group mappings](sso.md#map-groups-and-recover-access) first. `other_user_ids_without_recorded_grant` lists people with unexplained Manager access but no system admin event on record.
@@ -100,15 +101,19 @@ Also review the workspace automation tokens. They keep working after their creat
 
 ## Account deletion
 
-People delete their own account in **Account Settings**. Deletion disconnects their assistants, revokes unused setup codes and cancels certificate requests their assistants made that have not started. Jobs already claimed by an agent continue.
+Delete your account in **Account Settings**. If you are the last system administrator, grant system administrator access to another active user first. This does not transfer workspace ownership. You cannot transfer ownership in **Members**. Cancel deletion if you need to keep a workspace listed for confirmation.
 
-- A workspace they created is deleted when they are its only member.
-- Any other workspace they own is listed first. It is deleted with its data only after they confirm, even if it has other members.
-- Every other workspace stays, and its members keep their access. If the deleted account created it, the workspace owner becomes its recorded creator.
+Deletion disconnects their assistants, revokes unused setup codes and cancels certificate requests their assistants made that have not started. Jobs already claimed by an agent continue.
+
+What happens to your workspaces depends on your role.
+
+- A workspace you created is deleted automatically if you are its only member.
+- Other workspaces you own appear in a confirmation prompt. Confirming deletes them and their data for everyone.
+- Other workspaces and member access stay intact. If you created a workspace you no longer own, its owner becomes its recorded creator.
 
 A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
 
-If a step fails, nothing is deleted and the person can try again. The API logs the cause as `Error deleting user account`.
+If a step fails, nothing is deleted and you can try again. The API logs the cause as `Error deleting user account`.
 
 ## Auth tuning
 
@@ -121,7 +126,7 @@ These settings have no effect in Core.
 | Behavior | Actual value | Where |
 |---|---|---|
 | Session cookie lifetime | 2 hours, `rolling` (renewed on activity) | `apps/api/session-cookie-options.js` |
-| CSRF protection | Always on in development and production (skipped only when `NODE_ENV=test`). Double-submit cookie on `/api` and `/auth`. Cookie names `x-csrf-token` or `__Host-psifi.x-csrf-token`. Exempt: logout, worker-to-API bearer (`WORKER_API_KEY`), CertOps machine-token routes and cookie-free workspace automation bearer requests on supported scan, import and renewal routes. Missing header is 403 `EBADCSRFTOKEN`. | `apps/api/index.js`, `apps/api/middleware/csrf-exempt.js` |
+| CSRF protection | Always on in development and production (skipped only when `NODE_ENV=test`). Double-submit cookie on `/api` and `/auth`. Cookie names `x-csrf-token` or `__Host-psifi.x-csrf-token`. Exempt: logout, worker-to-API bearer (`WORKER_API_KEY`), CertOps machine-token routes and cookie-free workspace automation bearer requests on supported scan, import and renewal routes. Missing header is 403 `EBADCSRFTOKEN`. | `apps/api/index.js`, `apps/api/middleware/csrf-exempt.js`, `apps/api/middleware/automation-token-boundary.js` and `apps/api/middleware/csrf.js` |
 | Local email/password auth | Always available | `apps/api/routes/auth.js` |
 | Two-factor (TOTP) | Always available, opt-in per user | `apps/api/routes/auth.js` |
 | Password rules | Fixed 5 rules, see [Password requirements](../AUTHENTICATION.md#password-requirements) | `apps/api/routes/auth.js` |

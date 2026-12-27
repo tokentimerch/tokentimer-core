@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { recordSubmission } = require("./issuerRevocationOutcomes");
+const { recordSubmission } = require("../../apps/api/services/certops/issuerRevocationOutcomes");
 const input = { workspaceId: "workspace", jobId: "job", agentId: "agent", claimId: "claim", attemptCount: 1, state: "accepted" };
 
 test("records a submission against the claim and original receipt", async () => {

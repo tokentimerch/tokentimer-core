@@ -615,6 +615,8 @@ router.put(
           ? row.contact_groups
           : [];
       } catch (_err) {
+        // A group update needs the saved IDs to distinguish repairs from new groups.
+        if (Array.isArray(contact_groups)) throw _err;
         logger.warn("DB operation failed", { error: _err.message });
       }
 
@@ -755,6 +757,7 @@ router.put(
         Infinity;
 
       if (Array.isArray(contact_groups)) {
+        const savedIds = new Set(currentGroups.map((g) => String(g.id)));
         // Normalize groups: id, name, email_contact_ids[], whatsapp_contact_ids[], optional webhook_names[], optional thresholds[] override
         const normGroups = [];
         for (const g of contact_groups) {
@@ -881,12 +884,19 @@ router.put(
             });
           }
 
-          // Disallow empty groups: must have at least one contact or webhook
+          // Removing the last contact leaves a group to repair. Keep its assignments
+          // until the operator removes the group from the submitted list.
           const hasEmailContacts = trimmedEmailContactIds.length > 0;
           const hasWhatsappContacts = trimmedWhatsappContactIds.length > 0;
           const hasWebhook = webhookNames.length > 0;
-          if (!hasEmailContacts && !hasWhatsappContacts && !hasWebhook)
+          if (
+            !hasEmailContacts &&
+            !hasWhatsappContacts &&
+            !hasWebhook &&
+            !savedIds.has(id)
+          ) {
             continue;
+          }
 
           const weeklyDigestEmail =
             typeof g.weekly_digest_email === "boolean"
