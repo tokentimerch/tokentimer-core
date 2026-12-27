@@ -28,7 +28,7 @@ describe("Personal and workspace audit visibility", () => {
     return supertest(app).get(path).query(query);
   }
   const personal = (query, systemAdmin) => read("/api/audit-events", query, systemAdmin).expect(200);
-  const download = (query) => read("/api/account/export-audit", query).expect(200);
+  const download = (query, systemAdmin) => read("/api/account/export-audit", query, systemAdmin).expect(200);
   const setRole = (role) => pool.query(
     "UPDATE workspace_memberships SET role=$1 WHERE workspace_id=$2 AND user_id=$3",
     [role, workspaceId, world.manager],
@@ -110,6 +110,77 @@ describe("Personal and workspace audit visibility", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].metadata.agentId, "allowed-agent");
     assert.equal((await download({ query: "CERTOPS" })).body.exportInfo.count, 1);
+    assert.equal((await personal({ query: "account-only" })).body.length, 1);
+  });
+
+  it("keeps only public facts in personal audit after the workspace is deleted", async () => {
+    const deletedWorkspaceId = randomUUID();
+    const action = "CERTOPS_ISSUER_PREFLIGHT_DISPATCHED";
+    const metadata = { caConfig: "test-private-ca-for-deleted-workspace", template: "WebServer" };
+    await pool.query("INSERT INTO workspaces(id, name, created_by) VALUES ($1, 'Archived audit fixture', $2)",
+      [deletedWorkspaceId, world.owner]);
+    await pool.query("INSERT INTO workspace_memberships(workspace_id, user_id, role) VALUES ($1, $2, 'viewer')",
+      [deletedWorkspaceId, world.manager]);
+    const { rows: [event] } = await pool.query(
+      `INSERT INTO audit_events(workspace_id, actor_user_id, subject_user_id, action, metadata)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [deletedWorkspaceId, world.owner, world.manager, action, JSON.stringify(metadata)],
+    );
+    await pool.query("DELETE FROM workspaces WHERE id=$1", [deletedWorkspaceId]);
+
+    const expected = { template: "WebServer", topologyRedacted: true };
+    const { body: [listed] } = await personal({ action });
+    assert.equal(listed.id, event.id);
+    assert.deepEqual(listed.metadata, expected);
+    assert.deepEqual((await download({ action, format: "json" })).body.events[0].metadata, expected);
+    const csv = (await download({ action, format: "csv" })).text;
+    assert.ok(csv.includes(action));
+    assert.ok(csv.includes("topologyRedacted"));
+    assert.ok(!csv.includes(metadata.caConfig));
+    assert.deepEqual((await personal({ action, query: metadata.caConfig })).body, []);
+    assert.equal((await download({ action, query: metadata.caConfig, format: "json" })).body.exportInfo.count, 0);
+    assert.equal((await download({ action, query: metadata.caConfig, format: "csv" })).text.trim().split("\n").length, 1);
+
+    assert.deepEqual((await personal({ action, query: metadata.caConfig }, true)).body[0].metadata, metadata);
+    assert.deepEqual((await download({ action, query: metadata.caConfig, format: "json" }, true)).body.events[0].metadata, metadata);
+    const { rows: [stored] } = await pool.query("SELECT workspace_id, metadata FROM audit_events WHERE id=$1", [event.id]);
+    assert.equal(stored.workspace_id, null);
+    assert.deepEqual(stored.metadata, metadata);
+  });
+
+  it("applies current workspace membership to dotted enrollment audit actions", async () => {
+    const actions = ["certops.enrollment.installation_retry_requested", "certops.enrollment.recovery_requested"];
+    const metadata = { agentId: "test-private-enrollment-agent", attempt: 2 };
+    await pool.query("INSERT INTO workspace_memberships(workspace_id, user_id, role) VALUES ($1, $2, 'admin')",
+      [workspaceId, world.manager]);
+    for (const action of actions) {
+      await pool.query(
+        `INSERT INTO audit_events(workspace_id, actor_user_id, subject_user_id, action, metadata)
+         VALUES ($1, $2, $2, $3, $4)`,
+        [workspaceId, world.manager, action, JSON.stringify(metadata)],
+      );
+      const { body: [event] } = await personal({ action, query: metadata.agentId });
+      assert.equal(event.action, action);
+      assert.deepEqual(event.metadata, metadata);
+    }
+
+    await setRole("viewer");
+    for (const action of actions) {
+      const { body: [event] } = await personal({ action });
+      assert.equal(event.action, action);
+      assert.deepEqual(event.metadata, { attempt: 2, topologyRedacted: true });
+      assert.deepEqual((await personal({ action, query: metadata.agentId })).body, []);
+      assert.equal((await download({ action, query: metadata.agentId, format: "json" })).body.exportInfo.count, 0);
+      assert.equal((await download({ action, query: metadata.agentId, format: "csv" })).text.trim().split("\n").length, 1);
+    }
+
+    await pool.query("DELETE FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2", [workspaceId, world.manager]);
+    for (const action of actions) {
+      assert.deepEqual((await personal({ action })).body, []);
+      assert.equal((await download({ action, format: "json" })).body.exportInfo.count, 0);
+      assert.equal((await download({ action, format: "csv" })).text.trim().split("\n").length, 1);
+      assert.deepEqual((await personal({ action, query: metadata.agentId }, true)).body[0].metadata, metadata);
+    }
     assert.equal((await personal({ query: "account-only" })).body.length, 1);
   });
 });
