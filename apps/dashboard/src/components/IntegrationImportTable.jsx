@@ -445,15 +445,18 @@ export default function IntegrationImportTable({
                         Matched prefix: {item.kvRotation.prefix}
                       </Text>
                     ) : null}
-                    {item.kvRotation ? (
+                    {item.kvRotation || item.kvRetainedDeadline ? (
                       <Text fontSize='xs' color={labelMutedColor}>
                         {item.kvRetainedDeadline
                           ? item.kvRetainedDeadline.reason === 'manual'
-                            ? 'Manual date will be kept · '
-                            : 'Existing date will be kept · '
+                            ? 'Manual date will be kept'
+                            : 'Existing date will be kept'
                           : item.kvDeadline === 'rotation_policy'
                             ? 'Rotation deadline · '
                             : ''}
+                        {item.kvRetainedDeadline && item.kvRotation
+                          ? ' · '
+                          : ''}
                         {vaultRotationReviewDetail(item.kvRotation)}
                       </Text>
                     ) : null}

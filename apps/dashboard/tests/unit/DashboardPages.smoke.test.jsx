@@ -6,6 +6,7 @@ import { useState } from 'react';
 
 import Workspaces from '../../src/pages/Workspaces.jsx';
 import Audit from '../../src/pages/Audit.jsx';
+import { handleApiError } from '../../src/utils/apiClient';
 import Account from '../../src/pages/Account.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
@@ -111,6 +112,7 @@ vi.mock('../../src/utils/logger.js', () => ({
 }));
 
 vi.mock('../../src/utils/apiClient', () => ({
+  handleApiError: vi.fn(() => 'Your session has expired. Please log in again.'),
   default: {
     get: apiGetMock,
     post: apiPostMock,
@@ -338,6 +340,30 @@ describe('Dashboard page smoke tests', () => {
     }
   });
 
+  it('shows the recovered owner and reason without an audit actor', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'ev-recovery',
+        action: 'WORKSPACE_ADMIN_RECOVERED',
+        occurred_at: new Date().toISOString(),
+        actor_user_id: null,
+        subject_user_id: 4321,
+        target_id: null,
+        metadata: { role: 'admin', reason: 'No owner after upgrade' },
+      },
+    ]);
+    renderWithProviders(<Audit {...baseProps} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand audit event' })
+    );
+    expect(screen.getByText('New owner ID')).toBeInTheDocument();
+    expect(screen.getByText('4321')).toBeInTheDocument();
+    expect(screen.getByText('No owner after upgrade')).toBeInTheDocument();
+  });
+
   it('filters by a typed exact action that has no suggestion', async () => {
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
@@ -411,13 +437,45 @@ describe('Dashboard page smoke tests', () => {
     ],
     [
       'CERTOPS_MANAGEMENT_STARTED',
-      { periodId: 'period-new', managedCertificateId: 'certificate-2', commonName: 'web.example.test', renewalProfileId: 'profile-1', automationEnabled: false },
-      ['Certificate: web.example.test', 'Certificate ID: certificate-2', 'Management period ID: period-new', 'Renewal profile ID: profile-1', 'Automation: disabled'],
+      {
+        periodId: 'period-new',
+        managedCertificateId: 'certificate-2',
+        commonName: 'web.example.test',
+        renewalProfileId: 'profile-1',
+        automationEnabled: false,
+      },
+      [
+        'Certificate: web.example.test',
+        'Certificate ID: certificate-2',
+        'Management period ID: period-new',
+        'Renewal profile ID: profile-1',
+        'Automation: disabled',
+      ],
     ],
     [
       'CERTOPS_WINDOWS_STORE_REASSOCIATED',
-      { legacyId: 'old-1', currentId: 'new-1', legacyPeriodId: 'period-old', currentPeriodId: 'period-replaced', newPeriodId: 'period-new', agentId: 'agent-1', dnsName: 'web.example.test', profileId: 'profile-1', fingerprintSha256: 'fingerprint-1' },
-      ['Certificate: web.example.test', 'Previous registration ID: old-1', 'New registration ID: new-1', 'Previous period ID: period-old', 'Replaced period ID: period-replaced', 'New period ID: period-new', 'Renewal profile ID: profile-1', 'Agent ID: agent-1', 'Fingerprint: fingerprint-1'],
+      {
+        legacyId: 'old-1',
+        currentId: 'new-1',
+        legacyPeriodId: 'period-old',
+        currentPeriodId: 'period-replaced',
+        newPeriodId: 'period-new',
+        agentId: 'agent-1',
+        dnsName: 'web.example.test',
+        profileId: 'profile-1',
+        fingerprintSha256: 'fingerprint-1',
+      },
+      [
+        'Certificate: web.example.test',
+        'Previous registration ID: old-1',
+        'New registration ID: new-1',
+        'Previous period ID: period-old',
+        'Replaced period ID: period-replaced',
+        'New period ID: period-new',
+        'Renewal profile ID: profile-1',
+        'Agent ID: agent-1',
+        'Fingerprint: fingerprint-1',
+      ],
     ],
     [
       'CERTOPS_ISSUER_CREATED',
@@ -797,18 +855,114 @@ describe('Dashboard page smoke tests', () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    async function deleteAccount() {
+    beforeEach(() => {
+      apiDeleteMock.mockReset();
       vi.spyOn(window, 'confirm').mockReturnValue(true);
+    });
+
+    function renderAccount() {
       renderWithProviders(
         <Account {...baseProps} onAccountDeleted={onAccountDeleted} />
       );
+    }
+
+    const expired = {
+      response: { status: 401, data: { error: 'Not authenticated' } },
+    };
+    const expiryMessage = 'Your session has expired. Please log in again.';
+    async function confirmDeletion() {
       fireEvent.click(
         screen.getByRole('button', { name: 'Delete my account' })
       );
-      fireEvent.click(
-        await screen.findByRole('button', { name: 'Yes, delete my account' })
-      );
+      expect(
+        await screen.findByText(/disconnects your assistants and cancels/i)
+      ).toBeInTheDocument();
+      const confirm = await screen.findByRole('button', {
+        name: 'Yes, delete my account',
+      });
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
     }
+
+    async function expectMessageOnPage(message) {
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('button', { name: 'Yes, delete my account' })
+        ).toBeNull()
+      );
+      expect(onAccountDeleted).not.toHaveBeenCalled();
+    }
+
+    it('cancels the workspace prompt without submitting a forced deletion', async () => {
+      window.confirm.mockReturnValueOnce(false);
+      apiDeleteMock.mockRejectedValueOnce(onlyAdmin);
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage('Account deletion canceled.');
+      expect(window.confirm).toHaveBeenCalledWith(
+        expect.stringContaining('Shared')
+      );
+      expect(window.confirm).toHaveBeenCalledWith(
+        expect.stringContaining('does not transfer workspace ownership')
+      );
+      expect(apiDeleteMock.mock.calls).toEqual([['/api/account']]);
+    });
+
+    it('hides technical errors and starts a fresh unforced request on retry', async () => {
+      apiDeleteMock
+        .mockRejectedValueOnce(onlyAdmin)
+        .mockRejectedValueOnce({
+          response: {
+            status: 500,
+            data: { code: '53300', error: 'Internal server error' },
+          },
+        })
+        .mockResolvedValueOnce({});
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage('Failed to delete account. Please try again.');
+      expect(screen.queryByText('Internal server error')).toBeNull();
+      await confirmDeletion();
+      await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
+      expect(apiDeleteMock.mock.calls).toEqual([
+        ['/api/account'],
+        ['/api/account', { params: { force: 1 } }],
+        ['/api/account'],
+      ]);
+    });
+
+    it('preserves actionable 403 responses', async () => {
+      const reason = 'Deleting the account is disabled in the demo';
+      apiDeleteMock.mockRejectedValueOnce({
+        response: {
+          status: 403,
+          data: { code: 'DEMO_READ_ONLY', error: reason },
+        },
+      });
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(reason);
+    });
+
+    it('uses the shared expiry handler on deletion', async () => {
+      apiDeleteMock.mockRejectedValueOnce(expired);
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(expiryMessage);
+      expect(handleApiError).toHaveBeenCalledWith(expired);
+      expect(screen.queryByText('Not authenticated')).toBeNull();
+    });
+
+    it('uses the same expiry handler for a data export', async () => {
+      renderAccount();
+      apiGetMock.mockRejectedValueOnce(expired);
+      fireEvent.click(
+        screen.getAllByRole('button', { name: 'Export my data' })[0]
+      );
+      expect(await screen.findByText(expiryMessage)).toBeInTheDocument();
+      expect(handleApiError).toHaveBeenCalledWith(expired);
+    });
 
     it('reports a failed forced deletion instead of the admin warning', async () => {
       apiDeleteMock.mockRejectedValueOnce(onlyAdmin).mockRejectedValueOnce({
@@ -818,21 +972,14 @@ describe('Dashboard page smoke tests', () => {
         },
       });
 
-      await deleteAccount();
+      renderAccount();
+      await confirmDeletion();
 
-      expect(
-        await screen.findByText('Failed to delete account. Please try again.')
-      ).toBeInTheDocument();
+      await expectMessageOnPage('Failed to delete account. Please try again.');
       expect(screen.queryByText(/only admin of one or more/)).toBeNull();
       expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
         params: { force: 1 },
       });
-      await waitFor(() =>
-        expect(
-          screen.queryByRole('button', { name: 'Yes, delete my account' })
-        ).toBeNull()
-      );
-      expect(onAccountDeleted).not.toHaveBeenCalled();
     });
 
     it('shows the reason returned by the API', async () => {
@@ -845,15 +992,10 @@ describe('Dashboard page smoke tests', () => {
         },
       });
 
-      await deleteAccount();
+      renderAccount();
+      await confirmDeletion();
 
-      expect(await screen.findByText(reason)).toBeInTheDocument();
-      await waitFor(() =>
-        expect(
-          screen.queryByRole('button', { name: 'Yes, delete my account' })
-        ).toBeNull()
-      );
-      expect(onAccountDeleted).not.toHaveBeenCalled();
+      await expectMessageOnPage(reason);
     });
   });
 

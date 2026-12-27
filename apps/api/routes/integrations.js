@@ -352,8 +352,8 @@ router.post(
       // scan_id instead of trusting reconstructed client-side scan state.
       // Best-effort: a persistence failure must not block returning scan
       // results to the user, it only means cleanup won't be offered.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId) {
           const scan = await persistScan({
             request: req,
@@ -383,7 +383,7 @@ router.post(
             })),
           });
           result.scan_id = scan.scanId;
-          if (result.kvMetadata?.mode === "rotation" && !req.isWorkerCall) {
+          if (result.kvMetadata && !req.isWorkerCall) {
             await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
               logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
             });
@@ -403,7 +403,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "vault",
               itemsFound: result.items?.length || 0,
@@ -443,7 +443,9 @@ router.post(
           ? parseInt(e.message.match(/\s(\d{3})$/)[1])
           : null);
 
-      if (isVaultAuthError(e)) {
+      if (e?.code === "INVALID_VAULT_SCAN_OPTION") {
+        userMessage = e.message;
+      } else if (isVaultAuthError(e)) {
         userMessage =
           VAULT_AUTH_USER_MESSAGES[e.code] ||
           e.message ||
@@ -842,7 +844,7 @@ router.post(
             algorithm: it?.algorithm || null,
             license_type: it?.license_type || null,
             vendor: it?.vendor || null,
-            cost: it?.cost || null,
+            cost: it?.cost === 0 ? 0 : it?.cost || null,
             renewal_url: it?.renewal_url || null,
             renewal_date: it?.renewal_date || null,
             contacts: it?.contacts || null,
@@ -1124,8 +1126,8 @@ router.post(
       // colliding numeric user/project/group ids never share a cleanup
       // scope.
       result.cleanupEligible = false;
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.host && result.ownerKey) {
           const subScopes = gitHostingCleanupSubScopes(result);
           const scan = await persistScan({
@@ -1160,7 +1162,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "gitlab",
               itemsFound: result.items?.length || 0,
@@ -1348,8 +1350,8 @@ router.post(
       // Persist this scan as the backend-authoritative record. Host
       // anchors the instance so two GitHub Enterprise servers with
       // colliding numeric user/repo ids never share a cleanup scope.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.host && result.ownerKey) {
           const scan = await persistScan({
             request: req,
@@ -1380,7 +1382,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "github",
               itemsFound: result.items?.length || 0,
@@ -1649,8 +1651,8 @@ router.post(
       // covered (per region+service completeness), so import's cleanup
       // request can be driven by scan_id. An all-regions sweep is one
       // persist covering IAM plus every region that actually ran.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.accountId) {
           const persist = awsScanPersistRecords(
             result.items,
@@ -1682,7 +1684,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "aws",
               itemsFound: result.items?.length || 0,
@@ -1875,8 +1877,8 @@ router.post(
       // kind completeness: secrets/certificates/keys tracked independently
       // so a failure or truncation in one kind never marks another kind
       // complete), so import's cleanup request can be driven by scan_id.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId) {
           const scan = await persistScan({
             request: req,
@@ -1912,7 +1914,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "azure",
               itemsFound: result.items?.length || 0,
@@ -2008,8 +2010,8 @@ router.post(
 
       // Persist this scan as the backend-authoritative record, so import's
       // cleanup request can be driven by scan_id.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId) {
           const scan = await persistScan({
             request: req,
@@ -2047,7 +2049,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "gcp",
               itemsFound: result.items?.length || 0,
@@ -2210,8 +2212,8 @@ router.post(
       // dimensions, so a global item cap or partial failure in one never
       // silently marks the other "scanned"), so import's cleanup request
       // can be driven by scan_id.
+      const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
       try {
-        const workspaceId = req.workspace?.id || req.integrationQuota?.workspaceId;
         if (workspaceId && result.tenantId) {
           const scan = await persistScan({
             request: req,
@@ -2256,7 +2258,7 @@ router.post(
             targetType: "integration",
             targetId: null,
             channel: null,
-            workspaceId: req.integrationQuota?.workspaceId || null,
+            workspaceId,
             metadata: {
               provider: "azure-ad",
               itemsFound: result.items?.length || 0,
@@ -2833,7 +2835,7 @@ router.post(
             vendor: it?.vendor
               ? sanitizeText(String(it.vendor)).substring(0, 255)
               : null,
-            cost: it?.cost ? Number(it.cost) : null,
+            cost: it?.cost || it?.cost === 0 ? Number(it.cost) : null,
             renewal_url: it?.renewal_url
               ? String(it.renewal_url).trim().substring(0, 500)
               : null,

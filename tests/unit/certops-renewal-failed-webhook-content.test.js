@@ -28,6 +28,23 @@ const job = {
 };
 
 describe("cert_renewal_failed webhook content", () => {
+  for (const [retry_stage, phrase] of [
+    ["eligible", "eligible after one hour"],
+    ["exhausted", "last automatic retry failed"],
+  ]) {
+    it(`explains the ${retry_stage} retry state in email and webhooks`, async () => {
+      const { _test } = await import(deliveryWorkerUrl);
+      const failed = { ...job, retry_stage };
+      const email = _test.buildCertRenewalFailedEmailContent(alert, failed);
+      assert.ok(email.text.includes(phrase));
+      assert.ok(email.html.includes(phrase));
+      for (const kind of ["slack", "teams", "discord", "generic", "pagerduty"]) {
+        const payload = _test.buildCertRenewalFailedWebhookPayload(kind, alert, { job: failed });
+        assert.ok(JSON.stringify(payload).includes(phrase), kind);
+      }
+    });
+  }
+
   it("does not use the expiry Slack template or days-remaining fields", async () => {
     const { _test } = await import(deliveryWorkerUrl);
     const payload = _test.buildCertRenewalFailedWebhookPayload("slack", alert, {

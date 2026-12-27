@@ -125,6 +125,40 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
     await pool.end();
   });
 
+  it("reserves legacy adoption for user and worker imports", async () => {
+    const oldLocation = "azure-ad:servicePrincipals/app/secrets/key";
+    const location = "azure-ad:managedIdentities/app/secrets/key";
+    const { rows: [manual] } = await pool.query(
+      `INSERT INTO tokens (workspace_id, created_by, name, location, type, category, expiration)
+       VALUES ($1,$2,'manual',$3,'api_key','key_secret','2030-01-01') RETURNING *`,
+      [workspaceId, userId, oldLocation],
+    );
+    const importIdentity = (actorId, isManual, id) => provenance.upsertImportedToken({
+      context: null, manual: isManual, userId: actorId, workspaceId, legacyLocation: oldLocation,
+      assignMembership() {},
+      payload: { name: "new", location, type: "api_key", category: "key_secret", expiration: "2030-01-01",
+        source_provider: "azure-ad", source_instance: "tenant", source_owner_key: "",
+        source_kind: "azure-ad-sp-secret", source_object_id: id, source_observed_at: new Date() },
+    });
+    await assert.rejects(importIdentity(null, true, null), /source identity/);
+    const results = await Promise.all([1, 2].map(() => importIdentity(null, true, "app:key")));
+    assert.equal(results.filter((result) => result.created).length, 1);
+    assert.equal(results[0].token.id, results[1].token.id);
+    assert.notEqual(results[0].token.id, manual.id);
+    assert.deepEqual((await pool.query("SELECT * FROM tokens WHERE id=$1", [manual.id])).rows[0], manual);
+    const adopted = await importIdentity(userId, true, "other:key");
+    assert.equal(adopted.created, false);
+    assert.equal(adopted.token.id, manual.id);
+    const { rows: [legacy] } = await pool.query(
+      `INSERT INTO tokens (workspace_id, created_by, name, location, type, category, expiration)
+       VALUES ($1,$2,'legacy',$3,'api_key','key_secret','2030-01-01') RETURNING id`,
+      [workspaceId, userId, oldLocation],
+    );
+    const worker = await importIdentity(null, false, "worker:key");
+    assert.equal(worker.created, false);
+    assert.equal(worker.token.id, legacy.id);
+  });
+
   it("accepts fenced zero-item imports with cleanup disabled and rejects legacy imports on activation", async () => {
     const run=await start(await configuration());await scan(run);
     const url=`/api/v1/integrations/import?workspace_id=${workspaceId}`;

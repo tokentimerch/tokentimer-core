@@ -97,6 +97,7 @@ services:
       # false to disable the CertOps layer. Must match the endpoint-check
       # worker below so the monitor bridge gate resolves consistently.
       CERTOPS_ENABLED: ${CERTOPS_ENABLED:-true}
+      CERTOPS_RENEWAL_PER_CA_CAP: ${CERTOPS_RENEWAL_PER_CA_CAP:-5}
       CERTOPS_MATERIAL_CLEANUP_ENABLED: ${CERTOPS_MATERIAL_CLEANUP_ENABLED:-false}
       CERTOPS_DISABLE_JOB_APPROVALS: ${CERTOPS_DISABLE_JOB_APPROVALS:-false}
 
@@ -189,6 +190,10 @@ services:
 
       # Integration base URL security
       INTEGRATION_ALLOW_PRIVATE_IPS: ${INTEGRATION_ALLOW_PRIVATE_IPS:-false}
+      VAULT_ADDRESS_ALLOWLIST: ${VAULT_ADDRESS_ALLOWLIST:-}
+      AZURE_VAULT_ADDRESS_ALLOWLIST: ${AZURE_VAULT_ADDRESS_ALLOWLIST:-}
+      GITHUB_ADDRESS_ALLOWLIST: ${GITHUB_ADDRESS_ALLOWLIST:-}
+      GITLAB_ADDRESS_ALLOWLIST: ${GITLAB_ADDRESS_ALLOWLIST:-}
 
       # Domain checker ("Find the websites on my domain"). The image bundles
       # subfinder. Empty = code defaults (see docs/CONFIGURATION.md).
@@ -679,11 +684,14 @@ services:
       # (silently counted as skippedPaused, no error log) even though the API
       # and every other worker correctly see CertOps as enabled.
       CERTOPS_ENABLED: ${CERTOPS_ENABLED:-true}
+      CERTOPS_RENEWAL_PER_CA_CAP: ${CERTOPS_RENEWAL_PER_CA_CAP:-5}
       CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED: ${CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED:-true}
       CERTOPS_DISABLE_JOB_APPROVALS: ${CERTOPS_DISABLE_JOB_APPROVALS:-false}
       CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_TIMEOUT_MS: ${CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_TIMEOUT_MS:-120000}
       CERTOPS_SWEEP_DISTRIBUTION_MONITORING_ENABLED: ${CERTOPS_SWEEP_DISTRIBUTION_MONITORING_ENABLED:-true}
       CERTOPS_SWEEP_DISTRIBUTION_MONITORING_TIMEOUT_MS: ${CERTOPS_SWEEP_DISTRIBUTION_MONITORING_TIMEOUT_MS:-120000}
+      CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: ${CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED:-true}
+      CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_TIMEOUT_MS: ${CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_TIMEOUT_MS:-120000}
       # How long an active agent may go without a heartbeat before this
       # sweep marks it offline (ms). Keep in sync with the fleet panel's
       # expectations; default is 10 minutes when unset.
