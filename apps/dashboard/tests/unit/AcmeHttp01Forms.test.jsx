@@ -268,6 +268,22 @@ describe('renewal setup', () => {
     expect(confirm()).toBeEnabled();
   });
 
+  it('explains which agent must serve the webroot when setup is refused', async () => {
+    const error = 'Check the recorded deployment agent for this webroot.';
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    mocks.setUpCertificateRenewal.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { code: 'CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE', error },
+      },
+    });
+    setUp();
+    await screen.findByText(/HTTP-01 webroot/);
+    fireEvent.click(confirm());
+    expect(await screen.findByText(error)).toBeInTheDocument();
+    expect(confirm()).toBeEnabled();
+  });
+
   it('warns only while HTTP-01 is selected', async () => {
     setUp({ deployedAgentId: 'old-agent' });
     await screen.findByLabelText(/^Domain validation/);
