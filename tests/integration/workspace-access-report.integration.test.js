@@ -197,6 +197,51 @@ describe("Workspace access report (real database)", function () {
     });
   });
 
+  it("only lists active assistant connections that use the creator's implicit access", async () => {
+    await inRolledBackTransaction(async (client) => {
+      const { createConnection, revokeConnection } = require("../../apps/api/services/operator/connections");
+      const userId = await addUser(client);
+      const workspaceId = await addWorkspace(client, userId);
+      const explicit = await addWorkspace(client, userId, { [userId]: "viewer" });
+      const issue = async (workspaceId) => (await createConnection({
+        client, workspaceId, userId, name: MARKER, roleCeiling: "viewer",
+        scopes: ["mcp:identity:read"], noExpiry: true,
+      })).connection.id;
+      const active = await issue(workspaceId);
+      const expired = await issue(workspaceId);
+      const revoked = await issue(workspaceId);
+      await issue(explicit);
+      await revokeConnection({ client, workspaceId, connectionId: revoked, revokedBy: userId });
+      await client.query(
+        "UPDATE operator_connections SET created_at = NOW() - INTERVAL '2 days', expires_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+        [expired],
+      );
+
+      const report = await collectReport(client);
+      expect(forWorkspace(report.connections_using_creator_access, workspaceId)).to.deep.equal([
+        { connection_id: active, workspace_id: workspaceId, user_id: userId, role_ceiling: "viewer" },
+      ]);
+      expect(forWorkspace(report.connections_using_creator_access, explicit)).to.deep.equal([]);
+      expect(JSON.stringify(report)).to.not.include(MARKER);
+    });
+  });
+
+  it("uses the requested inactivity period for an admin who signed in 60 days ago", async () => {
+    await inRolledBackTransaction(async (client) => {
+      const userId = await addUser(client);
+      await addWorkspace(client, userId, { [userId]: "admin" });
+      await client.query(
+        `INSERT INTO audit_events (actor_user_id, subject_user_id, action, occurred_at)
+         VALUES ($1, $1, 'LOGIN_SUCCESS', NOW() - INTERVAL '60 days')`,
+        [userId],
+      );
+      const listed = async (inactiveDays) =>
+        (await collectReport(client, { inactiveDays })).admins_without_recent_sign_in.some((r) => r.user_id === userId);
+      expect(await listed(30)).to.equal(true);
+      expect(await listed(180)).to.equal(false);
+    });
+  });
+
   it("lists automation tokens that still work, with a creator who may have left", async () => {
     await inRolledBackTransaction(async (client) => {
       const owner = await addUser(client);
@@ -298,6 +343,8 @@ describe("Workspace access report (real database)", function () {
     let refusal;
     const client = await pool.connect();
     const observed = {
+      on: client.on.bind(client),
+      off: client.off.bind(client),
       async query(text, values) {
         statements.push(text);
         const result = await client.query(text, values);

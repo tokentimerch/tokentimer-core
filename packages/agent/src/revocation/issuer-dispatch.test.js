@@ -12,6 +12,26 @@ test("prospective account is blocked when capability is unqualified", async () =
   assert.equal(outcome.status, "blocked");
   assert.match(outcome.errorMessage, /not qualified/);
 });
+test("blocked revocation reports and logs only an outcome-specific cause", async () => {
+  const { executeIssuerRevocation, reportIssuerRevocation } = require("./issuer-execution");
+  const { formatExecutionFinishLine } = require("../index");
+  const refused = await executeIssuerRevocation({ observedRevocation: { enabled: true, allowedOrigins: [] } });
+  for (const [result, code] of [
+    [refused, "issuer_policy_unavailable"],
+    [{ status: "refused", reason: "private detail" }, "issuer_policy_unavailable"],
+    [{ status: "refused", reason: "issuer_origin_denied" }, "issuer_origin_denied"],
+    [{ status: "refused", detail: "account directory unavailable" }, "issuer_account_unavailable"],
+    [{ status: "pre_send_failure", reason: "private detail" }, "issuer_pre_send_failure"],
+    [{ status: "ca_rejected", detail: "private detail" }, "issuer_ca_rejected"],
+  ]) {
+    const report = reportIssuerRevocation(result);
+    assert.equal(report.errorMessage, code);
+    const line = formatExecutionFinishLine("job-1", report);
+    assert.ok(line.includes(code));
+    assert.doesNotMatch(line, /private detail/);
+  }
+});
+
 test("issuer outcomes are bounded and ambiguous sends require reconciliation", () => {
   const { reportIssuerRevocation } = require("./issuer-execution");
   for (const outcome of ["refused", "pre_send_failure", "ca_rejected", "ca_accepted", "outcome_unknown", "status_only"]) {

@@ -52,7 +52,19 @@ function Field({ label, value }) {
  * a fresh form. `mode: 'review'` confirms an existing cleared request without
  * changing its reason.
  */
-export default function IssuerRevocationRequestDialog({
+export default function IssuerRevocationRequestDialog(props) {
+  const { workspaceId, certificateId, overview, request } = props;
+  const identity = JSON.stringify([
+    workspaceId,
+    certificateId,
+    request?.jobId,
+    overview?.certificate?.fingerprintSha256,
+    request?.certificate?.fingerprintSha256,
+  ]);
+  return <RequestForm key={identity} {...props} />;
+}
+
+function RequestForm({
   mode,
   workspaceId,
   certificateId,
@@ -73,10 +85,13 @@ export default function IssuerRevocationRequestDialog({
 
   const deployments = overview?.deployments || { items: [], total: 0 };
   const approvalRequired = overview?.eligibility?.approvalRequired === true;
-  const canSubmit = confirmed && !submitting;
+  const current = overview?.certificate;
+  const sameCertificate =
+    fingerprint && current?.fingerprintSha256 === fingerprint;
+  const canSubmit = sameCertificate && confirmed && !submitting;
 
   const submit = async () => {
-    if (submittingRef.current || !confirmed) return;
+    if (submittingRef.current || !canSubmit) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError('');
@@ -140,6 +155,13 @@ export default function IssuerRevocationRequestDialog({
               </Alert>
             ) : null}
 
+            {!sameCertificate ? (
+              <Alert status='warning' fontSize='sm'>
+                <AlertIcon />
+                The current certificate could not be matched. Close this dialog
+                and review the certificate again.
+              </Alert>
+            ) : null}
             <Box as='dl' display='grid' gap={2} fontSize='sm'>
               <Field label='Common name' value={certificate?.commonName} />
               <Field label='SHA-256 fingerprint' value={fingerprint} />
@@ -153,9 +175,12 @@ export default function IssuerRevocationRequestDialog({
               />
               <Field
                 label='CA directory'
-                value={certificate?.directoryOrigin}
+                value={sameCertificate ? current.directoryOrigin : null}
               />
-              <Field label='Agent' value={certificate?.agentName} />
+              <Field
+                label='Agent'
+                value={sameCertificate ? current.agentName : null}
+              />
               {review ? (
                 <Field label='Reason' value={reasonLabel(request?.reason)} />
               ) : null}

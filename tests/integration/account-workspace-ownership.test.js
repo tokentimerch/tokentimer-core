@@ -112,7 +112,7 @@ describe("Account deletion and workspaces shared with other people", () => {
     expect(await valid(other)).to.equal(false);
     expect(await valid(kept)).to.equal(true);
     const { rows } = await TestUtils.execQuery(
-      "SELECT status, revoked_at, revoked_by FROM operator_connections WHERE user_id = $1",
+      "SELECT id, workspace_id, status, revoked_at, revoked_by FROM operator_connections WHERE user_id = $1",
       [creator.id],
     );
     expect(rows).to.have.length(2);
@@ -120,7 +120,68 @@ describe("Account deletion and workspaces shared with other people", () => {
       expect(row.status).to.equal("revoked");
       expect(row.revoked_at).to.be.ok;
       expect(row.revoked_by).to.equal(creator.id);
+      const audit = await TestUtils.execQuery(
+        `SELECT metadata FROM audit_events
+          WHERE action = 'OPERATOR_CONNECTION_REVOKED' AND workspace_id = $1
+            AND subject_user_id = $2 AND metadata->>'connection_id' = $3`,
+        [row.workspace_id, creator.id, row.id],
+      );
+      expect(audit.rows).to.have.length(1);
+      expect(audit.rows[0].metadata.reason).to.equal("account_deleted");
     }
+  });
+
+  it("orders simultaneous account and workspace deletion before revoking connections", async () => {
+    const workspaceId = await createWorkspace(colleague, [[colleague, "admin"], [creator, "viewer"]]);
+    const { connection } = await require("../../apps/api/services/operator/connections").createConnection({
+      workspaceId, userId: creator.id, name: "Local assistant",
+      roleCeiling: "viewer", scopes: ["mcp:certs:read"],
+    });
+    const cookie = await signIn(creator);
+    const adminCookie = await signIn(colleague);
+    const gate = new Client({
+      host: process.env.DB_HOST || "localhost", port: Number(process.env.DB_PORT || 5432),
+      database: process.env.DB_NAME || "tokentimer", user: process.env.DB_USER || "tokentimer",
+      password: process.env.DB_PASSWORD || "password", ssl: false,
+    });
+    await gate.connect();
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
+      const deletion = deleteAccount(cookie).then(response => response);
+      await waitForBlockedDeletion(gate);
+      // The workspace delete must still be able to cascade to this row.
+      await gate.query("SELECT 1 FROM operator_connections WHERE id = $1 FOR UPDATE NOWAIT", [connection.id]);
+      const workspaceDeletion = request(BASE).delete(`/api/v1/workspaces/${workspaceId}`)
+        .set("Cookie", adminCookie).then(response => response);
+      await gate.query("COMMIT");
+      expect((await deletion).status).to.equal(200);
+      expect((await workspaceDeletion).status).to.equal(204);
+      expect(await readWorkspace(workspaceId)).to.equal(null);
+    } finally {
+      await gate.end();
+    }
+  });
+
+  it("commits a workspace deletion audit only if the workspace was deleted", async () => {
+    const workspaceId = await createWorkspace(creator, [[creator, "admin"]]);
+    const cookie = await signIn(creator);
+    const remove = () => request(BASE).delete(`/api/v1/workspaces/${workspaceId}`).set("Cookie", cookie);
+    const audits = async () => (await TestUtils.execQuery(
+      "SELECT 1 FROM audit_events WHERE action = 'WORKSPACE_DELETED' AND metadata->>'workspaceId' = $1",
+      [workspaceId],
+    )).rowCount;
+    const guard = "workspace_guard_" + crypto.randomBytes(6).toString("hex");
+    await TestUtils.execQuery(`CREATE TABLE ${guard} (workspace_id uuid REFERENCES workspaces(id))`);
+    try {
+      await TestUtils.execQuery(`INSERT INTO ${guard} VALUES ($1)`, [workspaceId]);
+      await remove().expect(500);
+      expect(await audits()).to.equal(0);
+    } finally {
+      await TestUtils.execQuery(`DROP TABLE ${guard}`);
+    }
+    await remove().expect(204);
+    expect(await audits()).to.equal(1);
   });
 
   it("cancels only the departing account's pending assistant enrollments", async () => {
@@ -331,4 +392,115 @@ describe("Account deletion and workspaces shared with other people", () => {
     }
     throw new Error("Account deletion did not wait for the open transaction");
   }
+
+  async function addSentAlert(workspaceId, forAgent = false) {
+    let tokenId = null;
+    let agentId = null;
+    if (forAgent) {
+      const credential = crypto.randomBytes(32).toString("hex");
+      const agent = await TestUtils.execQuery(
+        `INSERT INTO certops_agents
+           (workspace_id, agent_id, agent_version, protocol_version, credential_prefix, credential_hash)
+         VALUES ($1, $2, '1.0.0', '1.0.0', $3, $4) RETURNING id`,
+        [workspaceId, crypto.randomUUID(), `ttagent_${credential.slice(0, 16)}`, credential],
+      );
+      agentId = agent.rows[0].id;
+    } else {
+      const token = await TestUtils.execQuery(
+        `INSERT INTO tokens (user_id, workspace_id, created_by, name, type, expiration)
+         VALUES ($1, $2, $1, 'Expiry fixture', 'api_key', CURRENT_DATE + 6) RETURNING id`,
+        [creator.id, workspaceId],
+      );
+      tokenId = token.rows[0].id;
+    }
+    const key = forAgent ? `agent_down:${agentId}` : `token_expiry:${tokenId}:poswin:7`;
+    const queue = await TestUtils.execQuery(
+      `INSERT INTO alert_queue
+         (user_id, token_id, certops_agent_id, alert_key, threshold_days, due_date, channels, status, attempts)
+       VALUES ($1, $2, $3, $4, 7, CURRENT_DATE, '["email"]', 'sent', 1) RETURNING id`,
+      [creator.id, tokenId, agentId, key],
+    );
+    const queueId = queue.rows[0].id;
+    const log = await TestUtils.execQuery(
+      `INSERT INTO alert_delivery_log (user_id, alert_queue_id, token_id, workspace_id, channel, status)
+       VALUES ($1, $2, $3, $4, 'email', 'success') RETURNING id`,
+      [creator.id, queueId, tokenId, workspaceId],
+    );
+    return { tokenId, queueId, key, logId: log.rows[0].id, workspaceId };
+  }
+
+  async function assertSentAlert(event, ownerId) {
+    const { rows } = await TestUtils.execQuery(
+      `SELECT q.user_id AS queued_by, q.status, q.attempts, q.alert_key,
+              d.user_id AS billed_to, d.workspace_id, d.status AS delivery
+         FROM alert_queue q JOIN alert_delivery_log d ON d.alert_queue_id = q.id
+        WHERE q.id = $1 AND d.id = $2`,
+      [event.queueId, event.logId],
+    );
+    expect(rows).to.deep.equal([{
+      queued_by: ownerId, status: "sent", attempts: 1, alert_key: event.key,
+      billed_to: ownerId, workspace_id: event.workspaceId, delivery: "success",
+    }]);
+  }
+
+  it("keeps workspace alerts and usage when their creator leaves, and cleans up deleted workspaces", async () => {
+    const shared = await createWorkspace(creator, [[colleague, "admin"]]);
+    const retained = await addSentAlert(shared);
+    const agent = await addSentAlert(shared, true);
+    const pending = await TestUtils.execQuery(
+      `INSERT INTO alert_queue
+         (user_id, token_id, alert_key, threshold_days, due_date, channels, status, attempts, next_attempt_at)
+       VALUES ($1, $2, $3, 3, CURRENT_DATE, '["email"]', 'pending', 2, NOW() + INTERVAL '1 hour')
+       RETURNING id, next_attempt_at`,
+      [creator.id, retained.tokenId, `token_expiry:${retained.tokenId}:poswin:3`],
+    );
+    const archived = await TestUtils.execQuery(
+      `INSERT INTO alert_delivery_log (user_id, workspace_id, channel, status)
+       VALUES ($1, $2, 'email', 'success') RETURNING id`,
+      [creator.id, shared],
+    );
+    const noAdmin = await createWorkspace(creator, [[colleague, "viewer"]]);
+    const unchanged = await addSentAlert(noAdmin);
+    const deleted = await addSentAlert(await createWorkspace(creator, [[creator, "admin"]]));
+
+    await deleteAccount(await signIn(creator)).expect(200);
+
+    await assertSentAlert(retained, colleague.id);
+    await assertSentAlert(agent, colleague.id);
+    const retry = await TestUtils.execQuery(
+      "SELECT user_id, status, attempts, next_attempt_at FROM alert_queue WHERE id = $1",
+      [pending.rows[0].id],
+    );
+    expect(retry.rows).to.deep.equal([{
+      user_id: colleague.id, status: "pending", attempts: 2, next_attempt_at: pending.rows[0].next_attempt_at,
+    }]);
+    await assertSentAlert(unchanged, creator.id);
+    const history = await TestUtils.execQuery(
+      "SELECT user_id, workspace_id FROM alert_delivery_log WHERE id = $1", [archived.rows[0].id],
+    );
+    expect(history.rows).to.deep.equal([{ user_id: colleague.id, workspace_id: shared }]);
+    expect((await TestUtils.execQuery("SELECT id FROM alert_queue WHERE id = $1", [deleted.queueId])).rowCount).to.equal(0);
+    expect((await TestUtils.execQuery("SELECT id FROM alert_delivery_log WHERE id = $1", [deleted.logId])).rowCount).to.equal(0);
+  });
+
+  it("keeps transferred alerts and prior usage after the source owner deletes their account", async () => {
+    const source = await createWorkspace(creator, [[creator, "admin"]]);
+    const target = await createWorkspace(colleague, [[colleague, "admin"], [creator, "workspace_manager"]]);
+    const sent = await addSentAlert(source);
+    const cookie = await signIn(creator);
+    await request(BASE).post(`/api/v1/workspaces/${target}/transfer-tokens`).set("Cookie", cookie)
+      .send({ from_workspace_id: source, token_ids: [sent.tokenId] }).expect(200);
+
+    await assertSentAlert(sent, colleague.id);
+    // Older transfers left the source owner's ID in the queue and in past delivery logs.
+    await TestUtils.execQuery("UPDATE alert_queue SET user_id = $1 WHERE id = $2", [creator.id, sent.queueId]);
+    await TestUtils.execQuery(
+      "UPDATE alert_delivery_log SET user_id = $1, sent_at = NOW() - INTERVAL '2 months' WHERE id = $2",
+      [creator.id, sent.logId],
+    );
+    await deleteAccount(cookie).expect(200);
+
+    await assertSentAlert(sent, colleague.id);
+    expect(await readWorkspace(source)).to.equal(null);
+  });
 });

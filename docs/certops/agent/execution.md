@@ -214,12 +214,14 @@ For `renew` (`executeRenewJob`):
    fingerprinted (sha256, lowercase hex, no colons). A live TLS probe
    against the endpoint runs only when the job provides `verifyHost`
    (port from `verifyPort`, default 443); the probe compares the served
-   certificate's DER sha256 against the deployed fingerprint. The probe
-   requests `verifyHost` by name (SNI), so a server with several sites answers
-   for the right one. When `verifyHost` is an IP address or a name the
-   certificate does not cover, the agent still connects there but requests the
-   job's target name, or else the first DNS name in the certificate (for a
-   wildcard, a host under it). The probe
+   certificate's DER sha256 against the deployed fingerprint. Authorize
+   off-target or loopback destinations in [`policy.allowedVerifyHosts`](configuration.md#local-policy).
+   The Linux agent requests the first name the certificate covers, preferring
+   `verifyHost` over the target (SNI). For a wildcard target it tries a name
+   under that wildcard. Otherwise it uses the first exact DNS name in the
+   certificate, or a name under its first wildcard. Only a mismatch on a
+   guessed name allows one check of the default site without SNI. If the site
+   requires an exact name, set `verifyHost` to that name. The probe
    deliberately uses `rejectUnauthorized: false`: fingerprint byte-identity
    is the verification, and chain trust would wrongly fail private CAs and
    staging CAs.

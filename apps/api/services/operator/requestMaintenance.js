@@ -14,6 +14,8 @@
 // sweep can never deadlock with an approval or a withdrawal; it simply gets
 // them next time.
 
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
+
 const REASONS = Object.freeze({
   WINDOW: "approval_window_ended",
   CONNECTION: "connection_expired",
@@ -39,9 +41,10 @@ async function endRequests(client, { selectSql, params, override, reason, status
         SET state_override = $${params.length + 3}, state_reason = $${params.length + 1}, updated_at = NOW()
        FROM ended
       WHERE r.job_id = ended.id
-      RETURNING r.id`,
+      RETURNING r.workspace_id, r.job_id`,
     [...params, reason, statuses, override],
   );
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(client, result.rows);
   return result.rowCount || 0;
 }
 
@@ -97,9 +100,13 @@ async function endOrphanedRequests(client, workspaceId = null) {
                  WHERE r.state_override IS NULL
                    AND r.connection_id IS NOT NULL
                    AND j.status IN ('pending_approval', 'approved', 'pending')
-                   -- A membership row decides; with none, the workspace creator is an admin.
+                   -- Without a membership, only a current creator can act as admin.
                    -- No role at all, or a role below manager, means the request has lost its basis.
-                   AND COALESCE(m.role, CASE WHEN w.created_by = r.user_id THEN 'admin' END, 'none')
+                   AND COALESCE(m.role, CASE WHEN w.created_by = r.user_id AND EXISTS (
+                         SELECT 1 FROM users u WHERE u.id = w.created_by
+                           AND u.email NOT LIKE '%@example.invalid'
+                           AND u.display_name IS DISTINCT FROM 'Deleted Account'
+                       ) THEN 'admin' END, 'none')
                        NOT IN ('workspace_manager', 'admin')
                    AND ($1::uuid IS NULL OR r.workspace_id = $1::uuid)
                  FOR UPDATE OF r SKIP LOCKED`,

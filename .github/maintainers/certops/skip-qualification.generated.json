@@ -393,7 +393,7 @@
     {
       "id": "a0b75f0de8c699728470",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 241,
+      "line": 243,
       "name": "tracks install-agent.sh as executable in git (mode 100755)",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -402,7 +402,7 @@
     {
       "id": "efaa1f1fb388b4cd75cb",
       "file": "packages/agent/scripts/pack-release.test.js",
-      "line": 250,
+      "line": 252,
       "name": "assertExecutableEntries rejects a tarball whose installer lost the exec bit",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
@@ -689,7 +689,7 @@
     {
       "id": "b124fed978bfca4e5929",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 121,
+      "line": 153,
       "name": "sets 0700 permissions on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -698,7 +698,7 @@
     {
       "id": "4443e1b95b878ac655ef",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 129,
+      "line": 161,
       "name": "re-asserts 0700 on every call even if the mode was loosened",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -707,7 +707,7 @@
     {
       "id": "2ec788ee4658745189f6",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 139,
+      "line": 171,
       "name": "applies a real restricted ACL on win32",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -716,7 +716,7 @@
     {
       "id": "017e77b2a801d3b57158",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 148,
+      "line": 180,
       "name": "re-asserts the ACL when a foreign principal was granted (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -725,7 +725,7 @@
     {
       "id": "e07001c77de2dff352de",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 946,
+      "line": 978,
       "name": "sets 0600 permissions on the pin file on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -734,7 +734,7 @@
     {
       "id": "6a16090525b89563bfa8",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1043,
+      "line": 1075,
       "name": "refuses to write the pin through a symlink",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -743,7 +743,7 @@
     {
       "id": "233bad7dd1a7f4d86a79",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1090,
+      "line": 1122,
       "name": "keeps administrator access on config but not on credential files after restart (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -752,7 +752,7 @@
     {
       "id": "696063d6c7c3db3cd321",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1159,
+      "line": 1191,
       "name": "sets 0600 permissions on the credential file on non-win32 platforms",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -761,7 +761,7 @@
     {
       "id": "6a8c836d194d58bc67a1",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1219,
+      "line": 1251,
       "name": "refuses a credential file whose ACL grants Everyone (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -770,7 +770,7 @@
     {
       "id": "26d15b9d61c8363804da",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1234,
+      "line": 1266,
       "name": "refuses a credential file owned by an untrusted principal (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -779,7 +779,7 @@
     {
       "id": "8471cea230602a13649a",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1247,
+      "line": 1279,
       "name": "refuses a credential file owned by an untrusted principal (win32)",
       "environment": "windows-elevated",
       "workflowJob": "windows_agent_quality"
@@ -787,7 +787,7 @@
     {
       "id": "71960d4bf81cfcd3b72d",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1561,
+      "line": 1593,
       "name": "refuses a group/other-readable credentials file (POSIX)",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -796,7 +796,7 @@
     {
       "id": "89718a196c2cd623d00b",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1571,
+      "line": 1603,
       "name": "refuses a credentials file whose ACL grants Everyone (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -805,7 +805,7 @@
     {
       "id": "15c2a6408c06ba8e2881",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1582,
+      "line": 1614,
       "name": "accepts a credentials file restricted to the agent and SYSTEM (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -814,7 +814,7 @@
     {
       "id": "aec95d935c2d72099563",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1658,
+      "line": 1690,
       "name": "refuses a group/other-readable credentials file (POSIX)",
       "kind": "it(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -823,7 +823,7 @@
     {
       "id": "309e94af8489aeb639e9",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1670,
+      "line": 1702,
       "name": "refuses an ACL granting Everyone and never falls back to a skip (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -832,7 +832,7 @@
     {
       "id": "cf415b4fb7e50fb17958",
       "file": "packages/agent/src/config/config.test.js",
-      "line": 1683,
+      "line": 1715,
       "name": "fails closed when the ACL cannot be inspected at all (win32)",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -967,7 +967,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4527,
+      "line": 4545,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -2368,7 +2368,7 @@
     {
       "id": "22201f4e045161486b0e",
       "file": "tests/postgres/material-reconciliation.test.js",
-      "line": 774,
+      "line": 847,
       "name": "real login approval and Linux agent inspect installed legacy evidence through lost-ack recovery",
       "kind": "test(..., { skip }) option-object",
       "environment": "core-material-reconciliation",

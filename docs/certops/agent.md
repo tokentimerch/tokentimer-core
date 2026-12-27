@@ -52,7 +52,7 @@ For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/
 <a id="encrypted-registration-recovery"></a>
 <a id="config-reference-configjson"></a>
 
-[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson)
+[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson) · [Contact groups](agent/configuration.md#contact-groups-for-discovered-certificates)
 
 <a id="3-protocol"></a>
 <a id="protocol-validation-parity"></a>

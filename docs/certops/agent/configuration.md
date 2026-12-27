@@ -20,7 +20,7 @@ See [state files and custom directories](configuration/state.md), [first registr
 
 ## Config reference (`config.json`)
 
-Jump to [job settings](#execution), [allowed commands and paths](#local-policy) or [certificate folders](#file-discovery).
+Jump to [job settings](#execution), [allowed commands and paths](#local-policy), [certificate folders](#file-discovery) or [contact groups](#contact-groups-for-discovered-certificates).
 
 Validation is fail-loud: a malformed value aborts startup with a descriptive
 error instead of being silently normalized. Field names and defaults below
@@ -79,6 +79,7 @@ Top level:
 | `allowedDnsZones` | string[] | Suffix match with dot boundary (`sub.example.com` covered by `example.com`, `evilexample.com` is not). |
 | `allowedDnsProviders` | string[] | Exact match. |
 | `allowedWebroots` | string[] | Names from `acmeWebroots` that jobs may use. Exact match. A webroot must not overlap `allowedPaths` or the agent state directory. |
+| `allowedVerifyHosts` | string[] | Allow a live TLS check on loopback or a destination different from the job target. List IP addresses exactly. A hostname also allows its subdomains. Link-local, unspecified and multicast addresses remain blocked. |
 
 For [trust-store commands](configuration/trust.md), grant each named profile separately. [AD CS enrollment rules](adcs/prerequisites.md#enrollment-rules) restrict the CA, template, DNS scope and key algorithm together.
 
@@ -97,8 +98,9 @@ See [revocation checks](configuration/trust.md#check-revocation) for responder U
 
 In **Certificate Management → Agents**, workspace managers and admins can choose **Contact groups** in **Deploy an agent** or **Edit alerting**, even with downtime alerts off. These groups apply to downtime alerts and newly discovered certificates.
 
-- The first agent to discover a certificate sets its groups. Rediscovery, rotation and later agent changes preserve them. Edit the certificate to change its groups.
-- Without an assigned group that still has a contact or webhook, discovery uses the workspace default.
+- The first agent to discover a certificate sets its groups. Rediscovery at the same file path or binding and later agent changes preserve them.
+- TokenTimer keeps the groups on Windows store renewal. An external replacement in the store creates a new entry with the agent’s current groups. Review its assignments.
+- If none of the agent’s groups has a contact or webhook, discovery uses the workspace default. After repairing a group, edit certificates discovered in the meantime to assign them to it.
 - If no assigned group can receive alerts, [the default group takes over](../../CONFIGURATION_BASICS.md#unreachable-group) at its own thresholds, leaving assignments intact. Check its weekly digest settings too.
 
 ## Related

@@ -723,7 +723,10 @@ async function existingManagedCertificateForToken(client, certificate, options) 
 async function findManagedCertificateBySourceRef(client, { workspaceId, source, sourceRef }) {
   if (!sourceRef) return null;
   const result = await client.query(
-    `SELECT id, token_id
+    `SELECT id, token_id, fingerprint_sha256, subject, subject_alt_names,
+            CASE WHEN common_name = name
+                   AND common_name = public_metadata #>> '{controllerObservation,targetHost}'
+                 THEN common_name END AS discovery_host_label
        FROM managed_certificates
       WHERE workspace_id = $1
         AND source = $2
@@ -732,6 +735,29 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
     [workspaceId, source, sourceRef],
   );
   return result.rows[0] || null;
+}
+
+// Ordinary discovery already refreshes certificate facts and asset domains.
+// Replace the old generated label only on a confirmed repeat observation.
+async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
+  await client.query(
+    `UPDATE certops_certificate_identities SET common_name = $4
+      WHERE workspace_id = $1 AND fingerprint_sha256 = $2 AND common_name = $3
+        AND lifecycle_status = 'active'`,
+    [record.workspaceId, record.fingerprintSha256, host, record.commonName],
+  );
+  await client.query(
+    `UPDATE tokens t SET name = $5, location = $6, notes = $7
+      WHERE t.workspace_id = $1 AND t.id = $2 AND t.type = 'ssl_cert'
+        AND t.user_id IS NULL AND t.created_by IS NULL
+        AND t.name = $3 AND t.location = $3 AND t.notes = $4
+        AND NOT EXISTS (
+          SELECT 1 FROM managed_certificates other
+           WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $8
+        )`,
+    [record.workspaceId, record.tokenId, host, certOpsTokenNotes(record, [host], sourceLabel),
+      tokenNameFor(record), record.commonName, certOpsTokenNotes(record, [record.commonName], sourceLabel), record.id],
+  );
 }
 
 // Correlation key recorded at issuance (and by filesystem discovery) so a
@@ -1629,6 +1655,18 @@ const MANAGED_CERTIFICATE_LIST_FROM = `
        LEFT JOIN certificate_profiles cp
          ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id`;
 
+const KEY_MODE_SORT = `CASE mc.key_mode
+    WHEN 'agent-local' THEN 'Agent-local'
+    WHEN 'proxy-agent-local' THEN 'Proxy agent-local'
+    WHEN 'cert-manager-managed' THEN 'cert-manager (Kubernetes)'
+    WHEN 'appliance-managed' THEN 'Appliance'
+    WHEN 'hsm-managed' THEN 'HSM'
+    WHEN 'vault-managed' THEN 'Vault'
+    WHEN 'os-store-managed' THEN 'OS store'
+    WHEN 'external-unknown' THEN 'External (unknown)'
+    ELSE COALESCE(mc.key_mode, 'Not recorded')
+    END`;
+
 const MANAGED_CERTIFICATE_SORTS = Object.freeze({
   certificate:
     "COALESCE(NULLIF(mc.common_name, ''), NULLIF((mc.subject_alt_names)[1], ''), NULLIF(mc.source_ref, ''), mc.id::text)",
@@ -1641,17 +1679,7 @@ const MANAGED_CERTIFICATE_SORTS = Object.freeze({
           THEN LEFT(mc.key_reference, 45) || '...'
         ELSE mc.key_reference
       END
-    ELSE CASE mc.key_mode
-    WHEN 'agent-local' THEN 'Agent-local'
-    WHEN 'proxy-agent-local' THEN 'Proxy agent-local'
-    WHEN 'cert-manager-managed' THEN 'cert-manager (Kubernetes)'
-    WHEN 'appliance-managed' THEN 'Appliance'
-    WHEN 'hsm-managed' THEN 'HSM'
-    WHEN 'vault-managed' THEN 'Vault'
-    WHEN 'os-store-managed' THEN 'OS store'
-    WHEN 'external-unknown' THEN 'External (unknown)'
-    ELSE COALESCE(mc.key_mode, 'Not recorded')
-    END
+    ELSE ${KEY_MODE_SORT}
   END`,
   source: `CASE mc.source
     WHEN 'manual' THEN 'Manual'
@@ -1669,6 +1697,13 @@ const MANAGED_CERTIFICATE_SORTS = Object.freeze({
   END`,
 });
 
+const VIEWER_CERTIFICATE_SORTS = Object.freeze({
+  ...MANAGED_CERTIFICATE_SORTS,
+  certificate:
+    "COALESCE(NULLIF(mc.common_name, ''), NULLIF((mc.subject_alt_names)[1], ''), mc.id::text)",
+  keyLocality: KEY_MODE_SORT,
+});
+
 async function listManagedCertificates(options = {}) {
   const db = options.client || pool;
   const normalizedLimit = normalizeLimit(options.limit);
@@ -1677,7 +1712,7 @@ async function listManagedCertificates(options = {}) {
   const orderBy = resolveListSort({
     sort: options.sort,
     direction: options.direction,
-    allowlist: MANAGED_CERTIFICATE_SORTS,
+    allowlist: options.canReadTopology === true ? MANAGED_CERTIFICATE_SORTS : VIEWER_CERTIFICATE_SORTS,
     defaultOrderBy:
       "mc.not_after ASC NULLS LAST, mc.created_at DESC, mc.id ASC",
     tieBreaker: "mc.id ASC",
@@ -2108,8 +2143,14 @@ async function linkReconciledCertificateToken({
       [workspaceId, tokenId, certificateId],
     );
     if (shared.rows.length) {
+      // The endpoint keeps its observed certificate. Preserve operator routing
+      // on the replacement without changing the endpoint's assignments.
+      const ids = await loadAssignedGroupIds({ client, workspaceId, kind: "token", assetId: tokenId });
       tokenId = await ensureManagedCertificateToken(client, certificate,
         { workspaceId, createdBy, tokenNotesSourceLabel: "agent issuance", forceNewToken: true }, null);
+      if (ids.length) {
+        await replaceAssetContactGroups({ client, workspaceId, kind: "token", assetId: tokenId, ids });
+      }
     }
   }
 
@@ -2153,6 +2194,7 @@ module.exports = {
   ensureManagedCertificateToken,
   findManagedCertificateByDeployedPath,
   findManagedCertificateBySourceRef,
+  refreshDiscoveryLabel,
   fingerprintsFromCertificates,
   getManagedCertificate,
   importPublicCertificates,

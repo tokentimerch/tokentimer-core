@@ -690,6 +690,7 @@ docs/certops/agent/adcs/troubleshooting.md#troubleshooting
 docs/certops/agent/configuration.md#agent-configuration-reference
 docs/certops/agent/configuration.md#config-directory
 docs/certops/agent/configuration.md#config-reference-configjson
+docs/certops/agent/configuration.md#contact-groups-for-discovered-certificates
 docs/certops/agent/configuration.md#encrypted-registration-recovery
 docs/certops/agent/configuration.md#execution
 docs/certops/agent/configuration.md#file-discovery

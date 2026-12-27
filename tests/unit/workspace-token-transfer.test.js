@@ -7,6 +7,7 @@ const path = require("node:path");
 const {
   buildContactGroupTransferMap,
   remapJoinRows,
+  transferTokenAssociations,
 } = require(
   path.resolve(
     __dirname,
@@ -40,6 +41,26 @@ describe("workspace token transfer contact-group remap", () => {
     );
     assert.equal(map.size, 0);
     assert.deepEqual(unmatched, [{ id: "only-src", name: "Secret" }]);
+  });
+
+  it("rejects the entire selection and identifies only expiry records in the source", async () => {
+    const queries = [];
+    const client = {
+      query(sql, values) {
+        queries.push(sql);
+        if (/FOR UPDATE/.test(sql)) return {};
+        assert.match(sql, /SELECT DISTINCT inventory_token_id FROM workspace_automation_tokens/);
+        assert.deepEqual(values, ["source", [1, 2, 3]]);
+        return { rowCount: 2, rows: [{ inventory_token_id: 1 }, { inventory_token_id: 3 }] };
+      },
+    };
+    await assert.rejects(transferTokenAssociations(client, {
+      tokenIds: [1, 2, 3], fromWorkspaceId: "source", toWorkspaceId: "destination",
+    }), { code: "TRANSFER_CONFLICT", status: 409, details: [
+      { code: "AUTOMATION_TOKEN_EXPIRY", tokenId: 1 },
+      { code: "AUTOMATION_TOKEN_EXPIRY", tokenId: 3 },
+    ] });
+    assert.equal(queries.length, 2);
   });
 
   it("drops join rows whose group cannot be remapped", () => {

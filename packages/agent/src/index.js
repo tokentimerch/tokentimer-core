@@ -159,7 +159,7 @@ const {
 } = require("./job-journal");
 const { reloadService } = require("./reload");
 const {
-  resolveCheckServername,
+  resolveCheckSite,
   verifyDeployedCertificate,
   computeCertificateFingerprint,
   describeDeployedCertificate,
@@ -2704,7 +2704,9 @@ async function executeJob({
       return {status:"succeeded",reconciliationReceipt:{schemaVersion:1,workspaceId:job.workspaceId,
         originalJobId:scope.originalJobId,groupId:scope.intent.groupId,
         bindingId:observed.bindingId,materialVersionId:scope.intent.materialVersionId,generation:observed.generation,
-        fingerprintSha256:observed.fingerprintSha256,proofKind:scope.intent.preparationOnly===true?"staged":"deployed",observedAt:new Date().toISOString()}};
+        fingerprintSha256:observed.fingerprintSha256,
+        proofKind:observed.installed === false ? "absent" : scope.intent.preparationOnly === true ? "staged" : "deployed",
+        observedAt:new Date().toISOString()}};
     }catch(error){return {status:"blocked",errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_reconciliation_failed"};}
   }
 
@@ -6558,32 +6560,45 @@ async function runDeployReloadVerify({
       return { ...withRollbackNote(failedOutcome, rollback), deployResult };
     }
 
-    const servername = resolveCheckServername({
+    const { servername, inferred } = resolveCheckSite({
       certificatePem: deployedPem,
       host: job.verifyHost,
       reference: job?.target?.reference,
     });
-    const probe = await verifyDeployedCertificateWithRetry({
+    const probeOptions = {
       host: job.verifyHost,
       port: typeof job.verifyPort === "number" ? job.verifyPort : undefined,
-      servername,
+      servername: servername ?? null,
       expectedFingerprintSha256: fingerprint,
-    });
+    };
+    let probe = await verifyDeployedCertificateWithRetry(probeOptions);
+    // A guessed name can select a different site. Only a fingerprint mismatch
+    // permits one check of the same destination's default certificate.
+    const checkDefault = inferred && servername && !probe.verified && Boolean(probe.actualFingerprintSha256);
+    if (checkDefault) {
+      emitInfo(`job ${jobId}: inferred name ${servername} returned a different certificate, checking the default site`);
+      probe = await verifyDeployedCertificate({ ...probeOptions, servername: null });
+    }
     if (probe.verified !== true) {
+      // Report the bounded category without echoing arbitrary TLS library or peer text.
+      const cause = checkDefault ? "default site: " + probe.reason : probe.reason;
+      const message = probe.actualFingerprintSha256
+        ? "live endpoint does not serve the deployed certificate"
+        : "could not verify the live endpoint";
       await reportStepEvidence(client, jobId, [
         buildEvidenceItem({
           eventType: "validation.failed",
           observedAt: new Date().toISOString(),
           fingerprintSha256: fingerprint,
-          summary: `Live endpoint verification failed for job ${jobId}: the served certificate does not match the deployed one.`,
+          summary: `Live endpoint verification failed for job ${jobId}: ${cause}.`,
           metadata: [{ name: "step", value: "verify" }],
         }),
       ]);
       const failedOutcome = {
         status: "failed",
         errorMessage: boundErrorMessage(
-          "verify step failed: live endpoint does not serve the deployed certificate" +
-            (servername ? ` for ${servername}` : ""),
+          "verify step failed: " + message +
+            (servername ? ` for ${servername}` : "") + ` (${cause})`,
         ),
         deployResult,
       };

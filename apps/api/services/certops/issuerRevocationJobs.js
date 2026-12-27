@@ -125,14 +125,26 @@ async function requestIssuerRevocation({ workspaceId, registrationId, userId, bo
         }
         return { job: await getCertificateJobById({ client, workspaceId: lockedWorkspace, jobId: existing.id, env }), created: false };
       }
-      const issuance = await loadIssuance(client, lockedWorkspace, registrationId, confirmed.expectedFingerprintSha256);
-      if (!issuance) throw failure("No current, uniquely bound Certbot issuance receipt is available.");
-      const policy = await loadPolicy(client, lockedWorkspace, env);
-      const { rows: [agent] } = await client.query(
-        "SELECT declared_capabilities, capabilities_updated_at FROM certops_agents WHERE workspace_id = $1 AND id = $2 FOR SHARE",
-        [lockedWorkspace, issuance.agent_id],
+      // Result ingestion holds the agent before it updates the certificate.
+      // Lock in that order, then revalidate the receipt against the current leaf.
+      const { rows: agents } = await client.query(
+        `SELECT a.id, a.declared_capabilities, a.capabilities_updated_at
+           FROM certops_acme_file_issuance_receipts r
+           JOIN certops_agents a ON a.workspace_id = r.workspace_id AND a.id = r.agent_id
+          WHERE r.workspace_id = $1 AND r.managed_certificate_id = $2 AND r.fingerprint_sha256 = $3
+          ORDER BY a.id LIMIT 2 FOR SHARE OF a`,
+        [lockedWorkspace, registrationId, confirmed.expectedFingerprintSha256],
       );
-      if (!agent || ![CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability => hasFreshCapability({
+      const [agent] = agents;
+      const issuance = agents.length === 1 && await loadIssuance(client, lockedWorkspace, registrationId, confirmed.expectedFingerprintSha256);
+      if (!issuance || issuance.agent_id !== agent.id) {
+        const { rowCount } = await client.query(
+          "SELECT 1 FROM managed_certificates WHERE workspace_id = $1 AND id = $2", [lockedWorkspace, registrationId]);
+        if (!rowCount) throw failure("Certificate not found", "CERTOPS_CERTIFICATE_NOT_FOUND", 404);
+        throw failure("No current, uniquely bound Certbot issuance receipt is available.");
+      }
+      const policy = await loadPolicy(client, lockedWorkspace);
+      if (![CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability => hasFreshCapability({
         declaredCapabilities: agent.declared_capabilities,
         capabilitiesUpdatedAt: agent.capabilities_updated_at,
         capability,
@@ -179,7 +191,7 @@ async function authorizeIssuerRevocation(client, job, agent, env = process.env) 
       !job.assigned_agent_id || String(job.assigned_agent_id) !== String(agent.id) ||
       !stored || !REASONS.has(stored.reason) || !UUID.test(job.subject_id || "") ||
       !FINGERPRINT.test(stored.certificateSha256 || "")) return { state: "unavailable" };
-  const policy = await loadPolicy(client, job.workspace_id, env, { lock: "skip" });
+  const policy = await loadPolicy(client, job.workspace_id, { lock: "skip" });
   if (!policy) return { state: "busy" };
   if (policy.paused) return { state: "unavailable" };
   const review = await loadLiveReview(client, job.workspace_id, job.id);
@@ -203,15 +215,18 @@ async function authorizeIssuerRevocation(client, job, agent, env = process.env) 
 async function settleUnauthorizedRequest(client, job, authority) {
   if (authority.state === "authority_changed") return clearReview({ client, job, reason: authority.reason });
   if (authority.state !== "target_changed") return undefined;
+  const isRequest = job.operation === OPERATION;
+  const errorCode = isRequest ? TARGET_CHANGED : "CERTOPS_ISSUER_REVOCATION_CHECK_UNAVAILABLE";
+  const message = isRequest ? TARGET_CHANGED_MESSAGE : "The issuing agent is retired. Check the original certificate with the CA directly.";
   await client.query(
     `UPDATE certificate_jobs SET status = 'rejected', error_code = $3, error_message = $4,
             completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
       WHERE workspace_id = $1 AND id = $2`,
-    [job.workspace_id, job.id, TARGET_CHANGED, TARGET_CHANGED_MESSAGE],
+    [job.workspace_id, job.id, errorCode, message],
   );
   return appendCertificateJobLog({
     client, workspaceId: job.workspace_id, jobId: job.id, eventType: "job.rejected", status: "rejected",
-    message: TARGET_CHANGED_MESSAGE, metadata: { errorCode: TARGET_CHANGED },
+    message, metadata: { errorCode },
   });
 }
 
@@ -260,7 +275,7 @@ async function confirmIssuerRevocationAgain({ workspaceId, registrationId, jobId
         job.payload.issuerRevocation.certificateSha256 !== body.expectedFingerprintSha256) {
       throw failure("This request is no longer waiting for a confirmation of that certificate.");
     }
-    const policy = await loadPolicy(client, workspaceId, env);
+    const policy = await loadPolicy(client, workspaceId);
     const review = await loadLiveReview(client, workspaceId, job.id);
     const reason = await clearedReason(client, workspaceId, review, policy);
     if (reason) {
