@@ -717,13 +717,24 @@ async function transferTokenAssociations(
   }
 
   if (movedIds.length > 0 && targetOwnerId) {
+    // The transfer holds both workspace locks. Read the current owner under
+    // those locks, preserving the original workspace and previous billing periods.
     await client.query(
-      `UPDATE alert_delivery_log
-          SET user_id = $1
-        WHERE token_id = ANY($2::int[])
-          AND date_trunc('month', (sent_at AT TIME ZONE 'UTC')) =
+      `WITH recipient AS (
+         SELECT created_by FROM workspaces WHERE id = $1
+       ), moved_queue AS (
+         UPDATE alert_queue q
+            SET user_id = r.created_by
+           FROM recipient r
+          WHERE q.token_id = ANY($2::int[]) AND q.user_id <> r.created_by
+       )
+       UPDATE alert_delivery_log d
+          SET user_id = r.created_by
+         FROM recipient r
+        WHERE d.token_id = ANY($2::int[]) AND d.user_id <> r.created_by
+          AND date_trunc('month', (d.sent_at AT TIME ZONE 'UTC')) =
               date_trunc('month', (NOW() AT TIME ZONE 'UTC'))`,
-      [targetOwnerId, movedIds],
+      [toWorkspaceId, movedIds],
     );
   }
 

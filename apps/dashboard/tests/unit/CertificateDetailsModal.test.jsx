@@ -13,25 +13,19 @@ import CertificateDetailsModal from '../../src/components/certops/CertificateDet
 import apiClient from '../../src/utils/apiClient';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
-vi.mock('../../src/components/certops/useCertOps.js', () => ({
-  useCertOpsCanManage: () => false,
-}));
-vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
-  useWorkspace: () => ({ workspaceId: 'workspace-1' }),
-}));
-
 vi.mock('../../src/components/PagerDutyIncidentActions.jsx', () => ({
   default: () => null,
 }));
 
 vi.mock('../../src/components/certops/useCertOps.js', () => ({
-  useCertOpsCanManage: () => false,
+  useCertOpsCanManage: () => canManageMock(),
 }));
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
   useWorkspace: () => ({ workspaceId: 'workspace-1' }),
 }));
 
-const { updateTokenMock } = vi.hoisted(() => ({
+const { updateTokenMock, canManageMock } = vi.hoisted(() => ({
+  canManageMock: vi.fn(),
   updateTokenMock: vi.fn(),
 }));
 
@@ -112,7 +106,8 @@ const certificate = {
   },
 };
 
-function renderModal(overrides = {}) {
+function renderModal(overrides = {}, canManage = !overrides.isViewer) {
+  canManageMock.mockReturnValue(canManage);
   const props = {
     token,
     certificate,
@@ -152,6 +147,7 @@ function renderModal(overrides = {}) {
 describe('CertificateDetailsModal', () => {
   beforeEach(() => {
     updateTokenMock.mockReset();
+    apiClient.get.mockClear();
   });
 
   it('compares complete SHA-256 values locally and discards input when closed', () => {
@@ -881,6 +877,35 @@ describe('CertificateDetailsModal', () => {
     expect(screen.getAllByText('Valid from')).toHaveLength(1);
   });
 
+  it('saves notes without rewriting the groups inherited from discovery', async () => {
+    const inherited = {
+      ...token,
+      contact_group_ids: ['group-1', 'group-2'],
+    };
+    const notes = 'Rotation is managed by security.';
+    updateTokenMock.mockResolvedValue({ ...inherited, notes });
+    renderModal({
+      token: inherited,
+      contactGroups: [
+        { id: 'group-1', name: 'Platform On-Call' },
+        { id: 'group-2', name: 'Security On-Call' },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Notes'), {
+      target: { value: notes },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(updateTokenMock).toHaveBeenCalledTimes(1));
+    const [id, payload] = updateTokenMock.mock.calls[0];
+    expect(id).toBe(inherited.id);
+    expect(payload.notes).toBe(notes);
+    expect(payload).not.toHaveProperty('contact_group_ids');
+    expect(payload).not.toHaveProperty('contact_group_id');
+  });
+
   it('edits and saves every certificate field supported by the previous details modal', async () => {
     const updated = { ...token, name: 'Renamed certificate' };
     const onTokenUpdated = vi.fn();
@@ -954,6 +979,57 @@ describe('CertificateDetailsModal', () => {
       );
       expect(onTokenUpdated).toHaveBeenCalledWith(updated);
     });
+  });
+
+  it('explains hidden details and skips distribution reads for a viewer', () => {
+    renderModal({
+      isViewer: true,
+      workspaceId: 'workspace-1',
+      certOps: {
+        certificate: {
+          ...certificate,
+          sourceRef: null,
+          keyReference: null,
+          topologyRedacted: true,
+        },
+      },
+    });
+    expect(
+      screen.getByText(
+        /Server names, paths and agent messages are visible to workspace managers/
+      )
+    ).toBeVisible();
+    expect(
+      apiClient.get.mock.calls.some(([url]) =>
+        url.includes('/distribution-groups')
+      )
+    ).toBe(false);
+  });
+
+  it('keeps distribution visible to managers with read-only asset metadata', async () => {
+    renderModal({ isViewer: true, workspaceId: 'workspace-1' }, true);
+    await waitFor(() =>
+      expect(
+        apiClient.get.mock.calls.some(([url]) =>
+          url.includes('/distribution-groups')
+        )
+      ).toBe(true)
+    );
+    expect(
+      screen.queryByText(/Server names, paths and agent messages/)
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps an ambiguous link explanation without manager navigation for a viewer', () => {
+    renderModal({ isViewer: true, certOps: { ambiguousLink: true } });
+    expect(
+      screen.getByText(/This asset is linked to multiple managed certificates/)
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('link', {
+        name: 'Choose a certificate in Certificate Management',
+      })
+    ).not.toBeInTheDocument();
   });
 
   it('preserves the read-only viewer state', () => {

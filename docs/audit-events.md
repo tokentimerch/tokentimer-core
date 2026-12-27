@@ -95,4 +95,8 @@ Connection and read events also name the represented user and never contain cred
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
+## Personal history
+
+Personal history and its CSV and JSON exports use your current access in each workspace for CertOps events. As a viewer, you can search these events by action and read their [public details](certops/audit-events.md). After leaving the workspace, you no longer see its CertOps events. Account activity and system administrator access are unchanged.
+
 Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
