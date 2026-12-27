@@ -29,6 +29,8 @@ jobs arrives as `policy.checked` items; execution steps report
   the installation, the historical job details identify the resolving job.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
+  If **Recover on original agent** is unavailable, preserve the agent journal,
+  original CA order and local key. Contact support before requesting a replacement.
 
 ## Dispatch and policy
 
