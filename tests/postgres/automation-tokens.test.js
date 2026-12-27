@@ -118,6 +118,58 @@ test("a mixed transfer is rejected atomically and only the actor sees their pers
   }
 });
 
+test("file import preview and confirmation select the manual match before linked inventory", async (t) => {
+  const { app, issue, users, workspace } = await setupWorkspace(t);
+  const { body: { plaintextToken } } = await issue();
+  const name = "Shared inventory name";
+  const location = "github:fixture/shared-item";
+  const sourceObjectId = "fixture-shared-item";
+  const scan = await persistScan({
+    workspaceId: workspace, provider: "github", identityContext: { host: "github.com", ownerKey: "42" },
+    items: [{ sourceKind: "github-secret", sourceObjectId }], subScopes: [],
+  });
+  await request(app).post("/api/v1/integrations/import").set("Authorization", `Bearer ${plaintextToken}`)
+    .send({ scan_id: scan.scanId, items: [{ name, location, source: "github-secret", sourceObjectId,
+      type: "secret", category: "key_secret", expiration: "2099-01-01" }] }).expect(201);
+  const rows = async () => (await pool.query(
+    "SELECT id, expiration::text, source_object_id FROM tokens WHERE workspace_id = $1 AND name = $2 ORDER BY id",
+    [workspace, name],
+  )).rows;
+  const [linked] = await rows();
+  assert.equal(linked.source_object_id, sourceObjectId);
+  const { rows: [manual] } = await pool.query(
+    `INSERT INTO tokens(workspace_id, user_id, created_by, name, location, type, category, expiration)
+     VALUES ($1, $2, $2, $3, $4, 'secret', 'key_secret', '2098-01-01') RETURNING id`,
+    [workspace, users.manager, name, location],
+  );
+  assert.ok(manual.id > linked.id);
+  const { body: preview } = await request(app).post("/api/v1/integrations/check-duplicates")
+    .query({ workspace_id: workspace }).set("x-test-user", "manager").send({ items: [{ name, location }] }).expect(200);
+  assert.equal(preview.duplicates[0].existing_token.id, manual.id);
+  const { body: updated } = await request(app).post("/api/tokens").set("x-test-user", "manager")
+    .send({ workspace_id: workspace, name, location, type: "secret", category: "key_secret",
+      expiresAt: "2098-09-01", confirm_duplicate: true }).expect(200);
+  assert.equal(updated.id, manual.id);
+  assert.deepEqual(await rows(), [linked, { id: manual.id, expiration: "2098-09-01", source_object_id: null }]);
+});
+
+test("a quick expiry edit preserves cost and key size until explicitly cleared", async (t) => {
+  const { app, workspace } = await setupWorkspace(t);
+  const { body: token } = await request(app).post("/api/tokens").set("x-test-user", "manager")
+    .send({ workspace_id: workspace, name: "Inventory quick expiry edit", type: "secret", category: "key_secret",
+      expiresAt: "2098-01-01", cost: 42.5, key_size: 2048 }).expect(201);
+  assert.ok(token.id);
+  const edit = (fields) => request(app).put(`/api/tokens/${token.id}`).set("x-test-user", "manager")
+    .send(fields).expect(200);
+  const inventoryFields = async () => (await pool.query(
+    "SELECT expiration::text, cost::text, key_size FROM tokens WHERE id = $1", [token.id],
+  )).rows[0];
+  await edit({ expiresAt: "2098-09-01" });
+  assert.deepEqual(await inventoryFields(), { expiration: "2098-09-01", cost: "42.50", key_size: 2048 });
+  await edit({ cost: null, key_size: "" });
+  assert.deepEqual(await inventoryFields(), { expiration: "2098-09-01", cost: null, key_size: null });
+});
+
 // Queue both requests behind the same inventory row. The second request can
 // wait on the first row waiter, so count both levels of the blocking chain.
 async function contendForRecord(id, first, second) {
@@ -291,6 +343,11 @@ test("workspace tokens scan and import without a user and survive creator remova
     .send({ scan_id: github.scanId, items: [outsider] }).expect(403);
   assert.equal(refused.body.code, "AUTOMATION_IMPORT_ITEM_MISMATCH");
   assert.equal((await pool.query("SELECT id FROM tokens WHERE workspace_id=$1 AND name=$2", [workspace, outsider.name])).rowCount, 0);
+  const invalidAutomation = await request(app).post("/api/v1/integrations/import").set("Authorization", auth)
+    .send({ scan_id: github.scanId, items: [{ ...outsider, sourceObjectId: 123 }] }).expect(403);
+  assert.equal(invalidAutomation.body.code, "AUTOMATION_IMPORT_ITEM_MISMATCH");
+  await request(app).post(`${vault}/import`).query({ workspace_id: workspace }).set("x-test-user", "manager")
+    .send({ scan_id: scan.scan_id, items: [{ ...scan.items[0], sourceKind: 123 }] }).expect(400);
   const item = {
     name: `inventory\ttauto_${"a".repeat(16)}_${"b".repeat(64)}`,
     source: "github-secret", sourceObjectId: "fixture-secret", type: "secret",
@@ -323,6 +380,37 @@ test("workspace tokens scan and import without a user and survive creator remova
     [workspace, linked[0].id],
   );
   assert.deepEqual(actions, [{ action: "TOKEN_IMPORTED", name: item.name }, { action: "TOKEN_UPDATED", name: item.name }]);
+
+  const metadataPath = "metadata-fixture";
+  vaultResponses.set("LIST /v1/secret/metadata/", { data: { keys: [metadataPath] } });
+  vaultResponses.set(`GET /v1/secret/metadata/${metadataPath}`, {
+    data: { current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } } },
+  });
+  const location = `vault:secret/${metadataPath}`;
+  await pool.query(
+    `INSERT INTO tokens(workspace_id, user_id, created_by, name, location, type, category, expiration)
+     VALUES ($1, $2, $2, $3, $4, 'secret', 'key_secret', '2098-06-01')`,
+    [workspace, users.manager, metadataPath, location],
+  );
+  const metadataPayload = { address, token: "fixture-vault-secret",
+    include: { kv: false, pki: false, kvMetadata: { mode: "manual" } } };
+  const { body: sessionMetadata } = await request(app).post(`${vault}/scan`)
+    .query({ workspace_id: workspace }).set("x-test-user", "manager").send(metadataPayload).expect(200);
+  assert.deepEqual(sessionMetadata.items[0].kvRetainedDeadline, { date: "2098-06-01", reason: "unavailable" });
+  const { body: automationMetadata } = await request(app).post(`${vault}/scan`).set("Authorization", auth)
+    .send(metadataPayload).expect(200);
+  assert.equal(automationMetadata.items[0].kvRetainedDeadline, undefined);
+  const { body: importedMetadata } = await request(app).post(`${vault}/import`).set("Authorization", auth)
+    .send({ scan_id: automationMetadata.scan_id, items: automationMetadata.items }).expect(201);
+  assert.equal(importedMetadata.created_count, 1);
+  const { rows: dates } = await pool.query(
+    "SELECT expiration::text, source_object_id FROM tokens WHERE workspace_id = $1 AND location = $2 ORDER BY id",
+    [workspace, location],
+  );
+  assert.deepEqual(dates, [
+    { expiration: "2098-06-01", source_object_id: null },
+    { expiration: "2099-12-31", source_object_id: `secret/${metadataPath}` },
+  ]);
 
   const name = `inventory\ttauto_${"a".repeat(16)}_${"b".repeat(64)}`;
   await pool.query("UPDATE tokens SET name=$2 WHERE id=$1", [token.inventory_token_id, name]);

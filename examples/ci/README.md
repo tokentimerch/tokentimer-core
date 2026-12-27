@@ -33,5 +33,6 @@ For GitHub Actions, copy [github-vault-scan.yml](github-vault-scan.yml) to `.git
 The script never requests cleanup. It stops on HTTP failures, incomplete scans and import errors without printing scan data.
 
 - If TokenTimer uses a private CA, configure the scheduler to trust that CA using `NODE_EXTRA_CA_CERTS` before starting Node.
-- Keep CertOps publication bundles on a separate mount. Remove mounts with excluded paths from `VAULT_MOUNTS`.
+- Keep CertOps publication bundles on a separate mount. Names containing a percent sign can leave the scan incomplete. Remove mounts with excluded paths from `VAULT_MOUNTS`.
 - Deleted KV versions can remain listed. If Vault omits deletion details, allow metadata reads for those paths so TokenTimer can confirm deletion. An unconfirmed read failure stops the entire import.
+- If the script stops on an incomplete scan, look for `Vault API request failed` in the TokenTimer API log to identify a failed request.

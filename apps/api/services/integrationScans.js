@@ -142,8 +142,8 @@ async function finalizeScan(scanId, subScopes, { client = null } = {}) {
 async function lookupScanItems(scanId, pairs, { client = null } = {}) {
   const db = client || pool;
   if (!scanId || !Array.isArray(pairs) || pairs.length === 0) return new Map();
-  const kinds = pairs.map((p) => String(p.sourceKind));
-  const objectIds = pairs.map((p) => String(p.sourceObjectId));
+  const kinds = pairs.map((p) => p.sourceKind);
+  const objectIds = pairs.map((p) => p.sourceObjectId);
   const res = await db.query(
     `SELECT source_kind, source_object_id, source_dimensions
      FROM integration_scan_items

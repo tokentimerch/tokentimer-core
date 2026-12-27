@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Module = require("node:module");
 const { it } = require("node:test");
+const { hasNonStringImportIdentity } = require("../../apps/api/services/scanBinding");
 const root = path.resolve(__dirname, "../..");
 
 function fixture() {
@@ -21,6 +22,7 @@ function fixture() {
     "../services/importCleanup": { validateCleanupRequest: () => null },
     "../src/shared/contactGroups": { interpretContactGroupWrite: () => ({ action: "omit" }) },
     "../services/scanBinding": {
+      hasNonStringImportIdentity,
       async bindImportItemsToScan({ pairs }) {
         calls.pairs.push(pairs);
         return { resolveForItem: () => null };
