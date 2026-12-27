@@ -837,6 +837,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         )
       );
       parts.push(...formatWindowsTargetParts(md));
+      if (typeof md.connection_id === 'string' && md.connection_id)
+        parts.push(`Connection ID: ${md.connection_id}`);
+      if (typeof md.request_id === 'string' && md.request_id)
+        parts.push(`Request ID: ${md.request_id}`);
       return parts.length > 0 ? parts.join(' | ') : '';
     } catch (_) {
       return '';
@@ -2350,10 +2354,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       setError('Failed to export CSV');
     }
   }
-  const selectedWorkspace =
-    workspaces.find(w => w.id === (auditWorkspaceId || workspaceId)) ||
-    workspaces[0] ||
-    null;
+  const auditWorkspace = workspaces.find(
+    w => w.id === (auditWorkspaceId || workspaceId)
+  );
+  const selectedWorkspace = auditWorkspace || workspaces[0] || null;
 
   // UI scope:
   // - Admins: respect selected scope
@@ -2363,6 +2367,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     : scope === 'organization'
       ? 'workspace'
       : scope;
+  const viewerInWorkspace =
+    scopeUI === 'workspace' &&
+    String(auditWorkspace?.role || '').toLowerCase() === 'viewer';
   const pageOffset = (auditPage - 1) * auditPageSize;
   const auditRangeStart = filtered.length === 0 ? 0 : pageOffset + 1;
   const auditRangeEnd = pageOffset + filtered.length;
@@ -2656,28 +2663,37 @@ export default function Audit({ session, onLogout, onAccountClick }) {
               >
                 Refresh
               </Button>
-              <Button
-                leftIcon={<FiDownload />}
-                variant='outline'
-                onClick={exportJson}
-                size='sm'
-                h={AUDIT_CONTROL_HEIGHT}
-                w={{ base: '100%', sm: 'auto' }}
-                {...outlineActionButtonStyles}
-              >
-                Export JSON
-              </Button>
-              <Button
-                leftIcon={<FiDownload />}
-                variant='outline'
-                onClick={exportCsv}
-                size='sm'
-                h={AUDIT_CONTROL_HEIGHT}
-                w={{ base: '100%', sm: 'auto' }}
-                {...outlineActionButtonStyles}
-              >
-                Export CSV
-              </Button>
+              {viewerInWorkspace ? (
+                <Text role='status' fontSize='sm' color={muted}>
+                  Only admins and workspace managers can export this workspace’s
+                  audit log.
+                </Text>
+              ) : (
+                <>
+                  <Button
+                    leftIcon={<FiDownload />}
+                    variant='outline'
+                    onClick={exportJson}
+                    size='sm'
+                    h={AUDIT_CONTROL_HEIGHT}
+                    w={{ base: '100%', sm: 'auto' }}
+                    {...outlineActionButtonStyles}
+                  >
+                    Export JSON
+                  </Button>
+                  <Button
+                    leftIcon={<FiDownload />}
+                    variant='outline'
+                    onClick={exportCsv}
+                    size='sm'
+                    h={AUDIT_CONTROL_HEIGHT}
+                    w={{ base: '100%', sm: 'auto' }}
+                    {...outlineActionButtonStyles}
+                  >
+                    Export CSV
+                  </Button>
+                </>
+              )}
             </Flex>
 
             <Box

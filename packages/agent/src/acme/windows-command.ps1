@@ -78,7 +78,13 @@ public static class OwnedAcmeCommand {
       // only these handles instead of changing the host's handle flags.
       startup.input=InheritableStdHandle(-10); startup.output=InheritableStdHandle(-11); startup.error=InheritableStdHandle(-12);
       var command=new StringBuilder(Quote(executable)); foreach(string arg in args) command.Append(' ').Append(Quote(arg));
-      Check(CreateProcess(null,command,IntPtr.Zero,IntPtr.Zero,true,0x4|0x08000000,IntPtr.Zero,null,ref startup,out process));
+      if(!CreateProcess(null,command,IntPtr.Zero,IntPtr.Zero,true,0x4|0x08000000,IntPtr.Zero,null,ref startup,out process)) {
+        int launchCode=Marshal.GetLastWin32Error();
+        if(launchCode==2 || launchCode==3) Console.Error.WriteLine("ACME executable not found. Check the command profile and its interpreter.");
+        else if(launchCode==5) Console.Error.WriteLine("Access denied starting the ACME client. Check the service account's permissions.");
+        else throw new Win32Exception(launchCode);
+        return 1;
+      }
       Check(AssignProcessToJobObject(job,process.process)); assigned=true;
       Check(ResumeThread(process.thread)!=0xffffffff);
       Check(WaitForSingleObject(process.process,0xffffffff)==0);
