@@ -20,6 +20,9 @@ jobs arrives as `policy.checked` items; execution steps report
   obtain support for the affected recovery path rather than editing database
   flags or deleting local journals. This is not a policy rejection.
 
+  For shared certificates in the Windows Certificate Store without IIS,
+  follow [Recover a consumer](../../wildcard-vault-operations.md#recover-a-consumer).
+
   For Windows ACME store jobs, open the job details and choose **Recover on
   original agent** after entering a reason and acknowledging uncertainty.
   Keep that agent and its protected state in place. If the continuation verifies

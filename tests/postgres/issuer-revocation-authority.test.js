@@ -14,6 +14,7 @@ const { auditMetadataForViewer } = require("../../apps/api/services/certops/view
 const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
 const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
 const { ensureActiveSigningKey } = require("../../apps/api/services/certops/jobSigning");
+const { requestIssuerRevocation } = require("../../apps/api/services/certops/issuerRevocationJobs");
 
 const apiRequire = createRequire(require.resolve("../../apps/api/routes/certops-executor"));
 const CLEARED = "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED";
@@ -36,6 +37,33 @@ test("with Job approval off the confirmed request is dispatched without an appro
   const [signed] = await f.claim();
   assert.equal(signed.payload.issuerRevocation.certificateSha256, f.fingerprint);
   assert.equal(signed.payload.issuerRevocationReceiptJobId, undefined);
+});
+
+test("Job approval on requires a different manager even when solo confirmation is enabled", async () => {
+  const f = await createWorkspace();
+  f.env.CERTOPS_DISABLE_JOB_APPROVALS = "true";
+  const { job } = await f.request();
+  assert.equal(job.status, "pending_approval");
+  assert.equal((await f.read()).eligibility.approvalRequired, true);
+  await assert.rejects(f.approve(job.id, f.requester), { code: "CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN" });
+  assert.deepEqual(await f.claim(), []);
+  await f.approve(job.id);
+  assert.equal((await f.claim())[0].jobId, job.id);
+});
+
+test("unknown certificates return 404 and a missing receipt never prompts setup", async () => {
+  const f = await createWorkspace({ receipt: false });
+  const [missing] = (await f.read()).eligibility.reasons;
+  assert.equal(missing.code, "receipt_missing");
+  assert.match(missing.message, /packaged agent/i);
+  assert.doesNotMatch(missing.message, /map the account/i);
+  await assert.rejects(f.request(), { statusCode: 409 });
+  for (const registrationId of [randomUUID(), (await createWorkspace()).registrationId]) {
+    await assert.rejects(requestIssuerRevocation({
+      workspaceId: f.workspaceId, registrationId, userId: f.requester, env: f.env,
+      body: { confirmed: true, expectedFingerprintSha256: f.fingerprint, reason: 1, idempotencyKey: randomUUID() },
+    }), { statusCode: 404, code: "CERTOPS_CERTIFICATE_NOT_FOUND" });
+  }
 });
 
 test("switching Job approval on, off or back clears the confirmation and its approval", async () => {
@@ -118,6 +146,43 @@ test("simultaneous requests for one certificate create a single job", async () =
   const [{ total }] = await query("SELECT COUNT(*)::int AS total FROM certificate_jobs WHERE workspace_id = $1 AND operation = 'revoke-from-issuer'", [f.workspaceId]);
   assert.equal(total, 1);
   assert.equal((await f.claim()).length, 1);
+});
+
+test("a renewal holding the agent can still update its certificate when a revocation is requested", async () => {
+  const f = await createWorkspace();
+  const renewal = await pool.connect();
+  let request;
+  try {
+    await renewal.query("BEGIN");
+    await renewal.query("SELECT id FROM certops_agents WHERE id = $1 FOR UPDATE", [f.agentRowId]);
+    request = f.request();
+    // Wait until the request is actually queued on this session, then check the inverse lock without deadlocking.
+    for (let i = 0; ; i++) {
+      const { rows } = await renewal.query("SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))");
+      if (rows.length) break;
+      assert.ok(i < 200, "the request did not wait for the agent");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await renewal.query("SELECT id FROM managed_certificates WHERE id = $1 FOR UPDATE NOWAIT", [f.registrationId]);
+  } finally {
+    await renewal.query("ROLLBACK");
+    renewal.release();
+    if (request) await request;
+  }
+});
+
+test("a replaced certificate ends an unapproved request even without any agent polling", async () => {
+  const f = await createWorkspace();
+  const { job } = await f.request();
+  await f.replace();
+  await Promise.all([f.sweep(), f.sweep()]);
+  const row = await f.job(job.id);
+  assert.deepEqual([row.status, row.error_code, row.issuer_revocation_started_at],
+    ["rejected", "CERTOPS_ISSUER_REVOCATION_TARGET_CHANGED", null]);
+  assert.equal((await only(f)).approval.state, "not_given");
+  const [{ n }] = await query("SELECT COUNT(*)::int AS n FROM certificate_job_log WHERE job_id = $1 AND event_type = 'job.rejected'", [job.id]);
+  assert.equal(n, 1);
+  await assert.rejects(f.approve(job.id), { code: "CERTOPS_APPROVAL_JOB_NOT_PENDING_APPROVAL" });
 });
 
 test("a busy row leaves the request untouched, a replaced certificate ends it unsent", async () => {

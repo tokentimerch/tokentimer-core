@@ -15,7 +15,18 @@ const { fixture } = require("../helpers/distribution-lifecycle-fixture.cjs");
 after(() => pool.end());
 async function setup(options = {}) {
   const f = await fixture(options);
-  if (options.installedOnly)
+  if (options.storeOnly) {
+    const connector = "windows-material-store-only-v1";
+    await pool.query(
+      "UPDATE certops_agents SET platform='win32', capabilities_updated_at=clock_timestamp(), declared_capabilities=declared_capabilities || $2::jsonb WHERE id=$1",
+      [f.consumer, JSON.stringify([connector, "windows-cert-store-v1"])],
+    );
+    await operations.putBinding({
+      ...f,
+      binding: { ...f.binding, verificationPolicy: "installed", connector },
+      actorUserId: f.actor,
+    });
+  } else if (options.installedOnly)
     await operations.putBinding({
       ...f,
       binding: { ...f.binding, verificationPolicy: "installed" },
@@ -493,8 +504,31 @@ test("revoked and restored reviewer cannot revive an earlier reconciliation appr
     true,
   );
 });
-test("a real claim and nonce-bound result settle only the approved original obligation", async () => {
-  const f = await setup();
+test("a real claim and nonce-bound result settle only the approved original obligation", () =>
+  exerciseReconciliation(false));
+test("an approved Store absence proof releases an exhausted rollout without recording installation", () =>
+  exerciseReconciliation(true));
+
+async function exerciseReconciliation(storeOnly) {
+  const f = await setup({ storeOnly });
+  const material = require("../../apps/api/services/certops/materialDistribution");
+  const monitoring = require("../../apps/api/services/certops/distributionMonitoring");
+  const plan = () => operations.transaction((client) =>
+    material.buildRolloutIntent({ client, ...f }));
+  const current = async () => (await material.consumerMatrix({ client: pool, ...f }))[0];
+  const reassign = () => operations.putBinding({
+    ...f, binding: { ...f.binding, agentId: f.issuer }, actorUserId: f.actor,
+  });
+  if (storeOnly) {
+    await pool.query("UPDATE certificate_jobs SET status='orphaned_unknown_effect' WHERE id=$1", [f.original.id]);
+    await pool.query("UPDATE certops_consumer_deployments SET stage='orphaned_unknown_effect' WHERE job_id=$1", [f.original.id]);
+    await assert.rejects(operations.retryDistributionJob({
+      workspaceId: f.workspaceId, jobId: f.original.id, actorUserId: f.actor,
+    }), { code: "CERTOPS_MATERIAL_RETRY_UNAVAILABLE" });
+    await assert.rejects(plan, { code: "CERTOPS_ROLLOUT_REQUIRES_RECONCILIATION" });
+    await assert.rejects(reassign, { code: "CERTOPS_CONSUMER_REASSIGNMENT_REQUIRES_RECONCILIATION" });
+    assert.equal(monitoring.consumerHealth(await current()), "uncertain_external_effects");
+  }
   const pending = await reconciliation.requestReconciliation({
     workspaceId: f.workspaceId,
     jobId: f.original.id,
@@ -506,8 +540,8 @@ test("a real claim and nonce-bound result settle only the approved original obli
     approverUserId: f.approver,
   });
   await pool.query(
-    "UPDATE certops_agents SET declared_target_selectors=$2::jsonb,platform='linux' WHERE id=$1",
-    [f.consumer, JSON.stringify([f.bindingId])],
+    "UPDATE certops_agents SET declared_target_selectors=$2::jsonb,platform=$3 WHERE id=$1",
+    [f.consumer, JSON.stringify([f.bindingId]), storeOnly ? "win32" : "linux"],
   );
   const row = (
     await pool.query("SELECT * FROM certops_agents WHERE id=$1", [f.consumer])
@@ -549,9 +583,15 @@ test("a real claim and nonce-bound result settle only the approved original obli
     materialVersionId: f.materialVersionId,
     generation: intent.generation,
     fingerprintSha256: intent.fingerprintSha256,
-    proofKind: intent.preparationOnly === true ? "staged" : "deployed",
+    proofKind: storeOnly ? "absent" : "deployed",
     observedAt: new Date().toISOString(),
   };
+  const invalid = storeOnly ? { ...receipt, generation: intent.generation + 1 } : { ...receipt, proofKind: "absent" };
+  await assert.rejects(dispatch.ingestResult({
+    agent,
+    body: { jobId: wire.jobId, claimId: wire.claimId, nonce: wire.nonce, status: "succeeded", reconciliationReceipt: invalid },
+  }), { code: "CERTOPS_RECONCILIATION_RECEIPT_MISMATCH" });
+  await assert.rejects(plan, { code: "CERTOPS_ROLLOUT_REQUIRES_RECONCILIATION" });
   await dispatch.ingestResult({
     agent,
     body: {
@@ -571,6 +611,30 @@ test("a real claim and nonce-bound result settle only the approved original obli
     ).rows[0].needs_operator_reconciliation,
     false,
   );
+  if (storeOnly) {
+    const original = (await pool.query(
+      "SELECT status, attempt_count, result_metadata FROM certificate_jobs WHERE id=$1", [f.original.id],
+    )).rows[0];
+    assert.equal(original.status, "orphaned_unknown_effect");
+    assert.equal(original.attempt_count, 3);
+    assert.equal(original.result_metadata.reconciliationProofKind, "absent");
+    const deployment = (await pool.query(
+      "SELECT stage FROM certops_consumer_deployments WHERE job_id=$1", [f.original.id],
+    )).rows[0];
+    assert.equal(deployment.stage, "failed");
+    const consumer = await current();
+    assert.equal(consumer.latest_deployment.reconciliationProofKind, "absent");
+    assert.notEqual(consumer.converged, true);
+    assert.equal(monitoring.consumerHealth(consumer), "failed_verification");
+    const audit = (await pool.query(
+      "SELECT metadata FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_MATERIAL_RECONCILIATION_PROVED'",
+      [f.workspaceId],
+    )).rows;
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].metadata.proofKind, "absent");
+    assert.equal(audit[0].metadata.originalJobId, f.original.id);
+    await plan();
+  }
   const duplicate = await dispatch.ingestResult({
     agent,
     body: {
@@ -598,9 +662,16 @@ test("a real claim and nonce-bound result settle only the approved original obli
     }),
     { code: "CERTOPS_RECONCILIATION_RECEIPT_MISMATCH" },
   );
-});
-test("authenticated HTTP agent protocol carries an approved signed reconciliation and duplicate result", async () => {
-  const f = await setup();
+  if (storeOnly) await reassign();
+}
+
+test("authenticated HTTP agent protocol carries an approved signed reconciliation and duplicate result", () =>
+  exerciseOutbox(false));
+test("an approved Store absence proof survives HTTP result acknowledgement loss", () =>
+  exerciseOutbox(true));
+
+async function exerciseOutbox(storeOnly) {
+  const f = await setup({ storeOnly });
   const pending = await reconciliation.requestReconciliation({
     workspaceId: f.workspaceId,
     jobId: f.original.id,
@@ -614,13 +685,14 @@ test("authenticated HTTP agent protocol carries an approved signed reconciliatio
   const credential =
     require("../../apps/api/services/certops/agentCredentials").generateAgentCredential();
   await pool.query(
-    `UPDATE certops_agents SET credential_prefix=$2,credential_hash=$3,platform='linux',
+    `UPDATE certops_agents SET credential_prefix=$2,credential_hash=$3,platform=$5,
     declared_target_selectors=$4::jsonb WHERE id=$1`,
     [
       f.consumer,
       credential.credentialPrefix,
       credential.credentialHash,
       JSON.stringify([f.bindingId]),
+      storeOnly ? "win32" : "linux",
     ],
   );
   const agent = (
@@ -706,7 +778,7 @@ test("authenticated HTTP agent protocol carries an approved signed reconciliatio
       materialVersionId: f.materialVersionId,
       generation: intent.generation,
       fingerprintSha256: intent.fingerprintSha256,
-      proofKind: intent.preparationOnly === true ? "staged" : "deployed",
+      proofKind: storeOnly ? "absent" : "deployed",
       observedAt: new Date().toISOString(),
     };
     const payload = {
@@ -763,7 +835,8 @@ test("authenticated HTTP agent protocol carries an approved signed reconciliatio
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}
+
 const fs = require("node:fs"),
   path = require("node:path"),
   os = require("node:os");

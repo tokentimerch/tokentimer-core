@@ -12,9 +12,36 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 )
+
+func TestACMEDirectPublicTransport(t *testing.T) {
+	public := netip.MustParseAddr("8.8.8.8")
+	transport := acmeTransport([]netip.Addr{public, netip.MustParseAddr("2606:4700:4700::1111")}, "", nil, false)
+	if transport == nil || transport.Proxy != nil {
+		t.Fatal("a public CA requires a direct transport without a proxy")
+	}
+	for _, address := range []string{
+		"127.0.0.1", "::1", "192.168.1.1", "10.0.0.2", "172.17.0.3", "fd00::1",
+		"169.254.169.254", "168.63.129.16", "100.64.0.2", "100.127.255.255",
+		"198.19.0.1", "240.0.0.1", "::ffff:100.64.0.1", "64:ff9b::1", "64:ff9b:1::1",
+		"2002::1", "2001::1", "2001:db8::1", "192.0.2.2", "3fff::2",
+	} {
+		if acmeTransport([]netip.Addr{public, netip.MustParseAddr(address)}, "443", nil, false) != nil {
+			t.Errorf("accepted mixed DNS answers containing %s", address)
+		}
+	}
+}
+
+func TestACMEGuardRequiresDirectoryOrigin(t *testing.T) {
+	guard := &acmeGuard{origin: "ca.example:443"}
+	r := httptest.NewRequest(http.MethodGet, "https://other.example/directory", nil)
+	if _, err := guard.RoundTrip(r); err == nil || err.Error() != "ACME origin refused" {
+		t.Fatalf("unexpected origin decision: %v", err)
+	}
+}
 
 func TestACMETransport(t *testing.T) {
 	for _, tc := range []struct {
@@ -36,11 +63,14 @@ func TestACMETransport(t *testing.T) {
 				t.Fatal(err)
 			}
 			var server *httptest.Server
-			var posts atomic.Int32
+			var posts, redirects atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/other":
+					redirects.Add(1)
+					fallthrough
 				case "/directory":
-					if tc.mode == "redirect" {
+					if tc.mode == "redirect" && r.URL.Path == "/directory" {
 						http.Redirect(w, r, "/other", http.StatusFound)
 						return
 					}
@@ -103,6 +133,9 @@ func TestACMETransport(t *testing.T) {
 				return nil
 			}
 			result := revokeACME(ctx, ACMERequest{DirectoryURL: server.URL + "/directory", AccountKID: server.URL + "/account/1", AccountKey: key, CertificateDER: server.Certificate().Raw, Roots: roots, BeforeSend: hook}, true)
+			if redirects.Load() != 0 {
+				t.Fatal("followed a directory redirect")
+			}
 			if result != tc.want || posts.Load() != tc.posts {
 				t.Fatalf("result=%s posts=%d, want %s/%d", result, posts.Load(), tc.want, tc.posts)
 			}
