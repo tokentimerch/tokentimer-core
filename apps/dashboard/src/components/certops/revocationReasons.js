@@ -126,8 +126,7 @@ export const REVOCATION_REASONS = {
   verification_failed: {
     title: 'Check could not run',
     cause: 'The verification program did not return a result.',
-    action:
-      'Read the agent log, check that the installation is complete, then restart the agent.',
+    action: 'Check that the installation is complete, then restart the agent.',
   },
   observation_invalid: {
     title: 'Report not usable',

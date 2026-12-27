@@ -708,6 +708,7 @@ docs/certops/agent/dns/configuration.md#check-the-directory-from-the-api
 docs/certops/agent/dns/configuration.md#configure-the-agent-for-dns-01
 docs/certops/agent/dns/configuration.md#match-a-zone-to-a-provider
 docs/certops/agent/dns/configuration.md#protect-the-credentials-file
+docs/certops/agent/dns/configuration.md#state-paths-for-acmesh
 docs/certops/agent/dns/configuration.md#windows-certificate-store
 docs/certops/agent/dns/providers.md#api-endpoints-and-cleanup
 docs/certops/agent/dns/providers.md#dns-provider-settings

@@ -56,7 +56,11 @@ import apiClient, {
 } from '../utils/apiClient';
 import { logger } from '../utils/logger';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
-import { writeLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
+import { readAccessReview, saveAccessReview } from '../utils/accessReview.js';
+import {
+  isWorkspaceAccessible,
+  writeLastWorkspaceId,
+} from '../utils/lastWorkspacePreference.js';
 import { showWarning, showError } from '../utils/toast.js';
 import { isValidEmail } from '../utils/emailAddress.js';
 import {
@@ -74,6 +78,18 @@ const MEMBER_ROLE_OPTIONS = [
   { value: 'viewer', label: MEMBER_ROLE_LABELS.viewer },
   { value: 'workspace_manager', label: MEMBER_ROLE_LABELS.workspace_manager },
 ];
+
+async function listManagedWorkspaces() {
+  const limit = 50;
+  const all = new Map();
+  for (let offset = 0; ; offset += limit) {
+    const { items = [] } = await workspaceAPI.list(limit, offset);
+    const previousSize = all.size;
+    for (const item of items) all.set(item.id, item);
+    if (items.length < limit || all.size === previousSize) break;
+  }
+  return Array.from(all.values()).filter(isWorkspaceAccessible);
+}
 
 function findWorkspaceById(items, id) {
   if (id == null || id === '' || !Array.isArray(items)) return null;
@@ -320,9 +336,8 @@ function WorkspaceActionConfirmModal({
 function RemainingAccessAlert({ access, alertRef, onClose }) {
   const { dashboard } = useDashboardTheme();
   // An API older than this dashboard does not list the workspaces.
-  const names = access.workspaces?.map(item => item.workspace_name);
-  const shown = names?.slice(0, 5).join(', ');
-  const others = names ? names.length - 5 : 0;
+  const { count, shown } = access;
+  const others = count - 5;
   return (
     <Alert
       ref={alertRef}
@@ -339,13 +354,13 @@ function RemainingAccessAlert({ access, alertRef, onClose }) {
       <AlertIcon />
       <Box flex='1' minW={0} overflowWrap='anywhere'>
         <AlertTitle>
-          {names
-            ? `${access.name} still has Manager access in ${names.length} ${names.length === 1 ? 'workspace' : 'workspaces'}`
+          {count
+            ? `${access.name} still has Manager access in ${count} ${count === 1 ? 'workspace' : 'workspaces'}`
             : `${access.name} may still have Manager access`}
         </AlertTitle>
         <AlertDescription>
-          {names
-            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. If it is no longer needed, change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.`
+          {count
+            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. For SSO access, check the group mappings first. If it is no longer needed, change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.`
             : 'The API did not say where, usually because it runs an older version than this page.'}{' '}
           <Link
             href={FORMER_SYSTEM_ADMIN_DOCS}
@@ -409,6 +424,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     loading: false,
   });
   const [authorized, setAuthorized] = React.useState(null);
+  const [listFailed, setListFailed] = React.useState(false);
   const [manualInvitesDisabled, setManualInvitesDisabled] =
     React.useState(false);
   const [renaming, setRenaming] = React.useState(false);
@@ -418,7 +434,25 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     React.useState(null);
   const [workspaceActionSubmitting, setWorkspaceActionSubmitting] =
     React.useState(false);
-  const [remainingAccess, setRemainingAccess] = React.useState([]);
+  const reviewAccount = session?.isAdmin ? session.id : null;
+  const [review, setReview] = React.useState(() => ({
+    accountId: reviewAccount,
+    notices: readAccessReview(reviewAccount),
+  }));
+  const remainingAccess =
+    review.accountId === reviewAccount ? review.notices : [];
+  React.useEffect(() => {
+    setReview({
+      accountId: reviewAccount,
+      notices: readAccessReview(reviewAccount),
+    });
+  }, [reviewAccount]);
+
+  function setRemainingAccess(update) {
+    const notices = update(remainingAccess);
+    saveAccessReview(reviewAccount, notices);
+    setReview({ accountId: reviewAccount, notices });
+  }
   const remainingAccessRef = React.useRef(null);
   const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
@@ -533,7 +567,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     currentWorkspace &&
     (currentWorkspace.role === 'admin' ||
       currentWorkspace.role === 'workspace_manager');
-  const contextWorkspace = workspaces.find(w => w.id === workspaceId);
+  const contextWorkspace = findWorkspaceById(workspaces, workspaceId);
   const isViewer = (contextWorkspace || currentWorkspace)?.role === 'viewer';
   const isAdmin = currentWorkspace && currentWorkspace.role === 'admin';
   const isSystemAdmin = session?.isAdmin === true;
@@ -574,34 +608,31 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     };
   }, []);
 
-  // Authorization: who can access Workspaces
+  // Use the same paginated list for access checks and selection.
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const _planRes = await apiClient
-          .get(API_ENDPOINTS.ACCOUNT_PLAN)
-          .catch(() => ({ data: { plan: 'oss' } }));
+        const items = await listManagedWorkspaces();
         if (cancelled) return;
-        const ws = await workspaceAPI.list(50, 0).catch(() => ({ items: [] }));
-        if (cancelled) return;
-        const items = ws?.items || [];
-        const roles = items.map(w => String(w.role || '').toLowerCase());
-        const adminAny = roles.includes('admin');
-        // Core: authorize by role. When list empty allow access (bootstrap admin / list not loaded yet).
-        const managerAny = adminAny || roles.includes('workspace_manager');
-        const allow = items.length === 0 ? true : managerAny;
+        const allow =
+          items.length === 0 ||
+          items.some(w =>
+            ['admin', 'workspace_manager'].includes(
+              String(w.role || '').toLowerCase()
+            )
+          );
+        setWorkspaces(items);
+        setListFailed(false);
         setAuthorized(allow);
-        if (!allow) {
-          try {
-            navigate('/dashboard', { replace: true });
-          } catch (_) {}
-        }
+        if (!allow) navigate('/dashboard', { replace: true });
       } catch (_) {
-        setAuthorized(false);
-        try {
-          navigate('/dashboard', { replace: true });
-        } catch (_) {}
+        if (!cancelled) {
+          setWorkspaces([]);
+          setCurrentWorkspace(null);
+          setListFailed(true);
+          setAuthorized(false);
+        }
       }
     })();
     return () => {
@@ -610,36 +641,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   }, [navigate]);
 
   React.useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const ws = await workspaceAPI.list(50, 0);
-        if (cancelled) return;
-        setWorkspaces(ws?.items || []);
-      } catch (_) {
-        if (!cancelled) {
-          setWorkspaces([]);
-          setMembers([]);
-          setPendingInvitations([]);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  React.useEffect(() => {
-    if (!workspaces.length) return;
     if (!workspaceId) return;
-    const selected =
-      findWorkspaceById(workspaces, workspaceId) ||
-      workspaces.find(w => w.role === 'admin') ||
-      workspaces.find(w => w.role === 'workspace_manager') ||
-      workspaces[0] ||
-      null;
-    if (!selected || selected.id === currentWorkspace?.id) return;
-
+    const selected = findWorkspaceById(workspaces, workspaceId);
+    if (!selected) {
+      setCurrentWorkspace(null);
+      return;
+    }
+    if (selected.id === currentWorkspace?.id) return;
+    writeLastWorkspaceId(session?.id, selected.id);
     setCurrentWorkspace(selected);
     setRenaming(false);
     setTransferState(prev => ({
@@ -650,13 +659,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           ? prev.toId
           : workspaces.find(w => w.id !== selected.id)?.id || '',
     }));
-
-    if (String(selected.id) !== String(workspaceId)) {
-      try {
-        selectWorkspace(selected.id, { replace: true });
-      } catch (_) {}
-    }
-  }, [workspaceId, workspaces, currentWorkspace?.id, selectWorkspace]);
+  }, [workspaceId, workspaces, currentWorkspace?.id, session?.id]);
 
   // Selecting a workspace triggers a render. Keep request ownership separate
   // so that render cannot cancel the initial members request without replacing it.
@@ -810,7 +813,15 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         const workspaces = result?.manager_access_to_review;
         const nothingRemains = workspaces?.length === 0;
         const id = member.user_id;
-        const latest = { id, name: getMemberName(member), workspaces };
+        const latest = {
+          id,
+          name: getMemberName(member),
+          count: workspaces?.length,
+          shown: workspaces
+            ?.slice(0, 5)
+            .map(item => item.workspace_name)
+            .join(', '),
+        };
         setRemainingAccess(current => [
           ...(nothingRemains ? [] : [latest]),
           ...current.filter(item => item.id !== id),
@@ -845,13 +856,21 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         onLogout={onLogout}
         onAccountClick={onAccountClick}
         pageTitle='Workspaces'
+        dashboardWorkspaces={workspaces}
+        dashboardWorkspace={currentWorkspace}
+        dashboardCanSeeManagerNav={isSystemAdmin || authorized === true}
+        onWorkspaceSelect={workspace => selectWorkspace(workspace.id)}
         isViewer={isViewer}
       >
         {authorized === false ? (
           <DashboardPanel>
             <DashboardState
               title='Workspace management is unavailable'
-              description='Only workspace admins and managers can manage members and workspace settings.'
+              description={
+                listFailed
+                  ? 'The workspace list could not be loaded. Reload the page to try again.'
+                  : 'Only workspace admins and managers can manage members and workspace settings.'
+              }
             />
           </DashboardPanel>
         ) : (
@@ -888,8 +907,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       let items = [];
                       let sel = null;
                       while (attempts < 15) {
-                        const ws = await workspaceAPI.list(50, 0);
-                        items = ws?.items || [];
+                        items = await listManagedWorkspaces();
                         sel =
                           (created?.id &&
                             items.find(w => w.id === created.id)) ||
@@ -977,9 +995,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 mb={3}
               />
               <HStack spacing={3} mb={4} align='center' flexWrap='wrap'>
+                {authorized && workspaceId && !contextWorkspace && (
+                  <Alert status='warning' borderRadius='md' fontSize='sm'>
+                    <AlertIcon />
+                    This workspace is unavailable. Check the link or choose
+                    another workspace.
+                  </Alert>
+                )}
                 <Text fontWeight='semibold'>Workspace:</Text>
                 <Select
                   aria-label='Workspace'
+                  placeholder={
+                    currentWorkspace ? undefined : 'Choose a workspace'
+                  }
                   maxW={{ base: '100%', sm: '300px' }}
                   value={currentWorkspace?.id || ''}
                   onChange={e => {
@@ -2097,8 +2125,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   try {
                     setDeleting(true);
                     await workspaceAPI.remove(currentWorkspace.id);
-                    const ws = await workspaceAPI.list(50, 0);
-                    const items = ws?.items || [];
+                    const items = await listManagedWorkspaces();
                     setWorkspaces(items);
                     const next = items[0] || null;
                     setCurrentWorkspace(next);

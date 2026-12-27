@@ -340,6 +340,67 @@ describe('Dashboard page smoke tests', () => {
     }
   });
 
+  it('shows the connection and request IDs on an assistant issuance event', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'workspace_manager' }],
+    });
+    const connectionId = '7f190713-0f97-438f-8189-705159715370';
+    const requestId = '8edcaf44-43f6-4f5d-9825-1aff843216c2';
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'ev-issue',
+        action: 'CERTOPS_JOB_CREATED_MANUAL',
+        occurred_at: new Date().toISOString(),
+        metadata: {
+          operation: 'issue',
+          source: 'api',
+          via: 'operator_connection',
+          connection_id: connectionId,
+          request_id: requestId,
+        },
+      },
+    ]);
+    renderWithProviders(<Audit {...baseProps} />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Expand audit event' })
+    );
+    expectTextPresent('Connection ID');
+    expectTextPresent(connectionId);
+    expectTextPresent('Request ID');
+    expectTextPresent(requestId);
+  });
+
+  it('uses the selected workspace role for audit exports only in workspace scope', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [
+        { id: 'ws-1', name: 'Operations', role: 'admin' },
+        { id: 'ws-2', name: 'Reports', role: 'viewer' },
+        { id: 'ws-3', name: 'Services', role: 'workspace_manager' },
+      ],
+    });
+    renderWithProviders(<Audit {...baseProps} />);
+    const workspace = (
+      await screen.findByRole('option', { name: 'Reports' })
+    ).closest('select');
+    const scope = screen
+      .getByRole('option', { name: 'This workspace' })
+      .closest('select');
+    const exportButtons = () =>
+      screen.queryAllByRole('button', { name: /^Export (JSON|CSV)$/ });
+    expect(exportButtons()).toHaveLength(2);
+    fireEvent.change(workspace, { target: { value: 'ws-2' } });
+    expect(exportButtons()).toHaveLength(0);
+    expectTextPresent(
+      'Only admins and workspace managers can export this workspace’s audit log.'
+    );
+    fireEvent.change(scope, { target: { value: 'user' } });
+    expect(exportButtons()).toHaveLength(2);
+    fireEvent.change(scope, { target: { value: 'workspace' } });
+    expect(exportButtons()).toHaveLength(0);
+    fireEvent.change(workspace, { target: { value: 'ws-3' } });
+    expect(exportButtons()).toHaveLength(2);
+  });
+
   it('shows the recovered owner and reason without an audit actor', async () => {
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],

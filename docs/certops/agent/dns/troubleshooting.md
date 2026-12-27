@@ -58,17 +58,23 @@ TXT record late. Raise `timeoutMs` (default 120000) for slow providers.
 
 ## Check the ACME client
 
-To reproduce an agent request, use the same hook and working directory.
-The certbot hook sets `_acme-challenge.$CERTBOT_DOMAIN` to the value
-certbot supplies in `CERTBOT_VALIDATION`.
+Automatic retries stop if a Linux client fails to start without an exit code.
+Correct the executable path or permissions, then
+[retry manually](../operations.md#recover-a-failed-job).
 
-```
-certbot certonly --csr <csr.pem> --preferred-challenges dns --manual \
-  --manual-auth-hook    "/path/to/certops-dns-hook.js present" \
-  --manual-cleanup-hook "/path/to/certops-dns-hook.js cleanup" \
-  --config-dir <stateDir>/acme/certbot/config \
-  --work-dir   <stateDir>/acme/certbot/work \
-  --logs-dir   <stateDir>/acme/certbot/logs
+These examples can issue a certificate. Use a test CA and run as the agent
+service account so the agent can still write its files. Set `caEndpoint` to
+the test ACME directory URL. Use absolute paths for the agent state directory
+(`stateDir`), CSR (`csr`) and DNS hook (`hook`).
+
+```sh
+TOKENTIMER_AGENT_CONFIG_DIR="${stateDir:?}" \
+  certbot certonly --non-interactive --csr "${csr:?}" --server "${caEndpoint:?}" \
+    --preferred-challenges dns --manual \
+    --manual-auth-hook "'${hook:?}' present" --manual-cleanup-hook "'${hook:?}' cleanup" \
+    --config-dir "$stateDir/acme/certbot/config" \
+    --work-dir "$stateDir/acme/certbot/work" \
+    --logs-dir "$stateDir/acme/certbot/logs"
 ```
 
 On Windows, both acme.sh and certbot DNS hooks use the Node executable
@@ -77,53 +83,25 @@ Install Git Bash and acme.sh separately, with explicit command-profile
 paths. Certbot no longer officially supports Windows; self-built Windows
 certbot installations remain operator-managed.
 
-For acme.sh, pass the hook name `dns_certops` to `--dns`. Verify that
-`<stateDir>/acme/acme.sh/dnsapi/dns_certops.sh` exists. If the state path
-contains spaces and you use acme.sh 3.1.2 or 3.1.3, run the command from
-`<stateDir>/acme/acme.sh` and use `.` for `LE_CONFIG_HOME`, `--home` and
-`--config-home`. Use absolute paths for the CSR and hook. For newer
-clients, check the [state path requirements](configuration.md).
+For acme.sh, check the [state path requirements](configuration.md#state-paths-for-acmesh)
+and verify that `dnsapi/dns_certops.sh` exists in the working directory below.
+Use the agent's Node executable (`nodePath`) and the same ACME client (`client`),
+both with absolute paths. The hook checks propagation, so `--dnssleep 0`
+avoids a second public DNS check that can fail for private zones.
 
+```sh
+(
+  cd "${stateDir:?}/acme/acme.sh" || exit 1
+  TOKENTIMER_AGENT_CONFIG_DIR="$stateDir" CERTOPS_DNS_HOOK="${hook:?}" \
+  CERTOPS_NODE_EXEC_PATH="${nodePath:?}" LE_CONFIG_HOME=. \
+    "${client:?}" --signcsr --csr "${csr:?}" --server "${caEndpoint:?}" \
+      --dns dns_certops --dnssleep 0 --home . --config-home . --force
+)
 ```
-CERTOPS_DNS_HOOK=/path/to/certops-dns-hook.js \
-LE_CONFIG_HOME=<stateDir>/acme/acme.sh \
-  acme.sh --signcsr --csr <csr.pem> --dns dns_certops \
-  --home <stateDir>/acme/acme.sh --config-home <stateDir>/acme/acme.sh --force ...
-```
 
-`--force` is mandatory, not optional. `--signcsr` internally calls acme.sh's
-own `issue()` routine, which persists a per-domain `Le_NextRenewTime` in its
-own state and silently exits `2` (`RENEW_SKIP`) on any invocation before that
-self-tracked time. TokenTimer's control plane, not acme.sh, is the sole
-authority on when a renewal should run (per-CA cap, `renewBeforeDays`,
-manual/forced requests), so a renew job the server has already validated and
-signed must never be second-guessed by acme.sh's own clock. Without `--force`,
-any renew dispatched ahead of acme.sh's internally-computed schedule fails
-instead of running. certbot's `--csr` mode has no equivalent stateful skip,
-so this is acme.sh-specific (discovered during full end-to-end testing of the
-acme.sh adapter against a live Cloudflare zone; see `src/acme/index.js`'s
-`buildAdapterArgs`).
-
-Relatedly: acme.sh routes most of its own diagnostics, including the
-`RENEW_SKIP` message above, through its `_info` logger to **stdout**, not
-stderr (only `_err` output lands on stderr). `index.js`'s failure path
-(`acmeFailureDetail`) therefore falls back to `stdoutExcerpt` whenever
-`stderrExcerpt` is empty, and both excerpts are attached to the
-`validation.failed` evidence item's metadata (`stderrExcerpt`/
-`stdoutExcerpt`), so an acme.sh failure is never reported as the previous,
-undiagnosable "exit code 2, no stderr" with no way to tell why from the
-control plane alone.
-
-`dns_certops.sh` strips one leading `_acme-challenge.` from the complete TXT
-name acme.sh calls it with and exports `ACME_DOMAIN` (base domain) /
-`ACME_TXT_VALUE` into `certops-dns-hook present|cleanup`, which prepends
-`_acme-challenge.` itself (same convention as certbot's `CERTBOT_DOMAIN`).
-Credentials never appear on argv or in the ACME tool environment. Both
-tools' working state (config/work/log dirs, or acme.sh's home) lives under
-the agent's own state directory so they stay writable under the hardened
-systemd unit's `ProtectSystem=strict`. See `COORDINATION-ACME-ADAPTER.md` at
-the repo root for the full typed adapter-options contract (`preferredChain`,
-`eabKid`/`eabHmacKey`); the adapter no longer accepts a generic `extraArgs`
-passthrough.
+Keep `--force`. Without it, acme.sh can skip an early renewal and exit with
+code 2 (`RENEW_SKIP`). Check standard output if standard error is empty.
+Keep credentials in the agent's configured files. Both clients use the agent
+state directory for files that the service account needs to write.
 
 [Return to DNS setup](../dns-and-acme.md)

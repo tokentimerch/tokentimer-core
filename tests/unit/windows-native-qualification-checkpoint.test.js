@@ -345,6 +345,10 @@ test("native adoption failure receipts expose only fixed job and evidence values
   assert.deepEqual(calls[0].params.slice(0, 2), ["workspace", "job"]);
   assert.deepEqual(calls[1].params.slice(0, 3), ["workspace", "job", "synthetic-claim"]);
   assert.match(calls[0].sql, /starts_with\(j\.error_message, known\.prefix\)/);
+  for (const prefix of ["acme step failed with exit code ", "acme step failed:"]) {
+    const index = calls[0].params[2].indexOf(prefix);
+    assert.equal(calls[0].params[3][index], "acme-order");
+  }
   assert.match(calls[1].sql, /claim_id=\$3/);
   assert.deepEqual(await readRenewalFailure({ query: async () => ({ rows: [{
     status: "rejected", error_code: privateText, rejection_reason: "target_out_of_scope",

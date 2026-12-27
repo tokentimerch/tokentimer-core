@@ -57,7 +57,10 @@ this package out of releases. Signing, all three installations and the release
 tag must use the same `main` commit and the same bytes, so do not merge anything
 to `main` during these steps:
 
-1. Merge the reviewed change that sets the value to `enabled` and announces the
+1. Before enabling publication, verify that the download instructions identify
+   the [fixed state path](../../../docs/certops/agent/dns/configuration.md#state-paths-for-acmesh)
+   and recommend the acme.sh version qualified on Windows.
+   Merge the reviewed change that sets the value to `enabled` and announces the
    download. From then on, a release without a qualified package fails.
 2. After its push CI passes, run the [signing workflow](../../workflows/windows-agent-bundled-signing.yml)
    and approve the `windows-agent-signing` environment:
