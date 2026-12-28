@@ -159,6 +159,10 @@ describe('sharing a certificate again', () => {
     const ctx = finished();
     await chooseWindows(ctx);
     show(MaterialConsumerStep, ctx);
+    // On a phone the label wraps instead of leaving its panel.
+    expect(
+      screen.getByRole('button', { name: 'Use the servers already installed' })
+    ).toHaveStyle({ whiteSpace: 'normal' });
     press('Use the servers already installed');
     await waitFor(() => expect(done(ctx)).toContain('certops_consumers'));
     expect(ctx.session.progress.certops.materialDestination).toBe('linux');

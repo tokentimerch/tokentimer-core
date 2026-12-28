@@ -766,6 +766,7 @@ function MaterialConsumerForm({ ctx }) {
             another server, use the ones already installed.
             <Box mt={2}>
               <DashboardActionButton
+                wrapLabel
                 size='sm'
                 variant='outline'
                 onClick={async () => {
