@@ -9,6 +9,7 @@ import {
   Circle,
   Flex,
   HStack,
+  Stack,
   Link,
   SimpleGrid,
   Spinner,
@@ -570,7 +571,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
   const { text, muted } = useDashboardTheme();
 
   return (
-    <HStack
+    <Stack
       spacing={5}
       align='center'
       flexShrink={0}
@@ -601,7 +602,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
           </Flex>
         ))}
       </VStack>
-    </HStack>
+    </Stack>
   );
 }
 

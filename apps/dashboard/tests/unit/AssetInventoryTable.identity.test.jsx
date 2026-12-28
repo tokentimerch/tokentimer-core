@@ -50,6 +50,14 @@ describe('ambiguous certificate inventory actions', () => {
     __certificateLinkAmbiguous: true,
   };
 
+  it('names the page selection and both desktop and mobile asset checkboxes', () => {
+    show(token);
+    expect(
+      screen.getByLabelText('Select all assets on this page')
+    ).toBeDefined();
+    expect(screen.getAllByLabelText(`Select ${token.name}`)).toHaveLength(2);
+  });
+
   it('allows desktop and mobile retirement to choose a certificate while keeping renewal gated', () => {
     const handlers = show(token);
     for (const button of [

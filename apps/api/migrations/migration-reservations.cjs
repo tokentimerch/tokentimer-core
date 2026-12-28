@@ -61,6 +61,7 @@ const reservations = Object.freeze({
   141: "workspace_automation_tokens",
   142: "automation_renewal_requests",
   148: "system_admin_membership_origin",
+  150: "workspace_automatic_owner_contact",
 });
 
 function validateMigrationReservations(migrations) {

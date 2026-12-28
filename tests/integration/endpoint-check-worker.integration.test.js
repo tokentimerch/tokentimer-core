@@ -24,6 +24,23 @@ describe("Endpoint check worker integration", function () {
     });
   }
 
+  // Production mode writes one JSON record per line.
+  async function endpointWorkerRecords(monitor) {
+    const { stdout } = await TestUtils.runNode(
+      "node",
+      ["src/endpoint-check-worker.js"],
+      "apps/worker",
+      { ...process.env, NODE_ENV: "production" },
+      { captureOutput: true },
+    );
+    expect(stdout).to.not.contain("SENTINEL");
+    return stdout
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line))
+      .filter((record) => String(record.monitorId) === String(monitor));
+  }
+
   async function runDeliveryWorker(envOverrides = {}) {
     await TestUtils.runNode(
       "node",
@@ -244,6 +261,49 @@ describe("Endpoint check worker integration", function () {
       [`endpoint_health:${monitorId}:down`],
     );
     expect(staleDown.rows).to.have.length(0);
+  });
+
+  it("logs one warning per outage with its cause and without the monitored URL", async () => {
+    const { rows: [monitor] } = await TestUtils.execQuery(
+      `INSERT INTO domain_monitors
+        (workspace_id, url, token_id, health_check_enabled, check_interval, last_health_status, consecutive_failures, alert_after_failures, created_by)
+       VALUES ($1, 'http://127.0.0.1:9/SENTINEL_PATH?key=SENTINEL_QUERY', $2, TRUE, '1min', 'healthy', 0, 1, $3)
+       RETURNING id`,
+      [workspaceId, tokenId, testUser.id],
+    );
+    const statusRecord = (records) =>
+      records.find((record) => record.message === "Endpoint health status saved");
+    try {
+      const outage = await endpointWorkerRecords(monitor.id);
+      expect(statusRecord(outage)).to.include({
+        level: "warn",
+        status: "error",
+        errorCode: "ECONNREFUSED",
+      });
+      const { rows: [alert] } = await TestUtils.execQuery(
+        "SELECT id FROM alert_queue WHERE alert_key = $1",
+        [`endpoint_health:${monitor.id}:down`],
+      );
+      const queued = outage.find((record) => record.message === "Endpoint alert queued");
+      expect(String(queued.alertId)).to.equal(String(alert.id));
+      expect(queued.runId).to.equal(statusRecord(outage).runId);
+
+      await TestUtils.execQuery(
+        "UPDATE domain_monitors SET last_health_check_at = NOW() - INTERVAL '2 minutes' WHERE id = $1",
+        [monitor.id],
+      );
+      const stillDown = await endpointWorkerRecords(monitor.id);
+      expect(statusRecord(stillDown)).to.include({
+        level: "info",
+        errorCode: "ECONNREFUSED",
+      });
+      expect(stillDown.map((record) => record.message)).to.not.include("Endpoint alert queued");
+    } finally {
+      await TestUtils.execQuery("DELETE FROM alert_queue WHERE alert_key LIKE $1", [
+        `endpoint_health:${monitor.id}:%`,
+      ]);
+      await TestUtils.execQuery("DELETE FROM domain_monitors WHERE id = $1", [monitor.id]);
+    }
   });
 
   it("queues endpoint alerts using default contact group channel eligibility", async () => {

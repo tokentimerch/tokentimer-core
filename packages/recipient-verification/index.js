@@ -1979,7 +1979,7 @@ async function updateContactWithVerification({
       params.push(JSON.stringify(detailsObj));
     }
     if (fields.length === 0) throw coded(400, "VALIDATION_ERROR", "No fields to update");
-    fields.push("updated_at = NOW()");
+    fields.push("automatic_owner_user_id = NULL", "updated_at = NOW()");
     params.push(workspaceId, contactId);
     const updated = await client.query(
       `UPDATE workspace_contacts SET ${fields.join(", ")} WHERE workspace_id = $${index} AND id = $${index + 1} RETURNING id, first_name, last_name, phone_e164, details, created_at, updated_at`,

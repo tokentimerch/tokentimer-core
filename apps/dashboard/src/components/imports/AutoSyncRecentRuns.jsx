@@ -161,6 +161,7 @@ export default function AutoSyncRecentRuns({
                           display='block'
                           size='xs'
                           variant='link'
+                          color='dashboard.accent.navActive'
                           fontSize='xs'
                           aria-label={`Details for ${started(run.started_at)}`}
                           aria-expanded={expandedRun === run.run_id}
@@ -293,7 +294,7 @@ export default function AutoSyncRecentRuns({
         </TableContainer>
       )}
       {!loading && runs.length > 0 ? (
-        <HStack mt={3} justify='space-between'>
+        <HStack mt={3} justify='space-between' flexWrap='wrap'>
           <Button
             size='sm'
             variant='outline'
@@ -306,7 +307,12 @@ export default function AutoSyncRecentRuns({
           >
             Newer runs
           </Button>
-          <Text fontSize='xs' color={muted}>
+          <Text
+            fontSize='xs'
+            color={muted}
+            order={{ base: -1, sm: 0 }}
+            w={{ base: 'full', sm: 'auto' }}
+          >
             Page {page + 1} · Up to 5 runs
           </Text>
           <Button

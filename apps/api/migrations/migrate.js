@@ -5525,6 +5525,12 @@ migrations.push({
   sql: fs.readFileSync(require("path").join(__dirname, "148-system-admin-membership-origin.sql"), "utf8"),
 });
 
+migrations.push({
+  version: 150,
+  name: "workspace_automatic_owner_contact",
+  sql: fs.readFileSync(require("path").join(__dirname, "150-workspace-automatic-owner-contact.sql"), "utf8"),
+});
+
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.
 // Apply by version rather than declaration position so each dependency exists.
 migrations.sort((a, b) => a.version - b.version);

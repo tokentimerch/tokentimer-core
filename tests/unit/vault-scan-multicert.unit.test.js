@@ -762,7 +762,10 @@ describe("Vault KV scan behavior", () => {
       });
       expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
       expect(result.items.map(item => item.sourceObjectId)).to.deep.equal([
-        "secret/release#2", "secret/notes?", "secret/label ", "secret/team#2/service",
+        "secret/release%232", "secret/notes?", "secret/label ", "secret/team%232/service",
+      ]);
+      expect(result.items.map(item => item.location)).to.deep.equal([
+        "vault:secret/release#2", "vault:secret/notes?", "vault:secret/label ", "vault:secret/team#2/service",
       ]);
     });
 
@@ -787,6 +790,33 @@ describe("Vault KV scan behavior", () => {
         expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
       }
     });
+
+    it("accepts destruction even when a later deletion was scheduled", async () => {
+      const metadata = { version: 2, destroyed: true, deletion_time: "2099-01-01T00:00:00Z" };
+      const result = await scan({
+        "GET /v1/secret/data/other": { status: 404, body: { data: { data: null, metadata } } },
+        "GET /v1/secret/metadata/other": { status: 403, body: { errors: ["denied"] } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+    });
+
+    const destroyed = { version: 2, destroyed: true, deletion_time: "" };
+    for (const [reason, record] of [
+      ["a value is still present", { data: {}, metadata: destroyed }],
+      ["the version is zero", { data: null, metadata: { ...destroyed, version: 0 } }],
+      ["the destruction flag is not a boolean", { data: null, metadata: { ...destroyed, destroyed: "true" } }],
+      ["the deletion time is not a string", { data: null, metadata: { ...destroyed, deletion_time: null } }],
+    ]) {
+      it(`keeps the scan incomplete when ${reason}`, async () => {
+        const result = await scan({
+          "GET /v1/secret/data/other": { status: 404, body: { data: record } },
+          "GET /v1/secret/metadata/other": { status: 404, body: { errors: [] } },
+        });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true });
+        expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+      });
+    }
 
     it("accepts a deletion confirmed by the current metadata version when the data response is empty", async () => {
       const result = await scan({

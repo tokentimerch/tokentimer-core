@@ -27,7 +27,8 @@ import alertEligibility from "@tokentimer/alert-eligibility";
 import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deliveryWindow.js";
 import crypto from "node:crypto";
-import { logger } from "./logger.js";
+import { failureMetadata } from "./failure-metadata.js";
+import { logger, runWorkerJob } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
@@ -143,7 +144,7 @@ function safeJoinList(value) {
     const parsed = JSON.parse(value);
     if (Array.isArray(parsed)) return parsed.filter(Boolean).join(", ") || null;
   } catch (_err) {
-    logger.debug("Parse failed", { error: _err.message });
+    logger.debug("Parse failed", failureMetadata(_err));
   }
   return String(value);
 }
@@ -1550,7 +1551,7 @@ const shutdown = async (signal) => {
       JSON.stringify({
         level: "ERROR",
         message: "delivery-worker-shutdown-error",
-        error: err.message,
+        ...failureMetadata(err),
       }),
     );
   }
@@ -1633,7 +1634,11 @@ export const _test = {
   webhookEndpointTerminal,
 };
 
-export async function deliveryWorkerJob({
+export function deliveryWorkerJob(options) {
+  return runWorkerJob("alert-delivery", () => deliverAlerts(options));
+}
+
+async function deliverAlerts({
   closePool = true,
   incidentEmailSender = sendEmailNotification,
   webhookSender = postJson,
@@ -1697,7 +1702,7 @@ export async function deliveryWorkerJob({
             sidRow.twilio_whatsapp_alert_content_sid_endpoint_recovered || null;
         }
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
     }
     // Get pending alerts due today or overdue.
@@ -1794,7 +1799,7 @@ export async function deliveryWorkerJob({
       try {
         await client.query("ROLLBACK");
       } catch (_rollbackErr) {
-        logger.debug("Rollback failed", { error: _rollbackErr.message });
+        logger.debug("Rollback failed", failureMetadata(_rollbackErr));
       }
       throw claimErr;
     }
@@ -1808,6 +1813,10 @@ export async function deliveryWorkerJob({
     // explicitly and overwrite the claim marker) persists immediately, so a
     // crash on alert N cannot roll back results for alerts 1..N-1.
     for (const alert of claimedAlerts) {
+      logger.info("Alert claimed for delivery", {
+        alertId: alert.id,
+        workspaceId: alert.workspace_id,
+      });
       processed++;
 
       // Owner-scoped lease heartbeats: renew at row start AND before every
@@ -1945,7 +1954,7 @@ export async function deliveryWorkerJob({
           } catch (dmErr) {
             logger.warn(
               "Failed to check alert_after_failures for endpoint alert",
-              { error: dmErr.message },
+              failureMetadata(dmErr),
             );
             // Proceed with delivery anyway if the check fails
           }
@@ -1983,16 +1992,14 @@ export async function deliveryWorkerJob({
                   },
                 });
               } catch (_auditErr) {
-                logger.debug("Non-critical operation failed", {
-                  error: _auditErr.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_auditErr));
               }
             }
             // Do not count this as a failure; simply defer
             continue;
           }
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
 
         // Process each channel from current eligible groups, not the
@@ -2083,7 +2090,7 @@ export async function deliveryWorkerJob({
           );
           priorDeliveryRows = priorDeliveryRes.rows || [];
         } catch (priorErr) {
-          logger.debug("Non-critical operation failed", { error: priorErr.message });
+          logger.debug("Non-critical operation failed", failureMetadata(priorErr));
         }
         const queuedLedger = deliveryState.parse(alert.channels);
         if (!queuedLedger || (!queuedLedger.legacy && finalChannels.length === 0)) {
@@ -2247,9 +2254,7 @@ export async function deliveryWorkerJob({
                 }
                 currentRecipients = recipients.map((row) => row.destination);
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               // No fallback: if recipients is empty, email channel will result in no sends
 
@@ -2328,9 +2333,7 @@ export async function deliveryWorkerJob({
                     );
                     certRenewalJob = jobRes.rows[0] || null;
                   } catch (_err) {
-                    logger.debug("Non-critical operation failed", {
-                      error: _err.message,
-                    });
+                    logger.debug("Non-critical operation failed", failureMetadata(_err));
                   }
                 }
                 const { subject, text, html } = isDistributionAlert(alert)
@@ -2456,9 +2459,7 @@ export async function deliveryWorkerJob({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   channelRecipients[recipientKey] = res.success
                     ? { state: "sent" }
@@ -2497,9 +2498,7 @@ export async function deliveryWorkerJob({
                   webhooks = [];
                 }
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               if (webhooks.length === 0) {
                 success = false;
@@ -2736,9 +2735,7 @@ export async function deliveryWorkerJob({
                       );
                       certRenewalWebhookJob = jobRes.rows[0] || null;
                     } catch (_err) {
-                      logger.debug("Non-critical operation failed", {
-                        error: _err.message,
-                      });
+                      logger.debug("Non-critical operation failed", failureMetadata(_err));
                     }
                   }
 
@@ -2794,9 +2791,7 @@ export async function deliveryWorkerJob({
                   try {
                     endTimer();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   if (res.skipped) {
                     succeededEndpoints += 1;
@@ -2812,13 +2807,17 @@ export async function deliveryWorkerJob({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   const endpointTerminal = !res.success && webhookEndpointTerminal(res);
                   if (!res.success) {
                     errors.push(`${kind}: ${res.error}`);
+                    logger.warn("webhook-send-failed", {
+                      alertId: alert.id,
+                      workspaceId: alert.workspace_id,
+                      kind,
+                      ...failureMetadata(res),
+                    });
                     if (endpointTerminal) {
                       permanentEndpoints += 1;
                       webhookEndpoints[urlHash] = "permanent";
@@ -2933,9 +2932,7 @@ export async function deliveryWorkerJob({
                   }
                   contactsLoaded = true;
                 } catch (_err) {
-                  logger.debug("Non-critical operation failed", {
-                    error: _err.message,
-                  });
+                  logger.debug("Non-critical operation failed", failureMetadata(_err));
                 }
 
                 // Org-level soft rate limiter per minute (safety valve)
@@ -3069,7 +3066,7 @@ export async function deliveryWorkerJob({
                       );
                     } catch (_logErr) {
                       logger.debug("Delivery log write failed", {
-                        error: _logErr?.message,
+                        ...failureMetadata(_logErr),
                       });
                     }
                   } else {
@@ -3243,10 +3240,8 @@ export async function deliveryWorkerJob({
                       });
                       try {
                         endTimerWA();
-                      } catch (_err) {
-                        logger.warn("WhatsApp operation failed", {
-                          error: _err.message,
-                        });
+                      } catch (error) {
+                        logger.warn("WhatsApp operation failed", failureMetadata(error));
                       }
                       try {
                         cDelivery
@@ -3257,9 +3252,7 @@ export async function deliveryWorkerJob({
                           )
                           .inc();
                       } catch (_) {
-                        logger.debug("Metrics recording failed", {
-                          error: _.message,
-                        });
+                        logger.debug("Metrics recording failed", failureMetadata(_));
                       }
                       await client.query(
                         `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
@@ -3331,10 +3324,8 @@ export async function deliveryWorkerJob({
                       JSON.stringify({ group_id: groupIdUsed }),
                     ],
                   );
-                } catch (_err) {
-                  logger.warn("WhatsApp operation failed", {
-                    error: _err.message,
-                  });
+                } catch (error) {
+                  logger.warn("WhatsApp operation failed", failureMetadata(error));
                 }
                 try {
                   cDelivery
@@ -3345,9 +3336,7 @@ export async function deliveryWorkerJob({
                     )
                     .inc();
                 } catch (_) {
-                  logger.debug("Metrics recording failed", {
-                    error: _.message,
-                  });
+                  logger.debug("Metrics recording failed", failureMetadata(_));
                 }
               }
             }
@@ -3358,6 +3347,12 @@ export async function deliveryWorkerJob({
             success = false;
             errorMessage = e.message;
             if (e.message === "RECIPIENT_VERIFICATION_UNAVAILABLE") errorCode = e.message;
+            logger.error("Alert channel delivery failed", {
+              alertId: alert.id,
+              workspaceId: alert.workspace_id,
+              channel,
+              ...failureMetadata(e),
+            });
             // Catch-all: if an exception occurred during WhatsApp processing, log it
             if (channel === "whatsapp") {
               try {
@@ -3374,15 +3369,13 @@ export async function deliveryWorkerJob({
                     e.message,
                   ],
                 );
-              } catch (_err) {
-                logger.warn("WhatsApp operation failed", {
-                  error: _err.message,
-                });
+              } catch (error) {
+                logger.warn("WhatsApp operation failed", failureMetadata(error));
               }
               try {
                 cDelivery.labels("whatsapp", "whatsapp", "failed").inc();
               } catch (_) {
-                logger.debug("Metrics recording failed", { error: _.message });
+                logger.debug("Metrics recording failed", failureMetadata(_));
               }
             }
           }
@@ -3411,9 +3404,7 @@ export async function deliveryWorkerJob({
             try {
               endTimer();
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
 
@@ -3450,7 +3441,7 @@ export async function deliveryWorkerJob({
                 .labels(channel, channel, success ? "success" : "failed")
                 .inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           }
           if (!success) {
@@ -3503,7 +3494,7 @@ export async function deliveryWorkerJob({
             try {
               cRetry.labels(channel, "auto").inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           } else if (success) {
             if (channel === "email") newAttemptsEmail = 0;
@@ -3618,8 +3609,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const failedChannels = deliveryOutcome.channels;
@@ -3662,8 +3653,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const terminalRes = await client.query(
@@ -3803,9 +3794,7 @@ export async function deliveryWorkerJob({
                 },
               });
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
         }
@@ -3893,7 +3882,7 @@ export async function deliveryWorkerJob({
   try {
     await withClient(raiseTerminalPlanLimitedIncidents);
   } catch (err) {
-    logger.warn("Plan-limited incident sweep failed", { error: err.message });
+    logger.warn("Plan-limited incident sweep failed", failureMetadata(err));
   }
 
   // Reconcile stale bell incidents even when no ordinary queue row was claimed.
@@ -3906,7 +3895,7 @@ export async function deliveryWorkerJob({
       await withClient(reconcileStaleDeliveryIncidents);
     } catch (err) {
       logger.warn("Delivery incident reconciliation failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3924,7 +3913,7 @@ export async function deliveryWorkerJob({
       );
     } catch (err) {
       logger.warn("Operational incident email retry sweep failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3979,7 +3968,7 @@ export async function deliveryWorkerJob({
         try {
           gMonthlyChannelUsage.labels(String(r.channel)).set(r.c || 0);
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
       }
 
@@ -3993,11 +3982,11 @@ export async function deliveryWorkerJob({
         const ts = lastSuccessRes.rows[0]?.ts;
         if (ts) gDeliveryLastSuccessUnix.set(Number(ts));
       } catch (_err) {
-        logger.debug("Metrics recording failed", { error: _err.message });
+        logger.debug("Metrics recording failed", failureMetadata(_err));
       }
     });
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 
   // Only close pool for one-shot execution. Long-running runners keep it open.
@@ -4009,7 +3998,7 @@ export async function deliveryWorkerJob({
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-pool-end-error",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
@@ -4018,12 +4007,12 @@ export async function deliveryWorkerJob({
   try {
     gRunnerUp.labels("delivery-worker").set(1);
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
   try {
     await pushMetrics("delivery-worker");
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 }
 
@@ -4034,15 +4023,7 @@ if (isNodeEntrypoint(import.meta.url)) {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  deliveryWorkerJob().catch(async (e) => {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "delivery-worker-error",
-        error: e.message,
-        stack: e.stack,
-      }),
-    );
+  deliveryWorkerJob().catch(async () => {
     try {
       if (!isShuttingDown) {
         await pool.end();
@@ -4052,7 +4033,7 @@ if (isNodeEntrypoint(import.meta.url)) {
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-error-cleanup-failed",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }

@@ -60,15 +60,11 @@ function getFilterChipProps({
     if (active) {
       return {
         ...STATUS_CHIP_LAYOUT,
-        fontWeight: 'semibold',
-        bg: `${colorScheme}.600`,
-        color: 'white',
-        borderWidth: '2px',
+        variant: 'solid',
+        colorScheme,
         borderColor: isLight ? `${colorScheme}.800` : 'whiteAlpha.900',
         _hover: {
-          bg: `${colorScheme}.700`,
           borderColor: isLight ? `${colorScheme}.900` : 'white',
-          color: 'white',
         },
       };
     }
@@ -92,10 +88,6 @@ function getFilterChipProps({
       colorScheme,
       color: 'white',
       borderColor: `${colorScheme}.500`,
-      _hover: {
-        bg: `${colorScheme}.600`,
-        color: 'white',
-      },
       _focus: { boxShadow: 'none' },
       _focusVisible: { boxShadow: 'outline' },
     };
@@ -122,7 +114,7 @@ function getFilterChipProps({
     variant: 'outline',
     colorScheme,
     bg: isLight ? `${colorScheme}.50` : `${colorScheme}.900`,
-    color: isLight ? `${colorScheme}.700` : `${colorScheme}.200`,
+    color: isLight ? `${colorScheme}.800` : `${colorScheme}.200`,
     borderColor: isLight ? `${colorScheme}.300` : `${colorScheme}.600`,
     _hover: {
       bg: isLight ? `${colorScheme}.100` : `${colorScheme}.800`,
@@ -225,6 +217,8 @@ export function AssetSearchInput({
   placeholderColor,
   searchIconColor,
   placeholder = 'Search assets, domains, owners...',
+  compact = false,
+  width,
 }) {
   const externalValue = value || '';
   const [draft, setDraft] = useState(externalValue);
@@ -263,7 +257,7 @@ export function AssetSearchInput({
   }, [draft, externalValue]);
 
   return (
-    <InputGroup maxW={{ base: '100%', lg: '320px' }} size='sm'>
+    <InputGroup w={width} maxW={{ base: '100%', lg: 80 }} size='sm'>
       <InputLeftElement pointerEvents='none' h='32px'>
         <Search size={16} color={searchIconColor} />
       </InputLeftElement>
@@ -273,7 +267,8 @@ export function AssetSearchInput({
           pendingRef.current = true;
           setDraft(event.target.value);
         }}
-        placeholder={placeholder}
+        aria-label={placeholder}
+        placeholder={compact ? 'Search' : placeholder}
         size='sm'
         bg={inputBg}
         borderColor={inputBorder}
@@ -344,6 +339,8 @@ export default function AssetFilters({
           flexShrink={0}
         >
           <AssetSearchInput
+            width={{ base: 'full', lg: 80 }}
+            compact={isMobileLayout}
             value={panelQueries.__global || ''}
             onCommit={nextValue => {
               setPanelQueries(prev => ({
@@ -383,7 +380,7 @@ export default function AssetFilters({
                 ml={2}
                 px={1.5}
                 borderRadius='sm'
-                bg={showRetired ? 'whiteAlpha.300' : 'blackAlpha.200'}
+                bg='blackAlpha.200'
                 fontSize='xs'
                 fontWeight='semibold'
                 lineHeight='1.5'
@@ -397,17 +394,17 @@ export default function AssetFilters({
           {statusFilterOptions.map(option => {
             const active = statusFilter === option.value;
             const colorScheme = getStatusColorScheme(option.value);
-            const isStatusChip = true;
             const chipProps = getFilterChipProps({
               colorScheme,
               active,
               isLight,
-              strongHover: isStatusChip,
+              strongHover: true,
             });
 
             return (
               <Button
                 key={option.value}
+                aria-pressed={active}
                 size='sm'
                 borderRadius='md'
                 fontWeight='medium'
@@ -425,13 +422,11 @@ export default function AssetFilters({
                   px={1.5}
                   borderRadius='sm'
                   bg={
-                    isStatusChip
-                      ? active
-                        ? 'whiteAlpha.300'
-                        : isLight
-                          ? `${colorScheme}.200`
-                          : 'whiteAlpha.200'
-                      : 'whiteAlpha.300'
+                    active
+                      ? 'blackAlpha.200'
+                      : isLight
+                        ? `${colorScheme}.200`
+                        : 'whiteAlpha.200'
                   }
                   color='inherit'
                   fontSize='xs'
@@ -469,6 +464,7 @@ export default function AssetFilters({
             return (
               <Button
                 key={category.value}
+                aria-pressed={active}
                 size='sm'
                 borderRadius='md'
                 fontWeight='medium'
@@ -498,7 +494,7 @@ export default function AssetFilters({
                   ml={2}
                   px={1.5}
                   borderRadius='sm'
-                  bg='whiteAlpha.200'
+                  bg={active ? 'blackAlpha.200' : 'whiteAlpha.200'}
                   color='inherit'
                   fontSize='xs'
                   fontWeight='semibold'
@@ -552,6 +548,7 @@ export default function AssetFilters({
               return (
                 <Button
                   key={`section-${section.name || 'none'}`}
+                  aria-pressed={active}
                   size='sm'
                   borderRadius='md'
                   fontWeight='medium'
@@ -578,7 +575,7 @@ export default function AssetFilters({
                       ml={2}
                       px={1.5}
                       borderRadius='sm'
-                      bg='whiteAlpha.200'
+                      bg={active ? 'blackAlpha.200' : 'whiteAlpha.200'}
                       color='inherit'
                       fontSize='xs'
                       fontWeight='semibold'

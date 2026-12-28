@@ -1,0 +1,78 @@
+# Disposable HTTP-01 lab: ACME test CA, DNS, public web server and agent host.
+# Started by run.js under a unique project name. The network has no way out and
+# no port is published, so nothing here can reach a public CA.
+services:
+  prepare:
+    image: &web nginx:1.28.3-alpine3.23@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    # The agent user owns the challenge directory and nothing else in the site.
+    command:
+      - |
+        install -d -m 0755 /site/.well-known
+        install -d -m 0755 -o 10001 -g 10001 /site/.well-known/acme-challenge
+        install -d -m 0700 -o 10001 -g 10001 /state
+    volumes:
+      - site:/site
+      - state:/state
+
+  ca:
+    image: ghcr.io/letsencrypt/pebble:2.8.0@sha256:d9080f68f6cb6af8d82134ab26de0aaaf312ac9cba42aecc6d3aede6cb63007b
+    command: ["-config", "/lab/pebble.json", "-strict", "-dnsserver", "dns:8053"]
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+      # Every order must be validated again, so a renewal proves HTTP-01 too.
+      PEBBLE_AUTHZREUSE: "0"
+      # Pebble rejects 5% of valid nonces by default and Certbot retries only once.
+      PEBBLE_WFE_NONCEREJECT: "0"
+      PEBBLE_VA_ALWAYS_VALID: "0"
+    volumes:
+      - ./pebble.json:/lab/pebble.json:ro
+    networks:
+      lab:
+        # The name covered by Pebble's built-in test certificate.
+        aliases: [pebble]
+    depends_on: [dns]
+
+  dns:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:2.8.0@sha256:c6ea5f6193517b3c7a02431b928234caf9db29a7a8abca4c0b337403468b650d
+    command: ["-dns01", ":8053", "-management", ":8055", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv4", "", "-defaultIPv6", ""]
+    networks: [lab]
+
+  web:
+    image: *web
+    volumes:
+      - ./web.conf:/etc/nginx/conf.d/default.conf:ro
+      - site:/var/www/html:ro
+      - logs:/logs
+    networks: [lab]
+    depends_on:
+      prepare: { condition: service_completed_successfully }
+
+  agent:
+    build:
+      context: .
+      dockerfile: agent.Dockerfile
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    init: true
+    tmpfs: ["/tmp:mode=1777"]
+    volumes:
+      - ../../../packages/agent:/opt/agent:ro
+      - ./scenarios.js:/lab/scenarios.js:ro
+      - site:/var/www/html
+      - site:/srv/read-only:ro
+      - state:/state
+      - logs:/logs:ro
+    networks: [lab]
+    depends_on: [ca, dns, web]
+
+networks:
+  lab:
+    internal: true
+
+volumes:
+  site:
+  state:
+  logs:

@@ -332,6 +332,12 @@ describe('Core provider administration', () => {
     const retire = await screen.findByRole('button', {
       name: 'Retire provider',
     });
+    expect(
+      screen.getByRole('option', { name: 'Delete permanently' })
+    ).toHaveValue('drop');
+    expect(
+      screen.getByRole('option', { name: 'Remove SSO access' })
+    ).toHaveValue('delete');
     expect(screen.getByText('Group mappings: 1')).toBeInTheDocument();
     expect(
       screen.getByText('Provider-managed administrator grants: 1')

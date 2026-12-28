@@ -488,11 +488,18 @@ export default function UserPreferences({
                     bodySecondary={bodySecondary}
                     showDivider
                   >
+                    <Text
+                      display={{ base: 'block', lg: 'none' }}
+                      fontSize='sm'
+                      color={bodySecondary}
+                    >
+                      Available on desktop
+                    </Text>
                     <DashboardActionButton
+                      display={{ base: 'none', lg: 'inline-flex' }}
                       leftIcon={<Icon as={FiPlay} aria-hidden />}
                       onClick={handleRestartTour}
                       variant='outline'
-                      w={{ base: 'full', sm: 'auto' }}
                     >
                       Restart tour
                     </DashboardActionButton>

@@ -338,6 +338,7 @@ test("installations at migrations 72, 80 and pre-summary cleanup upgrade with pr
   {"version":141,"name":"workspace_automation_tokens"},
   {"version":142,"name":"automation_renewal_requests"},
   {"version":148,"name":"system_admin_membership_origin"},
+  {"version":150,"name":"workspace_automatic_owner_contact"},
 ]);
     const constraints =
       await pool.query(`SELECT conname, pg_get_constraintdef(oid) AS definition

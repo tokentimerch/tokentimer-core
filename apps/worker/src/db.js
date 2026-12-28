@@ -2,6 +2,7 @@ import pg from "pg";
 import fs from "fs";
 import { workerErrorCode } from "./worker-error-code.js";
 import { createRequire } from "module";
+import { recordConnectionFailure } from "./failure-metadata.js";
 
 const require = createRequire(import.meta.url);
 try {
@@ -65,7 +66,10 @@ pool.on("connect", (client) => client.on("error", reportLostConnection));
 pool.on("error", () => {});
 
 export async function withClient(fn, db = pool) {
-  const client = await db.connect();
+  const client = await db.connect().catch((error) => {
+    recordConnectionFailure(error);
+    throw error;
+  });
   try {
     return await fn(client);
   } finally {

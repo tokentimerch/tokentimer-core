@@ -311,7 +311,7 @@ function getAuthenticationLabels({ action, metadata = {} }) {
 
 /** Keep full action names readable within fixed-width cells and mobile cards. */
 function AuditActionBadge({ event }) {
-  const label = event.action || '';
+  const label = String(event.action || '');
   const { method, transport } = getAuthenticationLabels(event);
   return (
     <Box minW={0}>
@@ -327,7 +327,11 @@ function AuditActionBadge({ event }) {
           textAlign='left'
           title={label}
         >
-          {label}
+          {label
+            .split('_')
+            .flatMap((part, index) =>
+              index ? ['_', <wbr key={index} />, part] : [part]
+            )}
         </Badge>
       </Tooltip>
       {method && (
@@ -1081,6 +1085,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       parts.push(...formatWindowsTargetParts(md));
       if (md.dnsProvider) parts.push(`DNS: ${md.dnsProvider}`);
       if (md.dnsZone) parts.push(`Zone: ${md.dnsZone}`);
+      if (md.webrootRef) parts.push(`HTTP-01 webroot: ${md.webrootRef}`);
       if (md.renewBeforeDays != null)
         parts.push(`Renew before: ${md.renewBeforeDays} days`);
       if (md.changes && typeof md.changes === 'object') {
@@ -2431,6 +2436,13 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     },
   };
 
+  const renderHiddenDetailsNotice = ev =>
+    ev.metadata?.topologyRedacted === true ? (
+      <Text color={secondaryText} fontSize='sm' mt={2}>
+        Some details are hidden for this event.
+      </Text>
+    ) : null;
+
   const renderMobileAuditCard = ev => {
     const eventId = getAuditEventKey(ev);
     const isExpanded = expandedEventIds.has(eventId);
@@ -2470,6 +2482,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 {metadataPreview}
               </Text>
             )}
+            {renderHiddenDetailsNotice(ev)}
           </Box>
 
           <IconButton
@@ -3007,7 +3020,11 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   <DashboardState
                     py={6}
                     title='No audit events found.'
-                    description='Try adjusting the filters or date range.'
+                    description={
+                      scope === 'user' && query.trim()
+                        ? 'For events with hidden details, search by action.'
+                        : 'Try adjusting the filters or date range.'
+                    }
                   />
                 ) : (
                   <>
@@ -3067,9 +3084,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                             <Tr key={ev.id} _hover={{ bg: panelHoverBg }}>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.time}
-                                whiteSpace='nowrap'
-                                textOverflow='ellipsis'
-                                overflow='hidden'
+                                whiteSpace='normal'
+                                overflowWrap='anywhere'
+                                sx={{ textWrap: 'balance' }}
                                 py={3}
                               >
                                 {formatDateTime(ev.occurred_at)}
@@ -3110,6 +3127,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                   text={formatMetadata(ev)}
                                   maxLines={3}
                                 />
+                                {renderHiddenDetailsNotice(ev)}
                                 <Box as='details' mt={2}>
                                   <Box
                                     as='summary'

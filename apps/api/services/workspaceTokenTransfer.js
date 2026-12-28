@@ -354,8 +354,22 @@ async function transferTokenAssociations(
     };
   }
 
+  // Account deletion locks its user before locking workspaces. Take the same
+  // order before changing foreign keys on the destination owner's alerts.
+  const destinationOwner = await client.query(
+    `SELECT id FROM users WHERE id = (SELECT created_by FROM workspaces WHERE id = $1) FOR KEY SHARE`,
+    [toWorkspaceId],
+  );
   // Serialize authority changes with CertOps admission/dispatch in both tenants.
-  await client.query("SELECT id FROM workspaces WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [[fromWorkspaceId, toWorkspaceId]]);
+  const workspaces = await client.query(
+    `SELECT id, created_by, id = $2 AS destination FROM workspaces
+      WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+    [[fromWorkspaceId, toWorkspaceId], toWorkspaceId],
+  );
+  const destination = workspaces.rows.find(workspace => workspace.destination);
+  if (!destination || destination.created_by !== (destinationOwner.rows[0]?.id ?? null)) {
+    throw new TransferAssociationConflictError("The destination workspace owner changed. Refresh and try again.");
+  }
 
   // The credential and its expiry reminder belong to the same workspace.
   // Refuse the whole selection before changing any associations.

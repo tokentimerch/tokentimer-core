@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+const { HTTP01_CHALLENGE, findHttp01Problem, usesHttp01 } = require("./acmeChallenge");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -32,6 +33,7 @@ const { attachUserDisplayNames } = require("./userDisplayNames");
 const { normalizeCertificateSearchQuery } = require("./certificateIdentity");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
+const CERTOPS_RENEWAL_ALREADY_IN_PROGRESS = "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS";
 const CERTOPS_JOB_NOT_FOUND = "CERTOPS_JOB_NOT_FOUND";
 const CERTOPS_JOB_OPERATION_INVALID = "CERTOPS_JOB_OPERATION_INVALID";
 const CERTOPS_JOB_SOURCE_INVALID = "CERTOPS_JOB_SOURCE_INVALID";
@@ -768,6 +770,19 @@ const EXECUTION_FIELD_VALIDATORS = Object.freeze({
       );
     }
   },
+  challengeType(value) {
+    if (value !== HTTP01_CHALLENGE) {
+      throw executionFieldError(
+        "challengeType",
+        "must be http-01; omit it for DNS-01",
+      );
+    }
+  },
+  webrootRef(value) {
+    if (typeof value !== "string") {
+      throw executionFieldError("webrootRef", "must be a string");
+    }
+  },
   keyMode(value) {
     if (typeof value !== "string" || !JOB_KEY_MODE_SET.has(value)) {
       throw executionFieldError(
@@ -799,6 +814,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   renew: new Set([
@@ -812,6 +829,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   deploy: new Set([
@@ -844,9 +863,10 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
 // Fields an operation cannot function without. Only `issue` is covered today:
 // it is the one operation with no renewalProfile to fall back on (only
 // renew jobs get one, via validateRenewalProfileOnPayload / dispatch-time
-// merge), and DNS-01 is the only challenge mechanism this agent supports
-// (.github/maintainers/certops/CONTEXT.md), so every field the agent needs to actually run
-// the ACME order must be present on the payload at creation time. Without
+// merge), so every field the agent needs to actually run
+// the ACME order must be present on the payload at creation time. DNS-01, the
+// default, needs the zone and provider; HTTP-01 needs a webroot instead
+// (validateAcmeChallenge). Without
 // this, validateExecutionFields only validated fields that were present,
 // so an issue request missing commandRef/caEndpoint/dnsZone/dnsProvider was
 // accepted, a provisioning certificate row and job were created, and the
@@ -869,9 +889,34 @@ function requiredExecutionFieldsForOperation(payload, operation) {
   if (!base) return base;
   if (operation !== "issue") return base;
   const required = new Set(base);
+  if (usesHttp01(payload)) {
+    required.delete("dnsZone");
+    required.delete("dnsProvider");
+  }
   if (payload?.publication) return required;
   required.add(["windows-iis", "windows-cert-store"].includes(payload?.target?.type) ? "keyMode" : "certPath");
   return required;
+}
+
+// An incomplete or unknown challenge is refused, never run as DNS-01.
+function validateAcmeChallenge(payload) {
+  if (payload.challengeType === undefined && payload.webrootRef === undefined) return;
+  if (!usesHttp01(payload)) {
+    throw executionFieldError(
+      "challengeType",
+      "webrootRef requires challengeType http-01; omit both fields for DNS-01",
+    );
+  }
+  const targets = Array.isArray(payload.deploymentTargets) ? payload.deploymentTargets : [];
+  const problem = findHttp01Problem({
+    webrootRef: payload.webrootRef,
+    acmeKind: payload.acmeKind,
+    names: [payload.target?.reference, ...(Array.isArray(payload.sans) ? payload.sans : [])],
+    targetTypes: [payload.target, ...targets].map((target) => target?.type),
+    hasDns: payload.dnsProvider != null || payload.dnsZone != null,
+    hasPublication: payload.publication != null || payload.publicationDestination != null,
+  });
+  if (problem) throw executionFieldError("challengeType", problem);
 }
 
 // Multi-destination deployment is a real agent capability, but only through a
@@ -958,6 +1003,7 @@ function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = fal
   }
 
   validateIssueDeploymentTargets(payload, operation);
+  validateAcmeChallenge(payload);
 
   if (adcsEnrollmentIssue) {
     for (const fieldName of EXECUTION_FIELD_NAMES) {
@@ -1271,13 +1317,28 @@ function resolveExecutorKindAndRouting(options, source, payload, autoAssignedAge
     );
   }
 
+  // The webroot and deployment paths are local to the recorded agent.
+  // A manual pin may confirm that agent, never move the renewal to another host.
+  const httpRenewal = options.operation === "renew" && usesHttp01(payload);
+  if (httpRenewal) {
+    const pins = [options.assignedAgentId, payload.assignedAgentId]
+      .map(value => normalizeOptionalShortText(value, "assignedAgentId"));
+    if (!autoAssignedAgentId || pins.some(id => id && id.toLowerCase() !== autoAssignedAgentId)) {
+      throw serviceError(
+        "HTTP-01 renewal requires the agent that serves this certificate's webroot. Check the recorded deployment agent.",
+        CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+      );
+    }
+  }
+
   // Derive the same raw requirements consumed by dispatch and renewal-path
   // health, then apply this write path's validation and normalization.
   const rawRouting = resolveAgentJobRoutingRequirements({
     operation: options.operation,
     executorKind,
-    assignedAgentId:
-      options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
+    assignedAgentId: httpRenewal
+      ? autoAssignedAgentId
+      : options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
     requiredTargetSelector: options.requiredTargetSelector,
     requiredDnsProvider: options.requiredDnsProvider,
     requiredCommandProfile: options.requiredCommandProfile,
@@ -1553,6 +1614,12 @@ async function resolveManagedCertificateJobDefaults({
     );
   }
 
+  // The webroot belongs to one host, so an HTTP-01 renewal stays with the
+  // agent that installed the certificate.
+  if (operation === "renew" && usesHttp01(payload)) {
+    return { autoAssignedAgentId: row.deployed_agent_id || null };
+  }
+
   // The ACME store creator binds renewals to the original agent. Include
   // that same routing in a preview, including certificates issued by an agent.
   if (source === "api" && operation === "renew" && payload?.target?.type === "windows-cert-store" &&
@@ -1781,7 +1848,7 @@ async function preflightManualRenewalRouting({ client, workspaceId, certificateI
     db: client, workspaceId, source: "api", operation: "renew",
     subjectType: "managed_certificate", subjectId: certificateId, payload, assignedAgentId: payload.assignedAgentId,
   });
-  return resolveExecutorKindAndRouting({}, "api", payload, autoAssignedAgentId);
+  return resolveExecutorKindAndRouting({ operation: "renew" }, "api", payload, autoAssignedAgentId);
 }
 
 function jobFromRow(row, viewerUserId = null) {
@@ -2005,6 +2072,20 @@ async function createCertificateJob(options) {
     CERTOPS_JOB_OPERATION_INVALID,
     "operation",
   );
+  if (operation === "renew" && !options.client) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await createCertificateJob({ ...options, client });
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
   if (operation === "revoke-from-issuer" &&
       (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
@@ -2281,10 +2362,16 @@ async function createCertificateJob(options) {
     requiredTargetSelector,
     requiredDnsProvider,
     requiredCommandProfile,
-  } = resolveExecutorKindAndRouting(options, source, payload, autoAssignedAgentId);
+  } = resolveExecutorKindAndRouting({ ...options, operation }, source, payload, autoAssignedAgentId);
   if (["renew", "issue", "continue-enrollment"].includes(operation) && payload.target?.type === "windows-iis") {
     await require("./windowsIisConsent").assertIndependentIisTarget({ client:db,workspaceId,
       agentId:assignedAgentId,target:payload.target,recovery:operation === "continue-enrollment" });
+  }
+  if (usesHttp01(payload) && !assignedAgentId) {
+    throw serviceError(
+      "HTTP-01 runs on the host that serves the webroot, so the job must be assigned to that agent",
+      operation === "renew" ? CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE : CERTOPS_JOB_INVALID,
+    );
   }
   if (options.expectedRenewalRouting && (
     executorKind !== options.expectedRenewalRouting.executorKind ||
@@ -2336,6 +2423,14 @@ async function createCertificateJob(options) {
       WHERE workspace_id=$1::uuid AND original_job_id=$2::uuid
         AND certificate_id=$3::uuid AND agent_id=$4::uuid`, [workspaceId, job.id, subjectId, assignedAgentId]);
     if (match.rows.length !== 1) throw serviceError("ACME store job is missing its durable owner binding", CERTOPS_JOB_INVALID);
+  }
+
+  const queuesUnapprovedRenewal = operation === "renew" && subjectType === "managed_certificate" &&
+    mode === "real" && status === "pending";
+  if (queuesUnapprovedRenewal) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      JSON.stringify(["certops-renew", workspaceId, subjectId.toLowerCase()]),
+    ]);
   }
 
   // Idempotent replays must not be rejected by the per-CA cap: a retry of an
@@ -2391,6 +2486,20 @@ async function createCertificateJob(options) {
     }
     if (["revoked", "decommissioned"].includes(identity?.lifecycle_status)) {
       throw serviceError("Certificate lifecycle blocks this operation", "CERTOPS_CERTIFICATE_RETIRED");
+    }
+  }
+
+  if (queuesUnapprovedRenewal) {
+    const active = await findActiveJobForSubject({
+      client: db, workspaceId, subjectType, subjectId, operation: "renew", realOnly: true,
+    });
+    if (active) {
+      const error = serviceError(
+        "A renewal is already in progress for this certificate",
+        CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+      );
+      error.jobId = active.id;
+      throw error;
     }
   }
 
@@ -2647,7 +2756,7 @@ async function findActiveJobForSubject(options) {
   const conditions = [
     "workspace_id = $1",
     "subject_type = $2",
-    "subject_id = $3",
+    subjectType === "managed_certificate" ? "lower(subject_id) = lower($3)" : "subject_id = $3",
     "status = ANY($4)",
   ];
 
@@ -2660,6 +2769,14 @@ async function findActiveJobForSubject(options) {
     );
     params.push(operation);
     conditions.push(`operation = $${params.length}`);
+  }
+  if (options.realOnly) conditions.push("COALESCE(mode, 'real') = 'real'");
+  if (options.ignoreExpiredOperatorApprovals) {
+    conditions.push(`NOT (status = 'pending_approval' AND EXISTS (
+      SELECT 1 FROM operator_action_requests r
+       WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+         AND r.state_override IS NULL AND r.approval_expires_at <= NOW()
+    ))`);
   }
 
   const result = await db.query(
@@ -3085,6 +3202,7 @@ async function listCertificateJobLog(options) {
 }
 
 module.exports = {
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
   AUTOMATION_REQUEST_CREATORS,
   automationRequestOrigin,
   CERTOPS_JOB_INVALID,

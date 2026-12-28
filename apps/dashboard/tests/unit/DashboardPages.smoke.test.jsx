@@ -327,9 +327,16 @@ describe('Dashboard page smoke tests', () => {
 
     await waitFor(() => expectTextPresent('Audit events'));
     await waitFor(() => expectTextPresent(longAction));
+    const timeCell = screen.getAllByRole('cell', { hidden: true })[0];
+    expect(timeCell).toHaveStyle({
+      whiteSpace: 'normal',
+      overflowWrap: 'anywhere',
+    });
+    expect(timeCell).not.toHaveStyle({ textOverflow: 'ellipsis' });
     for (const actionBadge of screen.getAllByText(longAction)) {
-      expect(actionBadge).toHaveTextContent(longAction);
       expect(actionBadge).toHaveAttribute('title', longAction);
+      expect(actionBadge.textContent).toBe(longAction);
+      expect(actionBadge.querySelectorAll('wbr')).toHaveLength(4);
       expect(actionBadge).toHaveStyle({
         maxWidth: '100%',
         whiteSpace: 'normal',
@@ -368,6 +375,58 @@ describe('Dashboard page smoke tests', () => {
     expectTextPresent(connectionId);
     expectTextPresent('Request ID');
     expectTextPresent(requestId);
+  });
+
+  it('identifies hidden audit details on mobile and desktop', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [
+        { id: 'ws-1', name: 'Operations', role: 'workspace_manager' },
+        { id: 'ws-2', name: 'Reports', role: 'viewer' },
+      ],
+    });
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'ev-reduced',
+        occurred_at: new Date().toISOString(),
+        action: 'CERTOPS_API_TOKEN_CREATED',
+        metadata: { status: 'active', topologyRedacted: true },
+      },
+      {
+        id: 'ev-full',
+        occurred_at: new Date().toISOString(),
+        action: 'WORKSPACE_RENAMED',
+        metadata: { name: 'Reports' },
+      },
+    ]);
+    renderWithProviders(<Audit {...baseProps} />);
+    const notices = await screen.findAllByText(
+      'Some details are hidden for this event.'
+    );
+    expect(notices).toHaveLength(2);
+    expect(screen.getAllByText('WORKSPACE_RENAMED')).toHaveLength(2);
+  });
+
+  it('suggests action search when a personal audit search is empty', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Operations', role: 'workspace_manager' }],
+    });
+    renderWithProviders(<Audit {...baseProps} />);
+    await screen.findByText('Try adjusting the filters or date range.');
+    const scope = screen
+      .getByRole('option', { name: 'My actions' })
+      .closest('select');
+    fireEvent.change(scope, { target: { value: 'user' } });
+    fireEvent.change(
+      screen.getByPlaceholderText('Search action or metadata...'),
+      {
+        target: { value: 'fixture search' },
+      }
+    );
+    expect(
+      await screen.findByText(
+        'For events with hidden details, search by action.'
+      )
+    ).toBeInTheDocument();
   });
 
   it('uses the selected workspace role for audit exports only in workspace scope', async () => {
@@ -909,6 +968,7 @@ describe('Dashboard page smoke tests', () => {
         data: {
           error: 'You are the only admin of one or more workspaces.',
           code: 'ONLY_ADMIN',
+          workspace_confirmation: 'a'.repeat(64),
           workspaces: [{ id: 'ws-1', name: 'Shared' }],
         },
       },
@@ -918,12 +978,15 @@ describe('Dashboard page smoke tests', () => {
 
     beforeEach(() => {
       apiDeleteMock.mockReset();
-      vi.spyOn(window, 'confirm').mockReturnValue(true);
     });
 
-    function renderAccount() {
+    function renderAccount(twoFactorEnabled = false) {
       renderWithProviders(
-        <Account {...baseProps} onAccountDeleted={onAccountDeleted} />
+        <Account
+          {...baseProps}
+          session={{ ...baseProps.session, twoFactorEnabled }}
+          onAccountDeleted={onAccountDeleted}
+        />
       );
     }
 
@@ -945,6 +1008,49 @@ describe('Dashboard page smoke tests', () => {
       fireEvent.click(confirm);
     }
 
+    async function reviewDeletion() {
+      const confirm = await screen.findByRole('button', {
+        name: 'Delete account and workspaces',
+      });
+      expect(confirm).toBeDisabled();
+      expect(screen.getByText('Shared')).toBeInTheDocument();
+      expect(screen.getByText('ws-1')).toBeInTheDocument();
+      expect(screen.getByText(/Cancel to keep them/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/does not transfer workspace ownership/)
+      ).toBeInTheDocument();
+      const agreement = screen.getByRole('checkbox', {
+        name: /I agree to delete all listed workspaces/i,
+      });
+      expect(agreement).not.toBeChecked();
+      fireEvent.click(agreement);
+      expect(confirm).toBeEnabled();
+      return confirm;
+    }
+
+    it('refuses a workspace review without a current confirmation and allows a fresh start', async () => {
+      apiDeleteMock
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'ONLY_ADMIN',
+              workspaces: [{ id: 'ws-1', name: 'Shared' }],
+            },
+          },
+        })
+        .mockResolvedValueOnce({});
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(
+        'Unable to confirm the workspaces. Start account deletion again.'
+      );
+      expect(apiDeleteMock).toHaveBeenCalledTimes(1);
+      await confirmDeletion();
+      await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account');
+    });
+
     async function expectMessageOnPage(message) {
       expect(await screen.findByText(message)).toBeInTheDocument();
       await waitFor(() =>
@@ -955,18 +1061,77 @@ describe('Dashboard page smoke tests', () => {
       expect(onAccountDeleted).not.toHaveBeenCalled();
     }
 
+    it('sends only the confirmed workspace IDs and stops if the list changes', async () => {
+      const error = 'Start account deletion again to review the current list.';
+      apiDeleteMock
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'ONLY_ADMIN',
+              workspace_confirmation: 'a'.repeat(64),
+              workspaces: [
+                { id: 'ws-1', name: 'Shared' },
+                { id: 'ws-2', name: 'Second' },
+              ],
+            },
+          },
+        })
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'WORKSPACE_CONFIRMATION_CHANGED',
+              error,
+              workspaces: [],
+            },
+          },
+        });
+      renderAccount();
+      await confirmDeletion();
+      const submit = await reviewDeletion();
+      expect(screen.getByText('Second')).toBeInTheDocument();
+      expect(screen.getByText('ws-2')).toBeInTheDocument();
+      fireEvent.click(submit);
+      await expectMessageOnPage(error);
+      expect(apiDeleteMock).toHaveBeenCalledTimes(2);
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
+        params: {
+          force: 1,
+          confirmed_workspace_id: ['ws-1', 'ws-2'],
+          workspace_confirmation: 'a'.repeat(64),
+        },
+        paramsSerializer: { indexes: null },
+      });
+    });
+
+    it('does not confirm a workspace without an ID', async () => {
+      apiDeleteMock.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            code: 'ONLY_ADMIN',
+            workspace_confirmation: 'a'.repeat(64),
+            workspaces: [{ name: 'Shared' }],
+          },
+        },
+      });
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(
+        'Unable to confirm the workspaces. Start account deletion again.'
+      );
+      expect(screen.queryByText('Review workspaces')).toBeNull();
+      expect(apiDeleteMock).toHaveBeenCalledTimes(1);
+    });
+
     it('cancels the workspace prompt without submitting a forced deletion', async () => {
-      window.confirm.mockReturnValueOnce(false);
       apiDeleteMock.mockRejectedValueOnce(onlyAdmin);
       renderAccount();
       await confirmDeletion();
+      await reviewDeletion();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       await expectMessageOnPage('Account deletion canceled.');
-      expect(window.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('Shared')
-      );
-      expect(window.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('does not transfer workspace ownership')
-      );
       expect(apiDeleteMock.mock.calls).toEqual([['/api/account']]);
     });
 
@@ -982,13 +1147,24 @@ describe('Dashboard page smoke tests', () => {
         .mockResolvedValueOnce({});
       renderAccount();
       await confirmDeletion();
+      fireEvent.click(await reviewDeletion());
       await expectMessageOnPage('Failed to delete account. Please try again.');
       expect(screen.queryByText('Internal server error')).toBeNull();
       await confirmDeletion();
       await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
       expect(apiDeleteMock.mock.calls).toEqual([
         ['/api/account'],
-        ['/api/account', { params: { force: 1 } }],
+        [
+          '/api/account',
+          {
+            params: {
+              force: 1,
+              confirmed_workspace_id: ['ws-1'],
+              workspace_confirmation: 'a'.repeat(64),
+            },
+            paramsSerializer: { indexes: null },
+          },
+        ],
         ['/api/account'],
       ]);
     });
@@ -1006,6 +1182,24 @@ describe('Dashboard page smoke tests', () => {
       await expectMessageOnPage(reason);
     });
 
+    it('keeps the confirmation visible while a deletion is pending', async () => {
+      let finish;
+      apiDeleteMock.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          finish = reject;
+        })
+      );
+      renderAccount();
+      await confirmDeletion();
+      await waitFor(() => expect(apiDeleteMock).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+      fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      finish({ response: { status: 500, data: {} } });
+      await expectMessageOnPage('Failed to delete account. Please try again.');
+    });
+
     it('uses the shared expiry handler on deletion', async () => {
       apiDeleteMock.mockRejectedValueOnce(expired);
       renderAccount();
@@ -1013,6 +1207,161 @@ describe('Dashboard page smoke tests', () => {
       await expectMessageOnPage(expiryMessage);
       expect(handleApiError).toHaveBeenCalledWith(expired);
       expect(screen.queryByText('Not authenticated')).toBeNull();
+    });
+
+    it('shows retry guidance beside the export action and clears it on retry', async () => {
+      renderAccount();
+      const download = screen.getAllByRole('button', {
+        name: 'Export my data',
+      })[0];
+      const message = 'Too many requests. Try again in 30 seconds.';
+      const data = new Blob([JSON.stringify({ error: message })], {
+        type: 'application/json',
+      });
+      // jsdom lacks Blob.text() on some supported versions.
+      if (!data.text)
+        data.text = async () => JSON.stringify({ error: message });
+      apiGetMock.mockRejectedValueOnce({ response: { status: 429, data } });
+      fireEvent.click(download);
+      const hint = await screen.findByText(message);
+      expect(download.parentElement).toContainElement(hint);
+
+      apiGetMock.mockResolvedValueOnce({ data: new Blob(['{}']) });
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, 'click')
+        .mockImplementation(() => {});
+      const create = vi.fn(() => 'blob:export');
+      const revoke = vi.fn();
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL = create;
+          static revokeObjectURL = revoke;
+        }
+      );
+      try {
+        fireEvent.click(download);
+        await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+        expect(revoke).toHaveBeenCalledWith('blob:export');
+        expect(screen.queryByText(message)).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('gives a safe retry interval for a non-JSON rate limit response', async () => {
+      renderAccount();
+      apiGetMock.mockRejectedValueOnce({
+        response: {
+          status: 429,
+          headers: { 'retry-after': '15' },
+          data: new Blob(['upstream details'], { type: 'text/html' }),
+        },
+      });
+      fireEvent.click(
+        screen.getAllByRole('button', { name: 'Export my data' })[0]
+      );
+      expect(
+        await screen.findByText('Try exporting again in 15 seconds.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/upstream details/)).toBeNull();
+    });
+
+    it('distinguishes a saved password from a failed update', async () => {
+      renderAccount();
+      apiPostMock.mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: {
+            code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED',
+            error: 'internal provider detail',
+          },
+        },
+      });
+      const submit = screen.getByRole('button', { name: 'Update password' });
+      fireEvent.submit(submit.closest('form'));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
+      expect(screen.queryByText(/internal provider detail/)).toBeNull();
+      expect(
+        screen.queryByPlaceholderText('Enter current password')
+      ).toBeNull();
+      expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute(
+        'href',
+        expect.stringMatching(/^\/login(?:\?|$)/)
+      );
+    });
+
+    it('does not treat an ordinary password error as a saved change', async () => {
+      renderAccount();
+      const submit = screen.getByRole('button', { name: 'Update password' });
+      apiPostMock.mockRejectedValueOnce({
+        response: { status: 500, data: { error: 'internal failure' } },
+      });
+      fireEvent.submit(submit.closest('form'));
+      expect(
+        await screen.findByText('Failed to change password')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/internal failure/)).toBeNull();
+    });
+
+    it('reports a setup failure without disclosing the server error', async () => {
+      renderAccount();
+      apiPostMock.mockRejectedValueOnce({
+        response: { status: 500, data: { error: 'private setup detail' } },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Set up 2FA' }));
+      expect(
+        await screen.findByText('Failed to start 2FA setup')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/private setup detail/)).toBeNull();
+    });
+
+    it('explains a saved two-factor change when setup confirmation ends the session', async () => {
+      renderAccount();
+      apiPostMock.mockResolvedValueOnce({ data: {} }).mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED' },
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Set up 2FA' }));
+      const code = await screen.findByPlaceholderText('Enter 6-digit code');
+      fireEvent.change(code, { target: { value: '123456' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enable' }));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
+    });
+
+    it('distinguishes a saved two-factor disable from a failed request', async () => {
+      renderAccount(true);
+      apiPostMock.mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED' },
+        },
+      });
+      fireEvent.change(
+        screen.getByPlaceholderText('Enter your current password'),
+        {
+          target: { value: 'fixture' },
+        }
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Disable 2FA' }));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
     });
 
     it('uses the same expiry handler for a data export', async () => {
@@ -1035,11 +1384,17 @@ describe('Dashboard page smoke tests', () => {
 
       renderAccount();
       await confirmDeletion();
+      fireEvent.click(await reviewDeletion());
 
       await expectMessageOnPage('Failed to delete account. Please try again.');
       expect(screen.queryByText(/only admin of one or more/)).toBeNull();
       expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
-        params: { force: 1 },
+        params: {
+          force: 1,
+          confirmed_workspace_id: ['ws-1'],
+          workspace_confirmation: 'a'.repeat(64),
+        },
+        paramsSerializer: { indexes: null },
       });
     });
 

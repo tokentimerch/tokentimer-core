@@ -740,6 +740,7 @@ const WRITE_STATUS = Object.freeze({
   CERTOPS_ACME_STORE_INVALID: 400,
   CERTOPS_ACME_STORE_ORDER_UNCERTAIN: 409,
   CERTOPS_PUBLICATION_UNRESOLVED: 409,
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS: 409,
   CERTOPS_WINDOWS_CONSENT_REFUSED: 409,
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: 409,
   CERTOPS_CERTIFICATE_RETIRED: 409,
@@ -756,6 +757,7 @@ const REFUSAL_WORDING = Object.freeze({
   CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, its renewal profile and the original agent's capabilities.",
   CERTOPS_ACME_STORE_ORDER_UNCERTAIN: "Resolve the existing Windows store enrollment before requesting another renewal.",
   CERTOPS_PUBLICATION_UNRESOLVED: "Resolve the previous publication before requesting another renewal.",
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS: "A renewal is already in progress for this certificate.",
   CERTOPS_WINDOWS_CONSENT_REFUSED: "Review the Windows IIS binding and consent before requesting another renewal.",
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: "The certificate authority has too many renewals in progress right now. Try again later.",
   CERTOPS_WORKSPACE_PAUSED: "Certificate operations are paused for this workspace.",
@@ -769,6 +771,7 @@ function writeError(res, err, message) {
   if (status) {
     const body = { error: REFUSAL_WORDING[err.code] || err.message, code: err.code };
     if (err.reason) body.reason = err.reason;
+    if (err.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" && err.jobId) body.jobId = err.jobId;
     return res.status(status).json(body);
   }
   if (err?.code === "OPERATOR_VALIDATION_ERROR" || err?.code === CURSOR_INVALID) {

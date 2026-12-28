@@ -3024,7 +3024,7 @@ function ImportTokensModalContent({
                     : IMPORT_DOCS.integrations
                 }
                 textDecoration='underline'
-                color='blue.500'
+                color='dashboard.accent.navActive'
                 isExternal
               >
                 import docs
@@ -3075,11 +3075,10 @@ function ImportTokensModalContent({
                 <Box
                   display='grid'
                   gridTemplateColumns={{
-                    base: '1fr',
-                    sm: '1fr 1fr',
+                    base: 'repeat(2, minmax(0, 1fr))',
                     md: 'repeat(4, 1fr)',
                   }}
-                  gap={4}
+                  gap={{ base: 2, sm: 4 }}
                 >
                   {[
                     {
@@ -3185,8 +3184,8 @@ function ImportTokensModalContent({
                           spacing={2}
                           align='center'
                           justify='center'
-                          p={3}
-                          minH={{ base: '116px', md: '132px' }}
+                          p={{ base: 2, sm: 3 }}
+                          minH={{ base: 24, sm: '116px', md: '132px' }}
                           w='100%'
                           bg={modalTokens.fieldBg}
                           border='1px solid'
@@ -3233,7 +3232,12 @@ function ImportTokensModalContent({
                             outlineOffset: '2px',
                           }}
                         >
-                          <HStack spacing={1}>
+                          <HStack
+                            spacing={1}
+                            flexWrap='wrap'
+                            justify='center'
+                            textAlign='center'
+                          >
                             <Text
                               fontSize='sm'
                               fontWeight='semibold'
@@ -3242,11 +3246,9 @@ function ImportTokensModalContent({
                               {card.label}
                             </Text>
                             {isLocked ? (
-                              <Tooltip label={lockReason} fontSize='xs'>
-                                <Badge colorScheme='orange'>
-                                  {isViewer ? 'ADMIN' : 'LIMIT'}
-                                </Badge>
-                              </Tooltip>
+                              <Badge colorScheme='orange'>
+                                {isViewer ? 'ADMIN' : 'LIMIT'}
+                              </Badge>
                             ) : null}
                           </HStack>
                           {card.type === 'icon' ? (
@@ -3320,8 +3322,12 @@ function ImportTokensModalContent({
                   p={4}
                 >
                   <VStack align='stretch' spacing={4}>
-                    <HStack spacing={3} align='flex-end'>
-                      <FormControl>
+                    <HStack
+                      spacing={3}
+                      align='flex-end'
+                      flexWrap={{ base: 'wrap', sm: 'nowrap' }}
+                    >
+                      <FormControl minW={0}>
                         <FormLabel fontSize='sm'>Configuration</FormLabel>
                         <Select
                           size='sm'
@@ -3344,6 +3350,8 @@ function ImportTokensModalContent({
                       </FormControl>
                       <Button
                         size='sm'
+                        flexShrink={0}
+                        w={{ base: 'full', sm: 'auto' }}
                         variant='outline'
                         onClick={() => {
                           invalidateScanVerification();
@@ -3841,13 +3849,13 @@ function ImportTokensModalContent({
                   ) : null}
                   <AzureInventoryAuthFields
                     audienceHint={{
-                      prefix: 'Get a Graph token from Azure CLI:',
+                      prefix:
+                        'Get a Graph token with Application.Read.All from Azure CLI:',
                       command:
                         'az account get-access-token --resource https://graph.microsoft.com',
                     }}
                     tokenPlaceholder={
-                      autoSyncTokenPlaceholder ||
-                      'Paste access token with Application.Read.All permission'
+                      autoSyncTokenPlaceholder || 'Paste access token'
                     }
                     helpTextColor={muted}
                     authMethod={azureADAuthMethod}
@@ -4292,6 +4300,7 @@ function ImportTokensModalContent({
           <ModalFooter {...footerProps}>
             <Flex
               w='full'
+              minW={0}
               direction={{ base: 'column', sm: 'row' }}
               gap={3}
               justify={{ base: 'stretch', sm: 'flex-end' }}
@@ -4434,10 +4443,14 @@ function ImportTokensModalContent({
                     <Button
                       {...outlineButtonProps}
                       colorScheme='blue'
+                      w={{ base: 'full', sm: 'auto' }}
+                      whiteSpace='normal'
+                      minH={10}
+                      h='auto'
+                      py={2}
                       onClick={handleEnableAutoSync}
                       isLoading={savingAutoSync}
                       isDisabled={!isAutoSyncAllowed || !scanVerified}
-                      opacity={isAutoSyncAllowed && scanVerified ? 1 : 0.5}
                     >
                       Enable auto-sync
                       {!isAutoSyncAllowed && ' (unavailable)'}
@@ -4538,19 +4551,17 @@ function ImportTokensModalContent({
               </FormControl>
             </VStack>
           </ModalBody>
-          <ModalFooter {...footerProps}>
-            <HStack w='full' justify='flex-end' flexWrap='wrap' spacing={3}>
-              <Button {...outlineButtonProps} onClick={onEnableAutoSyncClose}>
-                Cancel
-              </Button>
-              <Button
-                {...primaryButtonProps}
-                onClick={confirmEnableAutoSync}
-                isLoading={savingAutoSync}
-              >
-                Enable Auto-Sync
-              </Button>
-            </HStack>
+          <ModalFooter {...footerProps} gap={3}>
+            <Button {...outlineButtonProps} onClick={onEnableAutoSyncClose}>
+              Cancel
+            </Button>
+            <Button
+              {...primaryButtonProps}
+              onClick={confirmEnableAutoSync}
+              isLoading={savingAutoSync}
+            >
+              Enable Auto-Sync
+            </Button>
           </ModalFooter>
         </DashboardModalFrame>
       </Modal>
@@ -4611,15 +4622,13 @@ function ImportTokensModalContent({
               )}
             </VStack>
           </ModalBody>
-          <ModalFooter {...footerProps}>
-            <HStack w='full' justify='flex-end' flexWrap='wrap' spacing={3}>
-              <Button {...outlineButtonProps} onClick={onDisableAutoSyncClose}>
-                Cancel
-              </Button>
-              <Button {...dangerButtonProps} onClick={confirmDisableAutoSync}>
-                Disable Auto-Sync
-              </Button>
-            </HStack>
+          <ModalFooter {...footerProps} gap={3}>
+            <Button {...outlineButtonProps} onClick={onDisableAutoSyncClose}>
+              Cancel
+            </Button>
+            <Button {...dangerButtonProps} onClick={confirmDisableAutoSync}>
+              Disable Auto-Sync
+            </Button>
           </ModalFooter>
         </DashboardModalFrame>
       </Modal>

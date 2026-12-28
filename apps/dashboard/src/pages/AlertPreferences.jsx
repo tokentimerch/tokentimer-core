@@ -260,18 +260,36 @@ function ContactSortableTh({
   return (
     <Th
       {...props}
-      cursor='pointer'
       userSelect='none'
-      onClick={() => onSort(sortKey)}
       _hover={{ bg: hoverBg }}
       aria-sort={
         isActive ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'
       }
     >
-      <HStack spacing={1} display='inline-flex'>
+      <HStack
+        as='button'
+        type='button'
+        onClick={() => onSort(sortKey)}
+        w='full'
+        spacing={1}
+        flexWrap='wrap'
+        fontFamily='inherit'
+        fontWeight='inherit'
+        fontSize='inherit'
+        letterSpacing='inherit'
+        lineHeight='inherit'
+        textTransform='inherit'
+        _focusVisible={{ boxShadow: 'outline', outline: 'none' }}
+      >
         <Text as='span'>{children}</Text>
         {isActive ? (
-          <Text as='span' fontSize='xs' color='blue.400' aria-hidden>
+          <Text
+            as='span'
+            fontSize='xs'
+            color='dashboard.accent.navActive'
+            whiteSpace='nowrap'
+            aria-hidden
+          >
             {direction === 'asc' ? 'A-Z' : 'Z-A'}
           </Text>
         ) : null}
@@ -3483,6 +3501,7 @@ export default function AlertPreferences({
                       <Button
                         size='sm'
                         variant='outline'
+                        flexShrink={0}
                         alignSelf={{ base: 'flex-start', sm: 'center' }}
                         onClick={() =>
                           openConfirmation(
@@ -3552,11 +3571,18 @@ export default function AlertPreferences({
                     )}
                   </Box>
 
-                  <Box overflowX='auto' display={{ base: 'none', md: 'block' }}>
+                  <Box
+                    overflowX='auto'
+                    display={{ base: 'none', md: 'block' }}
+                    role='region'
+                    aria-label='Workspace contacts'
+                    tabIndex={0}
+                    _focusVisible={{ boxShadow: 'outline', outline: 'none' }}
+                  >
                     <Table
                       size='sm'
                       width='100%'
-                      minW='960px'
+                      minW='container.lg'
                       sx={{ tableLayout: 'fixed' }}
                     >
                       <Thead>
@@ -3580,7 +3606,7 @@ export default function AlertPreferences({
                             Phone
                           </ContactSortableTh>
                           <ContactSortableTh
-                            width='13%'
+                            width='15%'
                             sortKey='department'
                             sortConfig={contactSortConfig}
                             onSort={handleContactSort}
@@ -3589,7 +3615,7 @@ export default function AlertPreferences({
                             Department
                           </ContactSortableTh>
                           <ContactSortableTh
-                            width='13%'
+                            width='11%'
                             sortKey='title'
                             sortConfig={contactSortConfig}
                             onSort={handleContactSort}
@@ -3607,7 +3633,6 @@ export default function AlertPreferences({
                             Email
                           </ContactSortableTh>
                           <ContactSortableTh
-                            width='18%'
                             sortKey='note'
                             sortConfig={contactSortConfig}
                             onSort={handleContactSort}
@@ -3615,7 +3640,11 @@ export default function AlertPreferences({
                           >
                             Note
                           </ContactSortableTh>
-                          <Th width='14%' textAlign='right'></Th>
+                          <Th
+                            width='12rem'
+                            textAlign='right'
+                            aria-label='Actions'
+                          />
                         </Tr>
                       </Thead>
                       <Tbody>

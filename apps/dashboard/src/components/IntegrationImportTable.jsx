@@ -35,7 +35,7 @@ export default function IntegrationImportTable({
   selectedRows = new Set(),
   onToggleRow,
   onToggleAll,
-  borderColor,
+  borderColor = 'dashboard.border.subtle',
   getDetailsForItem,
   showCategory = false, // Optional: show category column (for Vault)
   onUpdateItem, // Callback to update item fields
@@ -170,12 +170,16 @@ export default function IntegrationImportTable({
       )}
       <Box
         maxH='300px'
-        overflowY='auto'
+        overflow='auto'
+        tabIndex={0}
+        role='region'
+        aria-label='Import preview'
+        _focusVisible={{ boxShadow: 'outline', outline: 'none' }}
         border='1px solid'
         borderColor={borderColor}
         borderRadius='md'
       >
-        <Table size='sm'>
+        <Table size='sm' minW='container.md'>
           <Thead>
             <Tr>
               <Th w='36px'></Th>
@@ -380,7 +384,7 @@ export default function IntegrationImportTable({
                     ) : (
                       <VStack align='start' spacing={1}>
                         {details.map((detail, idx) => (
-                          <Box key={idx}>
+                          <Box key={idx} minW={detail.minWidth}>
                             <Text
                               fontSize='2xs'
                               color={labelMutedColor}

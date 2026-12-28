@@ -17,7 +17,10 @@
 const { isIP } = require("node:net");
 const { pool } = require("../../db/database");
 const { hasFreshCapability } = require("./agentJobEligibility");
+const { MAX_SANS, normalizeDnsName } = require("./issuance");
+const { WILDCARD_GUIDANCE, hasWildcard, usesHttp01 } = require("./acmeChallenge");
 const { writeAudit } = require("../audit");
+const { deriveRenewalProfileFromIssuedCertificate } = require("./renewalProfileDerivation");
 const {
   CERTOPS_OUTBOX_EVENT_NOT_FOUND,
   CERTOPS_OUTBOX_EVENT_NOT_RETRYABLE,
@@ -31,6 +34,7 @@ const {
   createCertificateJob,
   isAgentDeployableKeyMode,
   CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+  CERTOPS_JOB_EXECUTION_FIELD_INVALID,
 } = require("./jobs");
 const {
   WINDOWS_IIS_SITE_PATTERN,
@@ -51,33 +55,41 @@ const CERTOPS_RENEWAL_SETUP_WINDOWS_TOPOLOGY_INCOMPLETE =
 const CERTOPS_RENEWAL_SETUP_NO_COMMON_NAME =
   "CERTOPS_RENEWAL_SETUP_NO_COMMON_NAME";
 
-/**
- * A discovered SAN entry is reported in typed form ("DNS:example.com",
- * "IP Address:127.0.0.1", ...; see parser.js's splitSubjectAltName and
- * agentObservations.js's commonNameFromSubject fallback chain). An ACME
- * certificate frequently has no Subject CN at all, so a filesystem/agent
- * discovery's commonName column is, in practice, often the first typed SAN
- * copied verbatim - agentObservations.js's certificateFor() prefers
- * subjectAltNames[0] over the parsed Subject CN specifically because SAN is
- * the field browsers and ACME actually trust. executeRenewJob (packages/
- * agent) uses job.target.reference as a bare name for the renewal CSR's
- * commonName, so that type prefix has to be stripped before it is usable as
- * a renew job's target.
- */
-const SUBJECT_ALT_NAME_TYPE_PREFIX =
-  /^(?:DNS|IP Address|URI|email|RID|Registered ID|DirName|othername):\s*/i;
+// Older clients omit sans. Newer clients send the names displayed for review.
+// Neither may change the certificate's names while setting up its renewal.
+function renewalSetupNames(certificate, requested) {
+  const names = [...(certificate.subject_alt_names || [])];
+  if (certificate.common_name?.trim()) names.unshift(certificate.common_name);
+  if (!names.length) return [];
 
-function deriveDomainTargetReference(certificate) {
-  const rawCommonName =
-    typeof certificate.common_name === "string" ? certificate.common_name.trim() : "";
-  const rawFirstSan =
-    Array.isArray(certificate.subject_alt_names) &&
-    typeof certificate.subject_alt_names[0] === "string"
-      ? certificate.subject_alt_names[0].trim()
-      : "";
-  const raw = rawCommonName || rawFirstSan;
-  const stripped = raw.replace(SUBJECT_ALT_NAME_TYPE_PREFIX, "").trim();
-  return stripped || null;
+  function dnsName(name) {
+    const value = typeof name === "string"
+      ? name.trim().replace(/^DNS:\s*/i, "").replace(/\.$/, "")
+      : name;
+    return normalizeDnsName(value, "Renewal certificate name");
+  }
+
+  const recorded = [...new Set(names.map(dnsName))];
+  if (recorded.length > MAX_SANS) {
+    throw renewalSetupError(
+      `Automatic renewal supports at most ${MAX_SANS} DNS names.`,
+      CERTOPS_JOB_EXECUTION_FIELD_INVALID,
+      400,
+    );
+  }
+  if (requested !== undefined) {
+    const reviewed = Array.isArray(requested) && requested.length <= MAX_SANS
+      ? new Set(requested.map(dnsName))
+      : new Set();
+    if (reviewed.size !== recorded.length || recorded.some(name => !reviewed.has(name))) {
+      throw renewalSetupError(
+        "Renewal setup must keep all recorded names. Refresh the certificate and review its names again.",
+        CERTOPS_JOB_EXECUTION_FIELD_INVALID,
+        400,
+      );
+    }
+  }
+  return recorded;
 }
 
 /**
@@ -525,8 +537,16 @@ function renewalSetupJobCreator({
       );
     }
 
+    // The recorded names decide, because a setup request may omit them.
+    if (
+      usesHttp01(options.payload) &&
+      hasWildcard([certificate.common_name].concat(certificate.subject_alt_names))
+    ) {
+      throw renewalSetupError(WILDCARD_GUIDANCE, CERTOPS_JOB_EXECUTION_FIELD_INVALID, 400);
+    }
+
     let windowsTopology = null;
-    let domainTargetReference = null;
+    let names = [];
     if (isWindowsDeployment) {
       if (!certificate.deployed_agent_id) {
         throw renewalSetupError(
@@ -557,8 +577,8 @@ function renewalSetupJobCreator({
       // target.reference to use as the certificate CN" once claimed, and the
       // certificate is left parked in renewalSetup state "skipped" /
       // outcomeCode "job_failed".
-      domainTargetReference = deriveDomainTargetReference(certificate);
-      if (!domainTargetReference) {
+      names = renewalSetupNames(certificate, options.payload?.sans);
+      if (!names.length) {
         throw renewalSetupError(
           "This certificate has no usable common name or subject alternative name on record, so an automatic renewal job cannot be built.",
           CERTOPS_RENEWAL_SETUP_NO_COMMON_NAME,
@@ -580,7 +600,26 @@ function renewalSetupJobCreator({
       payload.target = windowsTopology.target;
     } else {
       payload.certPath = certificate.deployed_cert_path;
-      payload.target = { type: "domain", reference: domainTargetReference };
+      payload.target = { type: "domain", reference: names[0] };
+      payload.sans = names;
+    }
+
+    // Approval binds an immutable job, but the worker links a persistent
+    // profile only after this run succeeds with verification evidence.
+    if (!windowsTopology && (options.workspaceRequiresApprovalAlways || options.requiresApproval)) {
+      const snapshot = deriveRenewalProfileFromIssuedCertificate({
+        payload,
+        certificate: {
+          commonName: payload.target.reference,
+          subjectAltNames: payload.sans ?? certificate.subject_alt_names,
+        },
+      });
+      // Normal renewals rotate by default. Initial setup preserves the key
+      // unless the operator explicitly requested rotation for this job.
+      payload.renewalProfile = {
+        ...snapshot,
+        keyRotationPolicy: { rotateOnRenew: payload.keyRotation === true },
+      };
     }
 
     const outcome = await createJob({

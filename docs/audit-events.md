@@ -95,8 +95,8 @@ Connection and read events also name the represented user and never contain cred
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
+Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
+
 ## Personal history
 
-Personal history and its CSV and JSON exports use your current access in each workspace for CertOps events. As a viewer, you can search these events by action and read their [public details](certops/audit-events.md). After leaving the workspace, you no longer see its CertOps events. Account activity and system administrator access are unchanged.
-
-Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
+Open **Audit → My actions** if you manage at least one workspace or are a system administrator. CertOps events and their CSV and JSON exports follow your current access in each workspace. When you are a Viewer, or a CertOps event has lost its workspace reference, you can search by action and see only [public details](certops/audit-events.md). The `topologyRedacted` marker means location or machine-token details were removed. If you leave a workspace, its CertOps events are hidden while they still identify that workspace. System administrators retain full details.

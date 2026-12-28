@@ -132,7 +132,25 @@ async function fixture(t, { client = {}, reopened, stall } = {}) {
   return { binding, owner, hosted, custody, originals, nonces, signedPackets, options: { signal: owner.signal } };
 }
 
-test("the original relay uses mTLS custody with exact evidence and fresh signed challenges for two checkpoints", async t => {
+// Keep the real sockets, pins and signed messages. Only the success case uses
+// a controlled clock so scheduling 16 TLS handshakes cannot race the deadline.
+// This checks protocol behavior. Measure real latency separately on the host.
+function useCheckpointClock(t) {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  t.mock.method(performance, "now", () => Date.now() - start);
+  // AbortSignal.timeout uses an internal timer outside node:test's clock.
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", ms => {
+    if (ms !== 320) return timeout(ms);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Cut deadline elapsed", "TimeoutError")), ms);
+    return controller.signal;
+  });
+}
+
+test("the original relay uses mTLS custody with exact evidence and fresh signed challenges for two checkpoints", { timeout: 15000 }, async t => {
+  useCheckpointClock(t);
   const kit = await fixture(t);
   const relayReaders = Object.fromEntries(sources.map(source => [source, {
     ...readers[source], signal: new AbortController().signal,
@@ -146,10 +164,14 @@ test("the original relay uses mTLS custody with exact evidence and fresh signed 
     },
   }]));
   const relay = createStoreCollectorCheckpointRelay({ binding: kit.binding, custody: kit.custody, readers: relayReaders,
-    reviewerPublicKey: pem(reviewer), signal: kit.owner.signal, signCheckpoint: bytes => sign(null, bytes, reviewer.privateKey) });
+    reviewerPublicKey: pem(reviewer), signal: kit.owner.signal, signCheckpoint(bytes) {
+      t.mock.timers.tick(319);
+      return sign(null, bytes, reviewer.privateKey);
+    } });
   for (const sequence of [1, 2]) {
     const challenge = hash("Synthetic checkpoint " + sequence);
     const { receipt, signature } = await relay.respond({ type: "checkpoint", binding: kit.binding, host, challenge });
+    t.mock.timers.tick(1);
     const verified = readSignedReview({ receiptBase64: receipt, signatureBase64: signature, publicKey: pem(reviewer) });
     assert.equal(verified.challenge, challenge);
     assert.equal(verified.sources.length, 4);
@@ -345,7 +367,10 @@ test("a stale signature from a CA-valid pinned TLS peer cannot satisfy the reque
 
 test("a never-completed off-host store operation revokes the client by the original cut deadline", async t => {
   const kit = await fixture(t, { stall: () => new Promise(() => {}) });
-  await assert.rejects(kit.custody.writeAndFlush(cut(kit.binding, "cng"), kit.options));
+  const timeout = t.mock.method(AbortSignal, "timeout", { times: 1 });
+  await assert.rejects(kit.custody.writeAndFlush(cut(kit.binding, "cng"), kit.options), { name: "TimeoutError" });
+  assert.equal(timeout.mock.calls[0].arguments[0], 320);
+  assert.ok(timeout.mock.calls[0].result.aborted);
   assert.equal(kit.originals.size, 0);
   assert.ok(kit.custody.signal.aborted);
   await assert.rejects(kit.custody.writeAndFlush(cut(kit.binding, "cng"), kit.options));

@@ -54,10 +54,9 @@ function ApprovedByLine({ job }) {
 }
 
 function MetadataField({ label, children }) {
-  const { muted } = useDashboardTheme();
   return (
     <Box minW={0}>
-      <Text fontSize='xs' color={muted} mb={0.5}>
+      <Text fontSize='xs' color='dashboard.text.secondary' mb={0.5}>
         {label}
       </Text>
       {children}

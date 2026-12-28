@@ -130,6 +130,43 @@ describe("Workspace admin recovery command", () => {
     expect((await readState(id)).roles).to.deep.equal({ [person.id]: "admin" });
   });
 
+  it("preserves retained deliveries and reassigns this month's usage without reopening sent alerts", async () => {
+    const id = await createWorkspace([[person, "workspace_manager"]]);
+    const unrelated = await createWorkspace();
+    const { rows: [{ id: tokenId }] } = await TestUtils.execQuery(
+      `INSERT INTO tokens (user_id, workspace_id, name, type, expiration)
+       VALUES ($1, $2, 'Recovery fixture', 'api_key', CURRENT_DATE + 5) RETURNING id`,
+      [creator.id, id],
+    );
+    const { rows: [{ id: queueId }] } = await TestUtils.execQuery(
+      `INSERT INTO alert_queue (user_id, token_id, alert_key, threshold_days, due_date, status, attempts)
+       VALUES ($1, $2, $3, 7, CURRENT_DATE, 'sent', 1) RETURNING id`,
+      [creator.id, tokenId, `token_expiry:${tokenId}:poswin:7`],
+    );
+    const { rows: history } = await TestUtils.execQuery(
+      `INSERT INTO alert_delivery_log (user_id, alert_queue_id, token_id, workspace_id, channel, status, sent_at)
+       VALUES ($1, $2, $3, $4, 'email', 'success', NOW()),
+              ($1, NULL, NULL, $4, 'email', 'success', NOW() - INTERVAL '2 months'),
+              ($1, NULL, NULL, $5, 'email', 'success', NOW()) RETURNING id`,
+      [creator.id, queueId, tokenId, id, unrelated],
+    );
+    await markDeleted(creator);
+    expect((await recover(id, person.id)).code).to.equal(0);
+    const { rows: queue } = await TestUtils.execQuery(
+      "SELECT user_id, status, attempts, alert_key FROM alert_queue WHERE id = $1", [queueId],
+    );
+    expect(queue).to.deep.equal([{ user_id: person.id, status: "sent", attempts: 1, alert_key: `token_expiry:${tokenId}:poswin:7` }]);
+    const { rows: logs } = await TestUtils.execQuery(
+      "SELECT user_id, workspace_id FROM alert_delivery_log WHERE id = ANY($1::int[]) ORDER BY id",
+      [history.map(row => row.id)],
+    );
+    expect(logs).to.deep.equal([
+      { user_id: person.id, workspace_id: id },
+      { user_id: creator.id, workspace_id: id },
+      { user_id: creator.id, workspace_id: unrelated },
+    ]);
+  });
+
   it("records a manual membership when promoting a member who joined through SSO", async () => {
     const id = await createWorkspace();
     await markDeleted(creator);

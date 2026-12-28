@@ -158,10 +158,27 @@ function normalizeDistinguishedName(value) {
     .join(", ");
 }
 
+function distinguishedNameAttribute(subject, attribute) {
+  if (typeof subject !== "string") return null;
+  // Keep escaped separators and quoted values together when reading a DN.
+  const parts = subject.matchAll(/(?:^|[,\n+])\s*([\w.]+)\s*=\s*((?:"(?:\\.|[^"\\])*")|(?:\\.|[^,\n+\\])*)/g);
+  for (const [, key, raw] of parts) {
+    if (key.toUpperCase() !== attribute) continue;
+    const value = raw.trim();
+    if (value.startsWith('"') && value.endsWith('"')) {
+      try {
+        return JSON.parse(value).trim() || null;
+      } catch {
+        return value.slice(1, -1).replace(/\\([\\",+=])/g, "$1").trim() || null;
+      }
+    }
+    return value.replace(/\\([\\",+=])/g, "$1").trim() || null;
+  }
+  return null;
+}
+
 function extractCommonName(subject) {
-  if (!subject) return null;
-  const match = /(?:^|,\s*)CN\s*=\s*([^,]+)/.exec(subject);
-  return match ? match[1].trim() : null;
+  return distinguishedNameAttribute(subject, "CN");
 }
 
 function splitSubjectAltName(subjectAltName) {
@@ -426,6 +443,7 @@ module.exports = {
   MAX_PUBLIC_CERTIFICATE_INPUT_BYTES,
   CertOpsCertificateParserError,
   classifySanType,
+  distinguishedNameAttribute,
   parsePublicCertificateMaterial,
   parseSubjectAltNames,
   parseTypedSubjectAltNames,
