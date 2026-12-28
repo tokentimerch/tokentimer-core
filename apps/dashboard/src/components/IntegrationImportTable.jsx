@@ -380,7 +380,7 @@ export default function IntegrationImportTable({
                     ) : (
                       <VStack align='start' spacing={1}>
                         {details.map((detail, idx) => (
-                          <Box key={idx}>
+                          <Box key={idx} minW={detail.minWidth}>
                             <Text
                               fontSize='2xs'
                               color={labelMutedColor}

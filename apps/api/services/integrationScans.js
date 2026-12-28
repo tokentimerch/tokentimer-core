@@ -76,6 +76,34 @@ async function recordScanItems(
 ) {
   if (!Array.isArray(items) || items.length === 0) return;
   const db = client || pool;
+  if (provider === "vault" && workspaceId && instance && ownerKey) {
+    const legacyIds = items
+      .filter(item => item.sourceKind === "vault-kv" && /#|%23/.test(item.sourceObjectId))
+      .map(item => String(item.sourceObjectId).replace(/^[^#]+/, path => path.replaceAll("%23", "#")));
+    if (legacyIds.length) {
+      // Normalize only old IDs proven by their stored literal path, before
+      // advancing the observation fence. An actual field retains its old ID.
+      await db.query(
+        `WITH legacy AS (
+           SELECT id, source_object_id AS old_id,
+                  (source_dimensions->>'mount') || (source_dimensions->>'path') AS path
+           FROM tokens
+           WHERE workspace_id = $1 AND source_provider = 'vault' AND source_kind = 'vault-kv'
+             AND source_instance = $2 AND source_owner_key = $3
+             AND source_object_id = ANY($4::text[])
+           ORDER BY id FOR UPDATE
+         )
+         UPDATE tokens t
+         SET source_object_id = replace(legacy.path, '#', '%23') ||
+             substr(legacy.old_id, length(legacy.path) + 1)
+         FROM legacy
+         WHERE t.id = legacy.id AND t.source_object_id = legacy.old_id
+           AND strpos(legacy.path, '#') > 0
+           AND (legacy.old_id = legacy.path OR starts_with(legacy.old_id, legacy.path || '#'))`,
+        [workspaceId, instance, ownerKey, legacyIds],
+      );
+    }
+  }
   const CHUNK = 500;
   for (let i = 0; i < items.length; i += CHUNK) {
     const chunk = items.slice(i, i + CHUNK);
@@ -84,12 +112,12 @@ async function recordScanItems(
     let p = 1;
     for (const item of chunk) {
       values.push(`($${p++}, $${p++}, $${p++}, $${p++})`);
-      params.push(
-        scanId,
-        String(item.sourceKind),
-        String(item.sourceObjectId),
-        item.dimensions || {},
-      );
+      const objectId = String(item.sourceObjectId);
+      const separator = item.sourceKind === "vault-kv" ? objectId.indexOf("#") : -1;
+      const dimensions = separator < 0
+        ? item.dimensions || {}
+        : { ...item.dimensions, kvField: objectId.slice(separator + 1) };
+      params.push(scanId, String(item.sourceKind), objectId, dimensions);
     }
     await db.query(
       `INSERT INTO integration_scan_items (scan_id, source_kind, source_object_id, source_dimensions)
@@ -160,6 +188,15 @@ async function lookupScanItems(scanId, pairs, { client = null } = {}) {
   return map;
 }
 
+// Older scans discarded collisions between a literal path and a field.
+// Their missing row cannot be recovered by replaying the old preview.
+const ambiguousKvScan = `(provider = 'vault' AND EXISTS (
+  SELECT 1 FROM integration_scan_items si
+  WHERE si.scan_id = $1 AND si.source_kind = 'vault-kv'
+    AND strpos(si.source_object_id, '#') > 0
+    AND si.source_dimensions->>'kvField' IS NULL
+))`;
+
 /**
  * Atomically claims a scan for a destructive cleanup run. Returns null if
  * the scan does not exist, does not belong to this workspace/provider
@@ -177,6 +214,7 @@ async function claimScanForCleanup({ scanId, workspaceId, provider, client }) {
        AND provider = $3
        AND completed_at IS NOT NULL
        AND cleanup_consumed_at IS NULL
+       AND NOT ${ambiguousKvScan}
      RETURNING id, source_instance, source_owner_key, started_at, cleanup_scope`,
     [scanId, workspaceId, provider],
   );
@@ -193,7 +231,8 @@ async function getScan({ scanId, workspaceId, provider, client = null }) {
   const db = client || pool;
   if (!scanId) return null;
   const res = await db.query(
-    `SELECT id, source_instance, source_owner_key, started_at, completed_at, cleanup_scope, cleanup_consumed_at
+    `SELECT id, source_instance, source_owner_key, started_at, completed_at, cleanup_scope, cleanup_consumed_at,
+            ${ambiguousKvScan} AS vault_kv_rescan_required
      FROM integration_scans
      WHERE id = $1 AND workspace_id = $2 AND provider = $3`,
     [scanId, workspaceId, provider],
