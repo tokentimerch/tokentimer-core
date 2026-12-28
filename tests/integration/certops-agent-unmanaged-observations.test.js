@@ -75,6 +75,111 @@ describe("Quota-blocked agent observations on real PostgreSQL", function () {
     return (await db.query(`SELECT * FROM ${table} WHERE workspace_id=$1`, [workspaceId])).rows;
   }
 
+  const discoveredFingerprint = "d".repeat(64);
+  const legacyHost = "observation.example.test";
+  const organization = "Fixture Devices, Incorporated";
+
+  function unnamedObservation(sequence, fingerprintSha256 = discoveredFingerprint) {
+    return observation("/etc/ssl/fixture.pem", {
+      fingerprintSha256,
+      observedAt: new Date(Date.now() - 30000 + sequence * 1000).toISOString(),
+      metadata: [
+        { name: "filePath", value: "/etc/ssl/fixture.pem" },
+        { name: "subject", value: String.raw`O=Fixture Devices\, Incorporated` },
+        { name: "issuer", value: "CN=Fixture Issuer" },
+        { name: "notAfter", value: "2030-01-01T00:00:00Z" },
+      ],
+    });
+  }
+
+  async function seedLegacyDiscovery(principal) {
+    const { workspaceId } = principal;
+    await send(principal, 1, [unnamedObservation(1)]);
+    const [[identity], [record], [token]] = await Promise.all([
+      rows("certops_certificate_identities", workspaceId),
+      rows("managed_certificates", workspaceId), rows("tokens", workspaceId),
+    ]);
+    await db.query("UPDATE certops_certificate_identities SET common_name=$2 WHERE id=$1", [identity.id, legacyHost]);
+    await db.query("UPDATE managed_certificates SET common_name=$2,name=$2 WHERE id=$1", [record.id, legacyHost]);
+    await db.query("UPDATE tokens SET name=$2::text,location=$2::text,domains=ARRAY[$2::text],notes=$3 WHERE id=$1", [
+      token.id, legacyHost,
+      "Imported by CertOps agent filesystem discovery. Fingerprint: " +
+        discoveredFingerprint + ". Domains: " + legacyHost + ".",
+    ]);
+    return { identity, record, token };
+  }
+
+  it("updates the public label of a quota-retained observation without enrolling it", async () => {
+    const principal = await agent(0);
+    await send(principal, 1, [unnamedObservation(1)]);
+    const [identity] = await rows("certops_certificate_identities", principal.workspaceId);
+    await db.query("UPDATE certops_certificate_identities SET common_name=$2 WHERE id=$1", [identity.id, legacyHost]);
+    await db.query("UPDATE certops_identity_detail_history SET certificate_details=certificate_details || $2::jsonb WHERE identity_id=$1",
+      [identity.id, JSON.stringify({ commonName: legacyHost })]);
+    await send(principal, 2, [unnamedObservation(2)]);
+    const [after] = await rows("certops_certificate_identities", principal.workspaceId);
+    assert.equal(after.common_name, organization);
+    assert.equal(after.id, identity.id);
+    assert.deepEqual(await rows("managed_certificates", principal.workspaceId), []);
+    assert.deepEqual(await rows("tokens", principal.workspaceId), []);
+  });
+
+  it("refreshes a retired certificate's generated label without restarting its management", async () => {
+    const principal = await agent(1);
+    const { identity } = await seedLegacyDiscovery(principal);
+    await retireCertificateIdentity({
+      client: db, workspaceId: principal.workspaceId, identityId: identity.id,
+      expectedFingerprintSha256: discoveredFingerprint, status: "revoked",
+      reason: "Fixture operator retirement", actorUserId: userId,
+    });
+    await send(principal, 2, [unnamedObservation(2)]);
+    const [after] = await rows("certops_certificate_identities", principal.workspaceId);
+    assert.equal(after.lifecycle_status, "revoked");
+    assert.equal(after.common_name, organization);
+  });
+
+  it("refreshes only generated fields of the same asset after its certificate renews", async () => {
+    const principal = await agent(2);
+    const { token } = await seedLegacyDiscovery(principal);
+    await db.query("UPDATE tokens SET name=$2 WHERE id=$1", [token.id, "Operator's asset name"]);
+    const renewed = "e".repeat(64);
+    await send(principal, 2, [unnamedObservation(2, renewed)]);
+    const [after] = await rows("tokens", principal.workspaceId);
+    assert.equal(after.id, token.id);
+    assert.equal(after.name, "Operator's asset name");
+    assert.equal(after.location, null);
+    assert.deepEqual(after.domains, []);
+    assert.match(after.notes, new RegExp("Fingerprint: " + renewed));
+    assert.doesNotMatch(after.notes, /Domains:/);
+  });
+
+  it("preserves operator notes and assets that share their source or belong to a user", async () => {
+    for (const owner of ["notes", "shared", "user"]) {
+      const principal = await agent(2);
+      const { record, token } = await seedLegacyDiscovery(principal);
+      if (owner === "notes") {
+        await db.query("UPDATE tokens SET notes=$2 WHERE id=$1", [token.id, "Operator's notes"]);
+      }
+      if (owner === "shared") {
+        await db.query(`INSERT INTO managed_certificates
+          (workspace_id,source,source_ref,name,common_name,fingerprint_sha256,token_id,status)
+          VALUES($1,'import',$2,'Second registration','Second registration',$3,$4,'active')`,
+          [principal.workspaceId, randomUUID(), record.fingerprint_sha256, token.id]);
+      }
+      if (owner === "user") {
+        await db.query("UPDATE tokens SET user_id=$2,created_by=$2 WHERE id=$1", [token.id, userId]);
+      }
+      await send(principal, 2, [unnamedObservation(2)]);
+      const [after] = await rows("tokens", principal.workspaceId);
+      assert.equal(after.id, token.id);
+      assert.equal(after.name, owner === "notes" ? organization : legacyHost);
+      assert.equal(after.location, owner === "notes" ? null : legacyHost);
+      if (owner === "notes") assert.equal(after.notes, "Operator's notes");
+      else assert.ok(after.notes.includes(legacyHost));
+    }
+  });
+
+
   it("retains a versioned topology attestation only on the current compatible IIS observation", async () => {
     const principal=await agent(1);
     const base=[{name:"locationKind",value:"iis_binding"},{name:"locationSlot",value:"Default Web Site:18450@0:0:0:0:0:0:0:1"},

@@ -220,6 +220,7 @@ export async function createJob(
     payload,
     idempotencyKey,
     requiresApproval,
+    soloConfirm,
     assignedAgentId,
     changeTicketReference,
     agentId,
@@ -235,6 +236,7 @@ export async function createJob(
   if (payload !== undefined) body.payload = payload;
   if (idempotencyKey !== undefined) body.idempotencyKey = idempotencyKey;
   if (requiresApproval !== undefined) body.requiresApproval = requiresApproval;
+  if (soloConfirm === true) body.soloConfirm = true;
   if (assignedAgentId !== undefined) body.assignedAgentId = assignedAgentId;
   if (changeTicketReference !== undefined)
     body.changeTicketReference = changeTicketReference;

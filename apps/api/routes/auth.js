@@ -53,6 +53,14 @@ const {
 } = require("../session-cookie-options.js");
 const clearSessionCookieOptions = resolveClearSessionCookieOptions(process.env);
 
+function accountChangeSavedReloginRequired(res) {
+  return res.status(500).json({
+    error: "Your change was saved. Please log in again.",
+    code: "ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED",
+  });
+}
+
+
 const router = require("express").Router();
 
 // --- ENHANCED SECURITY MONITORING ---
@@ -729,9 +737,7 @@ router.post(
             userId: actingUser.id,
             error: regenErr.message,
           });
-          return res
-            .status(500)
-            .json({ error: "Failed to rotate session after 2FA enable" });
+          return accountChangeSavedReloginRequired(res);
         }
         req.login(actingUser, (loginErr) => {
           if (loginErr) {
@@ -739,9 +745,7 @@ router.post(
               userId: actingUser.id,
               error: loginErr.message,
             });
-            return res.status(500).json({
-              error: "Failed to re-establish session after 2FA enable",
-            });
+            return accountChangeSavedReloginRequired(res);
           }
           return res.json({ message: "Two-factor authentication enabled" });
         });
@@ -818,9 +822,7 @@ router.post(
             userId: actingUser.id,
             error: regenErr.message,
           });
-          return res
-            .status(500)
-            .json({ error: "Failed to rotate session after 2FA disable" });
+          return accountChangeSavedReloginRequired(res);
         }
         req.login(actingUser, (loginErr) => {
           if (loginErr) {
@@ -828,9 +830,7 @@ router.post(
               userId: actingUser.id,
               error: loginErr.message,
             });
-            return res.status(500).json({
-              error: "Failed to re-establish session after 2FA disable",
-            });
+            return accountChangeSavedReloginRequired(res);
           }
           return res.json({ message: "Two-factor authentication disabled" });
         });
@@ -1377,9 +1377,7 @@ router.post(
             userId: actingUser.id,
             error: regenErr.message,
           });
-          return res
-            .status(500)
-            .json({ error: "Failed to rotate session after password change" });
+          return accountChangeSavedReloginRequired(res);
         }
         req.login(actingUser, (loginErr) => {
           if (loginErr) {
@@ -1387,9 +1385,7 @@ router.post(
               userId: actingUser.id,
               error: loginErr.message,
             });
-            return res.status(500).json({
-              error: "Failed to re-establish session after password change",
-            });
+            return accountChangeSavedReloginRequired(res);
           }
           return res.json({ message: "Password changed successfully" });
         });

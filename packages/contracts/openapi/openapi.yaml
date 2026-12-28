@@ -1696,7 +1696,7 @@ paths:
       summary: Withdraw my unapproved request before execution
       operationId: cancelOperatorRequest
       description: >-
-        Needs the scope for the stored request (mcp:renew:request or mcp:issue:request) and remains available when new requests are disabled or CertOps is paused. Authentication, scope and ownership still apply. May withdraw waiting approvals or claimable pending jobs without human approval. Withdrawal races atomically with approval and agent claim; if either wins first, return 409 without claiming execution was prevented. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_cancel_request_output.
+        Needs the scope for the stored request (mcp:renew:request or mcp:issue:request) and remains available when new requests are disabled or CertOps is paused. Authentication, scope and ownership still apply. Withdraw a request waiting for approval or queued without human approval. An agent's first claim ends the cancellation window for a queued renewal. If approval or claim wins the race, the response is 409. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_cancel_request_output.
       security:
         - operatorConnectionAuth: []
       parameters:
@@ -1829,14 +1829,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            Refused for a stable reason: the plan does not match or the certificate changed
-            since the preview, the request id was used for something different, the certificate
-            is retired or unmanaged, the certificate authority is at capacity, or the workspace
-            is paused. The code says which; the message is fixed wording.
+            Submission rechecks the plan, eligibility, capacity and workspace state.
+            A changed plan or reused request ID with different input also returns 409.
+            An active renewal can block a new request that would queue immediately.
+            CERTOPS_RENEWAL_ALREADY_IN_PROGRESS includes jobId only for the originating
+            connection. Resolve an outstanding publication before trying again.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
         "410":
           description: The preview expired
           content:
@@ -1859,7 +1860,11 @@ paths:
       summary: Preview renewing one certificate
       operationId: previewOperatorRenewal
       description: >-
-        Needs the mcp:renew:request scope, and the instance flag MCP_OPERATOR_WRITES_ENABLED and the workspace setting must both be on. Changes nothing except storing an expiring plan record. Runs the same validation a real renewal would, so it refuses what could not be renewed. The body is closed: only identityId. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_preview_renew_output.
+        Requires mcp:renew:request and both write switches. Accepts only identityId.
+        Stores an expiring plan without creating a job. If no eligible agent is
+        available, effect.warnings explains that the job may wait. Submission
+        rechecks the constraints. See tt_preview_renew_output in
+        packages/contracts/mcp/mcp-renew-tools.schema.json.
       security:
         - operatorConnectionAuth: []
       responses:
@@ -1887,14 +1892,14 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            Refused for a stable reason: the plan does not match or the certificate changed
-            since the preview, the request id was used for something different, the certificate
-            is retired or unmanaged, the certificate authority is at capacity, or the workspace
-            is paused. The code says which; the message is fixed wording.
+            The workspace is paused or the renewal cannot proceed.
+            An active renewal can block a new request that would queue immediately.
+            CERTOPS_RENEWAL_ALREADY_IN_PROGRESS includes jobId only for the originating
+            connection. Resolve an outstanding publication before trying again.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
         "410":
           description: The preview expired
           content:
@@ -4043,6 +4048,10 @@ paths:
     get:
       tags: [Audit]
       summary: Export audit events
+      description: >-
+        Personal exports follow the same workspace access and CertOps field
+        visibility as the personal audit feed. Searches match only the action
+        for CertOps events with restricted details.
       parameters:
         - in: query
           name: scope
@@ -4166,6 +4175,12 @@ paths:
     get:
       tags: [Audit]
       summary: List audit events
+      description: >-
+        Requires a manager or admin role in at least one workspace, or system
+        administrator access. Personal CertOps history follows current access
+        in each event's workspace. For events in a workspace where the caller
+        is a viewer, it omits topology and machine token details, and searches
+        match only the action.
       parameters:
         - $ref: "#/components/parameters/limitParam"
         - $ref: "#/components/parameters/offsetParam"
@@ -4226,9 +4241,10 @@ paths:
       summary: Legacy workspace audit feed
       description: >-
         Any workspace member can read this feed. For a viewer, CertOps events
-        omit agent, server, path and location fields from metadata, which then
-        holds topologyRedacted true, and the feed leaves out
-        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY.
+        omit agent, server, path and location fields as well as machine token
+        names, prefixes and scopes from metadata. When fields are removed,
+        metadata includes topologyRedacted true. The feed omits
+        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY for viewers.
       parameters:
         - in: query
           name: workspace_id
@@ -4897,12 +4913,24 @@ paths:
                   planId: { type: string, format: uuid }
                   planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
                   expiresAt: { type: string, format: date-time }
-                  effect: { type: object, description: Renewal effect including approval authority and standing renewal impact. }
+                  effect:
+                    type: object
+                    description: Approval policy and renewal impact. Submission rechecks the plan.
+                    properties:
+                      warnings:
+                        type: array
+                        items: { type: string }
+                        description: No eligible agent is a warning. The job may wait in the queue.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: Workspace paused or certificate is not eligible for renewal }
+        "409":
+          description: A pause, an ineligible certificate, an active renewal or an unresolved publication blocks the preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewalConflict"
         "429": { description: Rate limit exceeded }
   /api/v1/workspaces/{workspaceId}/automation-renewals/requests:
     parameters:
@@ -4934,7 +4962,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: Expired or changed plan, request conflict, pause, or renewal eligibility refusal
+          description: Expired or changed plan, request conflict, pause, active renewal, unresolved publication or eligibility refusal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewalConflict"
         "429": { description: Rate limit or workspace renewal quota exceeded }
   /api/v1/workspaces/{workspaceId}/automation-renewals/requests/{requestRecordId}:
     parameters:
@@ -8079,9 +8111,10 @@ paths:
           name: q
           description: >-
             Case-insensitive substring match on common name, managed name,
-            display name, issuer, source reference, and SHA-256 fingerprint
+            display name, issuer, and SHA-256 fingerprint
             (colons/spaces ignored; fingerprint matches require at least four
-            hex characters).
+            hex characters). Source references are searchable only with
+            workspace manager or admin access.
           schema: { type: string, maxLength: 256 }
         - in: query
           name: sort
@@ -8441,6 +8474,17 @@ paths:
         - $ref: "#/components/parameters/certOpsCertificateRenewalDisabledParam"
         - $ref: "#/components/parameters/certOpsCertificateKeyNotAgentDeployableParam"
         - $ref: "#/components/parameters/certOpsCertificateExcludeRetiredParam"
+        - in: query
+          name: sort
+          description: >-
+            Defaults to earliest expiry first. For viewers, certificate sorting
+            uses public names and keyLocality sorting uses key mode, omitting
+            source and key references from the sort keys.
+          schema: { type: string, enum: [certificate, status, expiry, keyLocality, source] }
+        - in: query
+          name: direction
+          description: Requires sort. Defaults to ascending when sort is supplied.
+          schema: { type: string, enum: [asc, desc] }
       responses:
         "200":
           description: Managed certificate inventory
@@ -8450,9 +8494,7 @@ paths:
                 $ref: "#/components/schemas/CertOpsManagedCertificateListResponse"
         "400":
           description: >-
-            A filter value is outside the column constraint or is not a boolean.
-            Rejected rather than answered with an empty page that reads like a
-            real result.
+            Invalid certificate filter, sort key or sort direction.
           content:
             application/json:
               schema:
@@ -10913,8 +10955,10 @@ paths:
                     error: Target agent not found in this workspace
                     code: CERTOPS_TARGET_AGENT_NOT_FOUND
         "409":
-          description: idempotencyKey conflict, workspace CertOps is paused, per-CA
-            renewal capacity exceeded, the subject certificate has no
+          description: A second real renewal for the same certificate cannot queue
+            immediately while another real renewal is active. Other conflicts include
+            an idempotencyKey conflict, paused CertOps, per-CA capacity exceeded, or
+            a subject certificate with no
             agent-manageable key custody, or (for
             "distribute-trust"/"revoke-trust") the trust anchor is not currently
             active or the idempotencyKey (scoped to its full operation/target
@@ -10923,8 +10967,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
               examples:
+                renewalInProgress:
+                  value:
+                    error: A renewal is already in progress for this certificate
+                    code: CERTOPS_RENEWAL_ALREADY_IN_PROGRESS
+                    jobId: "6731f38a-f8a4-46aa-b5d6-d6cac2aba529"
                 idempotencyConflict:
                   value:
                     error: Idempotency key was already used with a different CertOps job request
@@ -11304,8 +11353,10 @@ paths:
       description: >-
         Fences further control-plane execution for this job. Available to
         session-authenticated managers while the workspace is paused.
-        Supports agent jobs waiting for approval or assigned to or held by an
-        agent. Controller, bring-your-own executor, AD CS enrollment and
+        A real renewal queued without approval can be cancelled only before
+        its first agent claim. Other eligible agent jobs may be waiting for
+        approval, assigned or held by an agent. Controller, bring-your-own
+        executor, AD CS enrollment and
         material distribution jobs use their own lifecycle controls.
         Trust anchor jobs require a workspace administrator.
         Returns orphaned_unknown_effect if a real mutation may already
@@ -16956,6 +17007,17 @@ components:
             Inventory token of that certificate, once it has one. Contact
             groups are attached to this token.
       additionalProperties: true
+    RenewalConflict:
+      allOf:
+        - $ref: "#/components/schemas/ErrorResponse"
+        - type: object
+          properties:
+            jobId:
+              type: string
+              format: uuid
+              description: >-
+                Existing job for CERTOPS_RENEWAL_ALREADY_IN_PROGRESS. An automation
+                token or assistant connection receives this ID only for its own request.
     ErrorResponse:
       type: object
       properties:
@@ -17939,6 +18001,7 @@ components:
             - continue-enrollment
             - adcs-preflight
             - adcs-installation-proof
+            - protocol_smoke
         status:
           type: string
           enum:
@@ -17970,6 +18033,7 @@ components:
         subjectType:
           type: string
           nullable: true
+          description: Null when the job has no subject, such as an agent diagnostic.
           enum:
             - managed_certificate
             - certificate_instance
@@ -17979,6 +18043,7 @@ components:
             - endpoint
             - external
             - trust_anchor
+            - null
         subjectId:
           type: string
           maxLength: 128
@@ -18334,14 +18399,14 @@ components:
         jobId:
           type: string
           format: uuid
-          description: Present only when ok is true and the request was not a dry run.
+          description: Created job for a real renewal, or the active job for CERTOPS_RENEWAL_ALREADY_IN_PROGRESS.
         errorCode:
           type: string
           description: >-
             Present only when ok is false. Uses the existing CertOps error
             vocabulary (for example CERTOPS_CERTIFICATE_NOT_FOUND,
             CERTOPS_JOB_INVALID, CERTOPS_WORKSPACE_PAUSED,
-            CERTOPS_RENEWAL_OVERRIDE_INVALID).
+            CERTOPS_RENEWAL_OVERRIDE_INVALID, CERTOPS_RENEWAL_ALREADY_IN_PROGRESS).
         message:
           type: string
           description: Present only when ok is false.

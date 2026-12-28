@@ -1,5 +1,7 @@
 "use strict";
 
+const { distinguishedNameAttribute } = require("./parser");
+
 /**
  * What a workspace viewer reads from CertOps records.
  *
@@ -90,6 +92,7 @@ const METADATA_FIELDS = Object.freeze({
     "acme", "acme-store-receipt", "adcs-decision6", "adcs-proof-only", "adcs-safety",
     "adcs.expected-identity", "cng-accept", "cng-mirror", "deploy", "iis-bind",
     "multi-target", "pre-deploy-validate", "preflight", "reload", "rollback",
+    "backup", "permissions", "read-existing", "read-key", "realpath", "realpath-policy",
     "store-verify", "verify", "windows-store-iis-consumer",
   ]),
   code: CODE,
@@ -304,13 +307,10 @@ function identitySnapshotForViewer(identity, hider) {
   const snapshot = identity.certificateSnapshot;
   if (!snapshot?.commonName || !identity.commonName || snapshot.commonName === identity.commonName ||
       !snapshot.fingerprintSha256 || snapshot.fingerprintSha256 !== identity.fingerprintSha256 ||
-      snapshot.subjectAltNames?.length || /(?:^|\n|,\s*)CN\s*=/i.test(snapshot.subject || "")) {
+      snapshot.subjectAltNames?.length || distinguishedNameAttribute(snapshot.subject, "CN")) {
     return snapshot;
   }
-  const fromDiscovery = [...identity.sources, ...identity.locations].some((item) =>
-    (item.source === "agent_filesystem" || item.source === "agent_windows") &&
-    item.targetHostname === snapshot.commonName);
-  if (!fromDiscovery) return snapshot;
+  // The current public name must not depend on which locations fit in the response.
   hider.hide(snapshot.commonName);
   return { ...snapshot, commonName: identity.commonName };
 }

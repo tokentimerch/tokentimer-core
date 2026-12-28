@@ -1,5 +1,6 @@
 "use strict";
 
+const { queryActiveRenewalFixture } = require("../helpers/active-renewal-fixture");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -38,6 +39,8 @@ function createTransactionalPool({
     async query(sql, params = []) {
       const normalized = String(sql).replace(/\s+/g, " ").trim();
       queries.push({ sql: normalized, params });
+      const activeRenewal = queryActiveRenewalFixture(normalized, params, jobs);
+      if (activeRenewal) return activeRenewal;
       if (["BEGIN", "COMMIT", "ROLLBACK"].includes(normalized)) {
         return { rows: [] };
       }

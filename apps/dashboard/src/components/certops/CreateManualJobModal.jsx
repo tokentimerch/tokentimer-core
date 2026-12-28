@@ -3,9 +3,11 @@ import {
   Alert,
   AlertDescription,
   AlertIcon,
+  AlertTitle,
   Button,
   ButtonGroup,
   Checkbox,
+  Code,
   FormControl,
   FormHelperText,
   FormLabel,
@@ -352,6 +354,17 @@ function createJobErrorMessage(err) {
   return err?.response?.data?.error || err?.message || 'Could not create job.';
 }
 
+const BLOCKING_RENEWAL_MESSAGES = new Map([
+  [
+    'CERTOPS_RENEWAL_ALREADY_IN_PROGRESS',
+    'A renewal is already in progress for this certificate. Review that job before starting another renewal.',
+  ],
+  [
+    'CERTOPS_PUBLICATION_UNRESOLVED',
+    'Resolve the previous publication before requesting another renewal.',
+  ],
+]);
+
 /**
  * Manual job creation modal: the exception path for creating
  * a CertOps job before the certops-scheduler exists. Always posts with
@@ -389,10 +402,13 @@ export default function CreateManualJobModal({
   const isWorkspaceAdmin = useCertOpsIsWorkspaceAdmin();
   const { certOpsRequireApprovalAlways, certOpsPaused, jobApprovalMode } =
     useCertOpsWorkspaceKillSwitch();
-  const soloConfirmation = jobApprovalMode === 'solo_confirmation';
+  const soloConfirmation =
+    jobApprovalMode === 'solo_confirmation' &&
+    certOpsRequireApprovalAlways === false;
   const isTrustOp = Boolean(trustOp?.anchorId);
   const isDistributeTrust = trustOp?.operation === 'distribute-trust';
   const [operation, setOperation] = useState(renewalTarget ? 'renew' : '');
+  const [renewalConflict, setRenewalConflict] = useState(null);
   const [jobMode, setJobMode] = useState('real');
   const [executor, setExecutor] = useState('agent');
   const [subjectType, setSubjectType] = useState(
@@ -620,6 +636,7 @@ export default function CreateManualJobModal({
 
   const resetForm = () => {
     renewalIntent.current = null;
+    setRenewalConflict(null);
     setOperation('');
     setJobMode('real');
     setExecutor('agent');
@@ -764,6 +781,27 @@ export default function CreateManualJobModal({
       reviewed.deployedAgentId !== assignedAgentId ||
       !agent);
 
+  const effectiveRequiresApproval =
+    requiresApproval || certOpsRequireApprovalAlways === true;
+  const renewalConflictKey = isRenew
+    ? JSON.stringify([
+        workspaceId,
+        subjectType,
+        certificateId,
+        effectiveRequiresApproval,
+      ])
+    : null;
+  const activeRenewalConflict =
+    renewalConflictKey && renewalConflict?.key === renewalConflictKey
+      ? renewalConflict
+      : null;
+  const renewalAgentUnavailable =
+    isRenew &&
+    currentReview?.state === 'allowed' &&
+    reviewed?.renewalPathState === 'unavailable' &&
+    !targetChanged &&
+    certOpsPaused !== true;
+
   const subjectPairComplete =
     (!subjectType || Boolean(subjectId.trim())) &&
     (!subjectId.trim() || Boolean(subjectType)) &&
@@ -823,6 +861,7 @@ export default function CreateManualJobModal({
       Boolean(workspaceId) &&
       !submitting &&
       !targetChanged &&
+      !activeRenewalConflict &&
       certOpsPaused !== true &&
       adcsRenewalState !== 'checking' &&
       adcsRenewalState !== 'blocked' &&
@@ -896,7 +935,8 @@ export default function CreateManualJobModal({
 
   const confirmOnCreate =
     soloConfirmation &&
-    certOpsRequireApprovalAlways === true &&
+    Boolean(operation || isTrustOp) &&
+    !requiresApproval &&
     !isControllerIssue;
   const createJobLabel = isTrustOp
     ? `${jobOperationLabel(trustOp.operation)} anchor`
@@ -917,10 +957,7 @@ export default function CreateManualJobModal({
           ...(confirmOnCreate ? { soloConfirm: true } : {}),
         };
         // Same approval gate as the manual-job path (checkbox + workspace kill-switch).
-        if (
-          !soloConfirmation &&
-          (requiresApproval || certOpsRequireApprovalAlways === true)
-        ) {
+        if (requiresApproval || certOpsRequireApprovalAlways === true) {
           trustBody.requiresApproval = true;
         }
         const result = await createJob(workspaceId, trustBody);
@@ -983,9 +1020,6 @@ export default function CreateManualJobModal({
           ? buildFieldsPayload()
           : JSON.parse(payloadText || '{}');
       if (Object.keys(payload).length) body.payload = payload;
-      const effectiveRequiresApproval =
-        !soloConfirmation &&
-        (requiresApproval || certOpsRequireApprovalAlways === true);
       if (effectiveRequiresApproval) body.requiresApproval = true;
       if (operation === 'renew' && !body.idempotencyKey) {
         const intent = JSON.stringify(body);
@@ -1015,7 +1049,20 @@ export default function CreateManualJobModal({
       onClose();
       onCreated?.();
     } catch (err) {
-      showError('Create failed', createJobErrorMessage(err));
+      const data = err?.response?.data;
+      const message =
+        renewalConflictKey && err?.response?.status === 409
+          ? BLOCKING_RENEWAL_MESSAGES.get(data?.code)
+          : null;
+      if (message) {
+        setRenewalConflict({
+          key: renewalConflictKey,
+          message,
+          jobId: typeof data?.jobId === 'string' ? data.jobId : null,
+        });
+      } else {
+        showError('Create failed', createJobErrorMessage(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1303,6 +1350,33 @@ export default function CreateManualJobModal({
                   </AlertDescription>
                 </Alert>
               )}
+              {activeRenewalConflict ? (
+                <Alert status='error' variant='subtle' borderRadius='md'>
+                  <AlertIcon />
+                  <VStack align='stretch' spacing={1}>
+                    <AlertTitle fontSize='sm'>Renewal blocked</AlertTitle>
+                    <AlertDescription fontSize='sm'>
+                      {activeRenewalConflict.message}
+                    </AlertDescription>
+                    {activeRenewalConflict.jobId && (
+                      <Text fontSize='sm'>
+                        Existing job ID{' '}
+                        <Code overflowWrap='anywhere'>
+                          {activeRenewalConflict.jobId}
+                        </Code>
+                      </Text>
+                    )}
+                  </VStack>
+                </Alert>
+              ) : renewalAgentUnavailable ? (
+                <Alert status='warning' variant='subtle' borderRadius='md'>
+                  <AlertIcon />
+                  <AlertDescription fontSize='sm'>
+                    No eligible agent is currently available. The renewal can
+                    wait in the queue until an agent can take it.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <FormControl isRequired>
                 <FormLabel fontSize='sm'>Operation</FormLabel>
                 <Select
@@ -1842,10 +1916,12 @@ export default function CreateManualJobModal({
                   <FormHelperText>
                     {certOpsRequireApprovalAlways
                       ? 'Your workspace requires approval for all jobs.'
-                      : 'The job starts at "Pending approval" instead of ' +
-                        'claimable; an authorized workspace member other ' +
-                        'than you must approve it from this page before ' +
-                        'an agent can pick it up.'}
+                      : soloConfirmation
+                        ? 'The job waits for approval in the job details before an agent can pick it up.'
+                        : 'The job starts at "Pending approval" instead of ' +
+                          'claimable; an authorized workspace member other ' +
+                          'than you must approve it from this page before ' +
+                          'an agent can pick it up.'}
                   </FormHelperText>
                 </FormControl>
               )}
