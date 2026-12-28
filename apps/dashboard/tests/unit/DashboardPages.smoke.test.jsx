@@ -370,6 +370,58 @@ describe('Dashboard page smoke tests', () => {
     expectTextPresent(requestId);
   });
 
+  it('identifies hidden audit details on mobile and desktop', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [
+        { id: 'ws-1', name: 'Operations', role: 'workspace_manager' },
+        { id: 'ws-2', name: 'Reports', role: 'viewer' },
+      ],
+    });
+    alertGetAuditEventsMock.mockResolvedValue([
+      {
+        id: 'ev-reduced',
+        occurred_at: new Date().toISOString(),
+        action: 'CERTOPS_API_TOKEN_CREATED',
+        metadata: { status: 'active', topologyRedacted: true },
+      },
+      {
+        id: 'ev-full',
+        occurred_at: new Date().toISOString(),
+        action: 'WORKSPACE_RENAMED',
+        metadata: { name: 'Reports' },
+      },
+    ]);
+    renderWithProviders(<Audit {...baseProps} />);
+    const notices = await screen.findAllByText(
+      'Some details are hidden for this event.'
+    );
+    expect(notices).toHaveLength(2);
+    expect(screen.getAllByText('WORKSPACE_RENAMED')).toHaveLength(2);
+  });
+
+  it('suggests action search when a personal audit search is empty', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Operations', role: 'workspace_manager' }],
+    });
+    renderWithProviders(<Audit {...baseProps} />);
+    await screen.findByText('Try adjusting the filters or date range.');
+    const scope = screen
+      .getByRole('option', { name: 'My actions' })
+      .closest('select');
+    fireEvent.change(scope, { target: { value: 'user' } });
+    fireEvent.change(
+      screen.getByPlaceholderText('Search action or metadata...'),
+      {
+        target: { value: 'fixture search' },
+      }
+    );
+    expect(
+      await screen.findByText(
+        'For events with hidden details, search by action.'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('uses the selected workspace role for audit exports only in workspace scope', async () => {
     workspaceListMock.mockResolvedValue({
       items: [

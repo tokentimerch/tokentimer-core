@@ -28,7 +28,8 @@ const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
 
 function redactAuditTopologyForRole(row, role) {
   if (hasAtLeastRole(role, "workspace_manager")) return row;
-  if (!String(row?.action || "").startsWith("CERTOPS_")) return row;
+  const action = String(row?.action || "");
+  if (!action.startsWith("CERTOPS_") && !action.startsWith("certops.")) return row;
   const metadata = auditMetadataForViewer(
     row.metadata,
     AUDIT_TOPOLOGY_FIELDS_BY_ACTION[row.action],
@@ -44,6 +45,9 @@ const PERSONAL_AUDIT_SCOPE = `(ae.subject_user_id = $1 OR (
     OR (ae.action = 'TOKEN_DELETED' AND ae.metadata->>'reason' = 'automation_token_revoked')
   )
 ))`;
+
+// Some enrollment events keep their documented dotted action names.
+const CERTOPS_ACTION_SQL = "(starts_with(p.action, 'CERTOPS_') OR starts_with(p.action, 'certops.'))";
 
 // Only the current role in an event's own workspace can authorize access
 // to its CertOps details. Apply this before filtering or paging.
@@ -71,13 +75,13 @@ async function loadPersonalAuditRows({
         WHERE ${PERSONAL_AUDIT_SCOPE}
      ), visible AS (
        SELECT p.*, u.display_name AS actor_display_name, w.name AS workspace_name,
-              (starts_with(p.action, 'CERTOPS_') AND p.workspace_id IS NOT NULL
-               AND NOT $2::boolean AND wm.role NOT IN ('admin', 'workspace_manager')) AS viewer_details
+              (${CERTOPS_ACTION_SQL} AND NOT $2::boolean AND
+               (p.workspace_id IS NULL OR wm.role NOT IN ('admin', 'workspace_manager'))) AS viewer_details
          FROM personal p
          LEFT JOIN users u ON u.id = p.actor_user_id
          LEFT JOIN workspaces w ON w.id = p.workspace_id
          LEFT JOIN workspace_memberships wm ON wm.workspace_id = p.workspace_id AND wm.user_id = $1
-        WHERE NOT starts_with(p.action, 'CERTOPS_') OR p.workspace_id IS NULL
+        WHERE NOT ${CERTOPS_ACTION_SQL} OR p.workspace_id IS NULL
            OR $2::boolean OR wm.role IS NOT NULL
      )
      SELECT * FROM visible
