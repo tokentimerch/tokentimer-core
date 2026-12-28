@@ -921,9 +921,13 @@ describe('Dashboard page smoke tests', () => {
       vi.spyOn(window, 'confirm').mockReturnValue(true);
     });
 
-    function renderAccount() {
+    function renderAccount(twoFactorEnabled = false) {
       renderWithProviders(
-        <Account {...baseProps} onAccountDeleted={onAccountDeleted} />
+        <Account
+          {...baseProps}
+          session={{ ...baseProps.session, twoFactorEnabled }}
+          onAccountDeleted={onAccountDeleted}
+        />
       );
     }
 
@@ -1013,6 +1017,161 @@ describe('Dashboard page smoke tests', () => {
       await expectMessageOnPage(expiryMessage);
       expect(handleApiError).toHaveBeenCalledWith(expired);
       expect(screen.queryByText('Not authenticated')).toBeNull();
+    });
+
+    it('shows retry guidance beside the export action and clears it on retry', async () => {
+      renderAccount();
+      const download = screen.getAllByRole('button', {
+        name: 'Export my data',
+      })[0];
+      const message = 'Too many requests. Try again in 30 seconds.';
+      const data = new Blob([JSON.stringify({ error: message })], {
+        type: 'application/json',
+      });
+      // jsdom lacks Blob.text() on some supported versions.
+      if (!data.text)
+        data.text = async () => JSON.stringify({ error: message });
+      apiGetMock.mockRejectedValueOnce({ response: { status: 429, data } });
+      fireEvent.click(download);
+      const hint = await screen.findByText(message);
+      expect(download.parentElement).toContainElement(hint);
+
+      apiGetMock.mockResolvedValueOnce({ data: new Blob(['{}']) });
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, 'click')
+        .mockImplementation(() => {});
+      const create = vi.fn(() => 'blob:export');
+      const revoke = vi.fn();
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL = create;
+          static revokeObjectURL = revoke;
+        }
+      );
+      try {
+        fireEvent.click(download);
+        await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+        expect(revoke).toHaveBeenCalledWith('blob:export');
+        expect(screen.queryByText(message)).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('gives a safe retry interval for a non-JSON rate limit response', async () => {
+      renderAccount();
+      apiGetMock.mockRejectedValueOnce({
+        response: {
+          status: 429,
+          headers: { 'retry-after': '15' },
+          data: new Blob(['upstream details'], { type: 'text/html' }),
+        },
+      });
+      fireEvent.click(
+        screen.getAllByRole('button', { name: 'Export my data' })[0]
+      );
+      expect(
+        await screen.findByText('Try exporting again in 15 seconds.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/upstream details/)).toBeNull();
+    });
+
+    it('distinguishes a saved password from a failed update', async () => {
+      renderAccount();
+      apiPostMock.mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: {
+            code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED',
+            error: 'internal provider detail',
+          },
+        },
+      });
+      const submit = screen.getByRole('button', { name: 'Update password' });
+      fireEvent.submit(submit.closest('form'));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
+      expect(screen.queryByText(/internal provider detail/)).toBeNull();
+      expect(
+        screen.queryByPlaceholderText('Enter current password')
+      ).toBeNull();
+      expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute(
+        'href',
+        expect.stringMatching(/^\/login(?:\?|$)/)
+      );
+    });
+
+    it('does not treat an ordinary password error as a saved change', async () => {
+      renderAccount();
+      const submit = screen.getByRole('button', { name: 'Update password' });
+      apiPostMock.mockRejectedValueOnce({
+        response: { status: 500, data: { error: 'internal failure' } },
+      });
+      fireEvent.submit(submit.closest('form'));
+      expect(
+        await screen.findByText('Failed to change password')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/internal failure/)).toBeNull();
+    });
+
+    it('reports a setup failure without disclosing the server error', async () => {
+      renderAccount();
+      apiPostMock.mockRejectedValueOnce({
+        response: { status: 500, data: { error: 'private setup detail' } },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Set up 2FA' }));
+      expect(
+        await screen.findByText('Failed to start 2FA setup')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/private setup detail/)).toBeNull();
+    });
+
+    it('explains a saved two-factor change when setup confirmation ends the session', async () => {
+      renderAccount();
+      apiPostMock.mockResolvedValueOnce({ data: {} }).mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED' },
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Set up 2FA' }));
+      const code = await screen.findByPlaceholderText('Enter 6-digit code');
+      fireEvent.change(code, { target: { value: '123456' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm & Enable' }));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
+    });
+
+    it('distinguishes a saved two-factor disable from a failed request', async () => {
+      renderAccount(true);
+      apiPostMock.mockRejectedValueOnce({
+        response: {
+          status: 500,
+          data: { code: 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED' },
+        },
+      });
+      fireEvent.change(
+        screen.getByPlaceholderText('Enter your current password'),
+        {
+          target: { value: 'fixture' },
+        }
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Disable 2FA' }));
+      expect(
+        await screen.findByText('Your change was saved. Please log in again.')
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Update password' })
+      ).toBeNull();
     });
 
     it('uses the same expiry handler for a data export', async () => {

@@ -26,6 +26,19 @@ vi.mock('../../src/utils/analytics.js', () => ({
 // AlertPreferences.jsx call site (handleTestWebhook / handleTestWebhookDraft).
 // handleApiError() must suppress its own toast for the test-webhook endpoint
 // so only the call site's contextual toast is shown.
+describe('Account error messages', () => {
+  it('keeps a single terminal period in a complete account message', async () => {
+    showErrorMock.mockClear();
+    const { handleApiError } = await import('../../src/utils/apiClient.js');
+    const message = 'Your session has expired. Please log in again.';
+    handleApiError({
+      config: { url: '/api/account/export' },
+      response: { status: 400, data: { error: message } },
+    });
+    expect(showErrorMock.mock.calls[0][0]).toBe(message);
+  });
+});
+
 describe('handleApiError - webhook test endpoint toast suppression', () => {
   beforeEach(() => {
     showErrorMock.mockClear();
