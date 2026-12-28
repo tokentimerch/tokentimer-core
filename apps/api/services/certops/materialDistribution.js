@@ -151,13 +151,29 @@ async function allocateMaterialVersion({ client, workspaceId, groupId, job }) {
     group.managed_certificate_id !== job.subject_id || !["issue", "renew"].includes(job.operation)) fail("CERTOPS_PUBLICATION_INTENT_MISMATCH");
   // Group lock serializes competing issuers; a pending publication never
   // authorizes a fresh ACME order merely because a report was lost.
-  const pending = await client.query(`SELECT id FROM certops_material_versions
-    WHERE workspace_id=$1 AND group_id=$2 AND state IN ('allocated','staged','orphaned_unknown_effect')
-      AND publishing_job_id<>$3`, [workspaceId, groupId, job.id]);
-  if (pending.rowCount) fail("CERTOPS_PUBLICATION_UNRESOLVED");
+  if (await hasUnresolvedPublication({ client, workspaceId, groupId, excludingJobId: job.id })) {
+    fail("CERTOPS_PUBLICATION_UNRESOLVED");
+  }
   await client.query(`INSERT INTO certops_material_versions(id,workspace_id,group_id,management_period_id,
     publishing_job_id,profile_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (workspace_id,publishing_job_id) DO NOTHING`,
   [intent.materialVersionId, workspaceId, groupId, intent.managementPeriodId, job.id, intent.profileRevision]);
+}
+
+async function hasUnresolvedPublication({
+  client, workspaceId, groupId, excludingJobId = null, ignoreExpiredOperatorApprovals = false,
+}) {
+  const pending = await client.query(`SELECT v.id FROM certops_material_versions v
+    WHERE v.workspace_id=$1 AND v.group_id=$2 AND v.state IN ('allocated','staged','orphaned_unknown_effect')
+      AND ($3::uuid IS NULL OR v.publishing_job_id<>$3::uuid)
+      AND (NOT $4::boolean OR NOT (v.state='allocated' AND v.publishing_claim_id IS NULL AND EXISTS (
+        SELECT 1 FROM certificate_jobs j
+        JOIN operator_action_requests r ON r.workspace_id=j.workspace_id AND r.job_id=j.id
+        WHERE j.workspace_id=v.workspace_id AND j.id=v.publishing_job_id AND j.status='pending_approval'
+          AND j.attempt_count=0 AND j.claim_id IS NULL AND j.claimed_by_agent_id IS NULL AND j.started_at IS NULL
+          AND j.lease_expires_at IS NULL AND j.lease_renewed_at IS NULL
+          AND r.state_override IS NULL AND r.approval_expires_at <= NOW()
+      ))) LIMIT 1`, [workspaceId, groupId, excludingJobId, ignoreExpiredOperatorApprovals]);
+  return pending.rowCount > 0;
 }
 
 // Called only inside the existing claim/nonce/result transaction, while its
@@ -457,5 +473,5 @@ async function consumerMatrix({ client, workspaceId, groupId, groupIds }) {
   }));
 }
 
-module.exports = { validateDistributionContract, normalizeDistributionId, hashIntent, enqueueDistributionEvent, buildRolloutIntent, lockGroup, resolveDistributionJobDefaults, createGroupForSource, allocateMaterialVersion,
+module.exports = { validateDistributionContract, normalizeDistributionId, hashIntent, enqueueDistributionEvent, buildRolloutIntent, lockGroup, resolveDistributionJobDefaults, createGroupForSource, allocateMaterialVersion, hasUnresolvedPublication,
   acceptPublicationReceipt, createRolloutSnapshot, acceptDeploymentReceipt, consumerMatrix, assertDeployableVersion, publicFailureCode };

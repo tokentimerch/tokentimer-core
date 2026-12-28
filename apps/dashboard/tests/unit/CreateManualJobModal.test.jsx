@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { iisRenewalDestination } from '../../src/components/certops/certopsRenewalApi.js';
 import { ChakraProvider } from '@chakra-ui/react';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
+import apiClient from '../../src/utils/apiClient.js';
 
 import CreateManualJobModal from '../../src/components/certops/CreateManualJobModal.jsx';
 
@@ -138,23 +139,118 @@ beforeEach(() => {
 });
 
 describe('no-op simulation', () => {
-  it('confirms a workspace-gated manual job with one explicit submission in solo mode', async () => {
+  it('preserves only an explicit boolean solo confirmation on the create wire', async () => {
+    const { createJob } = await vi.importActual(
+      '../../src/components/certops/certopsJobsApi.js'
+    );
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: {} });
+    try {
+      for (const soloConfirm of [true, false, 'true', undefined]) {
+        await createJob('ws-1', { operation: 'noop', soloConfirm });
+      }
+      expect(post.mock.calls.map(([, body]) => body)).toEqual([
+        { operation: 'noop', soloConfirm: true },
+        { operation: 'noop' },
+        { operation: 'noop' },
+        { operation: 'noop' },
+      ]);
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it('sends an explicit solo confirmation in the create POST when the workspace is eligible', async () => {
     useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
-      certOpsRequireApprovalAlways: true,
+      certOpsRequireApprovalAlways: false,
       jobApprovalMode: 'solo_confirmation',
     });
-    createJobMock.mockResolvedValue({ job: { id: 'job-1', status: 'pending' } });
+    const { createJob } = await vi.importActual(
+      '../../src/components/certops/certopsJobsApi.js'
+    );
+    createJobMock.mockImplementation(createJob);
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { job: { id: 'job-1', status: 'pending' } },
+    });
+    try {
+      renderModal();
+      selectOperation('noop');
+      expect(post).not.toHaveBeenCalled();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Confirm and create job' })
+      );
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+      expect(post.mock.calls[0].slice(0, 2)).toEqual([
+        '/api/v1/workspaces/ws-1/certops/jobs',
+        { operation: 'noop', soloConfirm: true },
+      ]);
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      certOpsRequireApprovalAlways: true,
+      jobApprovalMode: 'solo_confirmation',
+    },
+    { certOpsRequireApprovalAlways: false, jobApprovalMode: 'independent' },
+  ])(
+    'keeps the create POST independent under $jobApprovalMode with workspace approval $certOpsRequireApprovalAlways',
+    async settings => {
+      useCertOpsWorkspaceKillSwitchMock.mockReturnValue(settings);
+      const { createJob } = await vi.importActual(
+        '../../src/components/certops/certopsJobsApi.js'
+      );
+      createJobMock.mockImplementation(createJob);
+      const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
+        data: { job: { id: 'job-1', status: 'pending_approval' } },
+      });
+      try {
+        renderModal();
+        selectOperation('noop');
+        expect(
+          screen.queryByRole('button', { name: 'Confirm and create job' })
+        ).not.toBeInTheDocument();
+        expect(post).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
+        await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+        expect(post.mock.calls[0].slice(0, 2)).toEqual([
+          '/api/v1/workspaces/ws-1/certops/jobs',
+          settings.certOpsRequireApprovalAlways
+            ? { operation: 'noop', requiresApproval: true }
+            : { operation: 'noop' },
+        ]);
+      } finally {
+        post.mockRestore();
+      }
+    }
+  );
+
+  it('keeps a manually selected approval requirement in an otherwise solo workspace', async () => {
+    useCertOpsWorkspaceKillSwitchMock.mockReturnValue({
+      certOpsRequireApprovalAlways: false,
+      jobApprovalMode: 'solo_confirmation',
+    });
+    createJobMock.mockResolvedValue({
+      job: { id: 'job-1', status: 'pending_approval' },
+    });
     renderModal();
     selectOperation('noop');
-
-    expect(createJobMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm and create job' }));
-
+    expect(
+      screen.getByRole('button', { name: 'Confirm and create job' })
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByLabelText('Require approval before this job can run')
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Confirm and create job' })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create job' }));
     await waitFor(() =>
-      expect(createJobMock).toHaveBeenCalledWith(
-        'ws-1',
-        expect.objectContaining({ operation: 'noop', soloConfirm: true })
-      )
+      expect(createJobMock).toHaveBeenCalledWith('ws-1', {
+        operation: 'noop',
+        requiresApproval: true,
+      })
     );
   });
 
@@ -571,6 +667,93 @@ describe('CreateManualJobModal renew payload fields', () => {
     submit();
     await waitFor(() => expect(createJobMock).toHaveBeenCalledTimes(3));
     expect(createJobMock.mock.calls[2][1].idempotencyKey).not.toBe(firstKey);
+  });
+});
+
+describe('renewal admission feedback', () => {
+  const certificateId = 'af0a812e-3557-4694-b294-63e6e83f24c8';
+  const otherCertificateId = 'b10a812e-3557-4694-b294-63e6e83f24c9';
+  const jobId = '15c5eb77-fca7-427e-bf37-640c788223ee';
+
+  function selectCertificate(id) {
+    fireEvent.change(screen.getByLabelText(/^Subject ID/), {
+      target: { value: id },
+    });
+  }
+
+  beforeEach(() => {
+    getCertificateMock.mockImplementation((_workspace, id) =>
+      Promise.resolve({
+        certificate: { id, renewalPathState: 'unavailable' },
+      })
+    );
+    renderModal();
+    selectOperation('renew');
+    fireEvent.change(screen.getByLabelText(/^Subject type/), {
+      target: { value: 'managed_certificate' },
+    });
+    selectCertificate(certificateId);
+  });
+
+  it('allows a renewal to queue without approval while no eligible agent is available', async () => {
+    createJobMock.mockResolvedValue({ job: { id: jobId, status: 'pending' } });
+    expect(
+      await screen.findByText(/No eligible agent is currently available/)
+    ).toBeInTheDocument();
+    const create = screen.getByRole('button', { name: 'Create job' });
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    expect(await screen.findByText('Agent output')).toBeInTheDocument();
+    expect(createJobMock).toHaveBeenCalledWith('ws-1', {
+      operation: 'renew',
+      subjectType: 'managed_certificate',
+      subjectId: certificateId,
+      idempotencyKey: expect.any(String),
+    });
+  });
+
+  it('blocks a duplicate renewal and clears its job reference for another certificate', async () => {
+    createJobMock.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { code: 'CERTOPS_RENEWAL_ALREADY_IN_PROGRESS', jobId },
+      },
+    });
+    await screen.findByText(/No eligible agent is currently available/);
+    const create = screen.getByRole('button', { name: 'Create job' });
+    fireEvent.click(create);
+    expect(await screen.findByText('Renewal blocked')).toBeInTheDocument();
+    expect(screen.getByText(jobId)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No eligible agent is currently available/)
+    ).not.toBeInTheDocument();
+    expect(create).toBeDisabled();
+    fireEvent.click(create);
+    expect(createJobMock).toHaveBeenCalledTimes(1);
+
+    selectCertificate(otherCertificateId);
+    expect(
+      await screen.findByText(/No eligible agent is currently available/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(jobId)).not.toBeInTheDocument();
+    expect(create).toBeEnabled();
+  });
+
+  it('shows a blocking publication conflict without a job ID when the API sends none', async () => {
+    createJobMock.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { code: 'CERTOPS_PUBLICATION_UNRESOLVED' },
+      },
+    });
+    await screen.findByText(/No eligible agent is currently available/);
+    const create = screen.getByRole('button', { name: 'Create job' });
+    fireEvent.click(create);
+    expect(
+      await screen.findByText(/Resolve the previous publication/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Existing job ID/)).not.toBeInTheDocument();
+    expect(create).toBeDisabled();
   });
 });
 
@@ -1137,6 +1320,35 @@ describe('renewal review', () => {
       assignedAgentId: 'agent-1',
     });
     expect(createJobMock.mock.calls[0][1].payload).toBeUndefined();
+  });
+
+  it('keeps a matching offline deployment agent selectable for queued renewal', async () => {
+    useCertOpsAgentsMock.mockReturnValue({
+      agents: [{ id: 'agent-1', name: 'web-host', status: 'offline' }],
+    });
+    getCertificateMock.mockResolvedValue({
+      certificate: { ...registration, renewalPathState: 'unavailable' },
+    });
+    createJobMock.mockResolvedValue({
+      job: { id: 'job-1', status: 'pending' },
+    });
+    renderModal({ renewalTarget: registration });
+    expect(
+      await screen.findByText(/No eligible agent is currently available/)
+    ).toBeInTheDocument();
+    const create = screen.getByRole('button', { name: 'Create job' });
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(createJobMock).toHaveBeenCalledWith('ws-1', {
+        operation: 'renew',
+        subjectId: registration.id,
+        subjectType: 'managed_certificate',
+        assignedAgentId: 'agent-1',
+        idempotencyKey: expect.any(String),
+      })
+    );
+    expect(await screen.findByText('Agent output')).toBeInTheDocument();
   });
   it.each([false, true])(
     'reviews the IIS binding and blocks a changed port (%s)',
