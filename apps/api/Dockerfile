@@ -56,10 +56,12 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 COPY --chown=nodejs:nodejs packages ./packages
 COPY --chown=nodejs:nodejs apps/api ./apps/api
+COPY --chown=nodejs:nodejs apps/worker/package.json ./apps/worker/
+COPY --chown=nodejs:nodejs apps/worker/src ./apps/worker/src
 
 ENV NODE_ENV=production
 
-RUN pnpm install --prod --frozen-lockfile --filter @tokentimer/api... && \
+RUN pnpm install --prod --frozen-lockfile --filter @tokentimer/api... --filter @tokentimer/worker... && \
     (pnpm audit --audit-level=high || true)
 
 WORKDIR /app/apps/api

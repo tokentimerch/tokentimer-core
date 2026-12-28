@@ -126,6 +126,13 @@ function bootWorker(image) {
 
 function bootApi(image) {
   assertImageRef(image);
+  const executor = runContainer(image, [
+    "--entrypoint", "node", image, "--input-type=module", "-e",
+    "import assert from 'node:assert/strict'; import { runRequestedAutoSync } from './apps/worker/src/auto-sync-worker.js'; assert.equal(typeof runRequestedAutoSync, 'function');",
+  ]);
+  if (executor.result.status !== 0 || executor.result.error) {
+    fail(`API image cannot load the auto-sync executor in ${image}`);
+  }
   console.log(`boot-published-images: api ${image} apps/api/index.js`);
   const { result, output } = runContainer(
     image,

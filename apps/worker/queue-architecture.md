@@ -98,6 +98,10 @@ the Helm CronJob schedules.
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
+The API starts **Sync now** requests in the background through the same executor.
+The scheduled Auto Sync worker also handles saved requests that have yet to start
+and recovers runs with expired leases.
+
 The scheduler checks at the start of each hour by default. Each workspace chooses a delivery day
 in **Alert Preferences** (Monday by default). The weekday and weekly
 deduplication use the scheduler timezone: `TZ` for Compose or

@@ -148,6 +148,7 @@ deploy/helm/README.md#pause-topology-and-operations
 deploy/helm/README.md#prerequisites
 deploy/helm/README.md#private-registry
 deploy/helm/README.md#quick-start
+deploy/helm/README.md#rotate-an-existing-secret
 deploy/helm/README.md#secrets-management
 deploy/helm/README.md#security
 deploy/helm/README.md#sso-keyring
@@ -211,6 +212,7 @@ docs/AUTO_SYNC.md#gitlab-pat-owner-labels
 docs/AUTO_SYNC.md#import-assets-and-keep-them-current
 docs/AUTO_SYNC.md#new-inventory-metrics
 docs/AUTO_SYNC.md#optional-configuration-and-asset-labels
+docs/AUTO_SYNC.md#run-a-sync-now
 docs/AUTO_SYNC.md#safely-split-a-saved-entra-connection
 docs/AUTO_SYNC.md#separate-entra-managed-identities
 docs/AUTO_SYNC.md#verify-an-update

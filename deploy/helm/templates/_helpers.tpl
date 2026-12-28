@@ -187,6 +187,9 @@ Rendered ConfigMap data keys only (stable input for checksum/config).
 NODE_ENV: {{ .Values.config.nodeEnv | default "production" | quote }}
 APP_URL: {{ .Values.config.baseUrl | quote }}
 API_URL: {{ .Values.config.apiUrl | default .Values.config.baseUrl | quote }}
+AUTO_SYNC_MAX_ITEMS: {{ .Values.worker.env.AUTO_SYNC_MAX_ITEMS | default "" | quote }}
+AUTO_SYNC_CRITICAL_THRESHOLD: {{ .Values.worker.operationalNotifications.autoSyncCriticalThreshold | quote }}
+OP_NOTIFICATION_EMAIL_DAILY_CAP: {{ .Values.worker.operationalNotifications.emailDailyCap | quote }}
 {{- if ne .Values.config.trustProxyHops nil }}
 TRUST_PROXY_HOPS: {{ .Values.config.trustProxyHops | quote }}
 {{- else }}
