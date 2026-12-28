@@ -44,6 +44,7 @@ import {
   Tr,
   VStack,
   useBreakpointValue,
+  useToast,
 } from '@chakra-ui/react';
 import {
   FiAlertTriangle,
@@ -54,12 +55,12 @@ import {
   FiRefreshCw,
   FiTrash2,
 } from 'react-icons/fi';
-import toast from 'react-hot-toast';
 import apiClient, {
   getRequestReference,
   showSuccessMessage,
 } from '../utils/apiClient';
 import { logger } from '../utils/logger.js';
+import { showError, showSuccess } from '../utils/toast.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { useIsSystemAdmin } from '../utils/SessionContext.js';
 import {
@@ -73,6 +74,7 @@ import {
   DashboardModalTitle,
   useDashboardModalProps,
 } from './DashboardModalFrame.jsx';
+import { DashboardSortButton } from './DashboardPrimitives.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme.js';
 import ContactGroupCheckboxGroup from './ContactGroupCheckboxGroup.jsx';
 import { canonicalContactGroupFields } from '../utils/contactGroupAssignment.js';
@@ -236,6 +238,8 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const [domainContactGroupIds, setDomainContactGroupIds] = useState([]);
   const [addingDomain, setAddingDomain] = useState(false);
   const [domains, setDomains] = useState([]);
+  const lastCheckNotice = useRef(null);
+  const { close: closeToast } = useToast();
   const [domainsLoading, setDomainsLoading] = useState(false);
   const [checkingDomain, setCheckingDomain] = useState(null);
   const [domainListSort, setDomainListSort] = useState({
@@ -388,13 +392,26 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
     }));
   };
 
-  const renderDomainSortArrow = key => (
-    <Text fontSize='xs' opacity={domainListSort.key === key ? 1 : 0.3}>
-      {domainListSort.key === key && domainListSort.direction === 'desc'
-        ? '↓'
-        : '↑'}
-    </Text>
-  );
+  const renderDomainSortHeader = (key, label) => {
+    const active = domainListSort.key === key;
+    const direction = active ? domainListSort.direction : undefined;
+    const order = direction === 'asc' ? 'ascending' : 'descending';
+    return (
+      <Th
+        w={key === 'az' ? '28%' : undefined}
+        minW={key === 'az' ? 48 : undefined}
+        whiteSpace='nowrap'
+        aria-sort={active ? order : undefined}
+      >
+        <DashboardSortButton
+          compact
+          label={label}
+          direction={direction}
+          onClick={() => handleDomainListSort(key)}
+        />
+      </Th>
+    );
+  };
 
   useEffect(() => {
     if (isOpen && ctxWorkspaceId) loadDomains();
@@ -453,7 +470,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
     } catch (e) {
       const msg = e?.response?.data?.error || 'Failed to add endpoint';
       logger.error('Endpoint add failed:', msg);
-      toast.error(msg);
+      showError(msg);
     } finally {
       setAddingDomain(false);
     }
@@ -468,7 +485,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       loadDomains();
       window.dispatchEvent(new CustomEvent('tt:tokens-updated'));
     } catch (e) {
-      toast.error(
+      showError(
         e?.response?.data?.error || 'Failed to delete endpoint monitor'
       );
     }
@@ -476,7 +493,15 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
 
   const handleCheckDomain = async (domainId, event) => {
     event?.preventDefault?.();
+    const fromKeyboard = event?.detail === 0;
     event?.currentTarget?.blur?.();
+    const report = (notify, message) => {
+      const previous = lastCheckNotice.current;
+      if (previous?.domainId === domainId && previous.id != null) {
+        closeToast(previous.id);
+      }
+      lastCheckNotice.current = { domainId, id: notify(message) };
+    };
     const modalBody = document.querySelector(
       '[data-endpoint-ssl-modal-body="true"]'
     );
@@ -489,9 +514,10 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       const { data } = res;
       const reference = getRequestReference(res.headers);
       if (data.status === 'healthy') {
-        showSuccessMessage(`Healthy (${data.responseMs}ms)`);
+        report(showSuccess, `Healthy (${data.responseMs}ms)`);
       } else {
-        toast.error(
+        report(
+          showError,
           [
             data.statusCode
               ? `Endpoint returned HTTP ${data.statusCode}.`
@@ -507,6 +533,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       if (modalBody && typeof previousScrollTop === 'number') {
         window.requestAnimationFrame(() => {
           modalBody.scrollTop = previousScrollTop;
+          if (fromKeyboard && modalBody.isConnected) {
+            const buttons = modalBody.querySelectorAll('[data-check-monitor]');
+            Array.from(buttons)
+              .find(button => button.dataset.checkMonitor === String(domainId))
+              ?.focus({ preventScroll: true });
+          }
         });
       }
     } catch (e) {
@@ -528,7 +560,8 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
               : domain
           )
         );
-        toast.error(
+        report(
+          showError,
           [
             'Health check blocked by outbound policy.',
             isSystemAdmin
@@ -541,7 +574,8 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         );
         return;
       }
-      toast.error(
+      report(
+        showError,
         [
           `${e?.response?.data?.error || 'Health check failed'}.`,
           reference
@@ -616,7 +650,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         );
       });
       items.length === 0
-        ? toast.error('No subdomains found for this domain.')
+        ? showError('No subdomains found for this domain.')
         : showSuccessMessage(
             `Found ${items.length} subdomain${items.length === 1 ? '' : 's'}.`
           );
@@ -628,7 +662,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         code === 'DOMAIN_CHECKER_RATE_LIMITED' && Number.isFinite(retryAfter)
           ? `Rate limited. Try again in about ${retryAfter}s.`
           : e?.response?.data?.error;
-      toast.error(
+      showError(
         base ||
           'Domain checker lookup failed. Discovery tools may be slow or unavailable.'
       );
@@ -891,12 +925,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
           applyImportReport(mergedImported.length, mergedSkipped, {
             importedLowerBound: false,
           });
-          toast.error(
+          showError(
             chunkError?.response?.data?.error || 'Failed to import SSL tokens'
           );
         } else {
           setDomainCheckerImportReport(null);
-          toast.error(
+          showError(
             chunkError?.response?.data?.error || 'Failed to import SSL tokens'
           );
         }
@@ -947,7 +981,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
           await refreshAfterDomainCheckerImport();
         }
         if (hadNoResponseChunk) {
-          toast.error(
+          showError(
             `One or more import batches lost the response before completion. At least ${imported} token(s) are confirmed from completed batches; additional tokens may have been imported in interrupted batches. Refresh the list to verify the final total.`
           );
         }
@@ -955,7 +989,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
     } catch (e) {
       setDomainCheckerImportReport(null);
       const noResponse = !e?.response;
-      toast.error(
+      showError(
         noResponse
           ? 'Connection closed before the response finished. Some tokens may already be imported; refresh the list before retrying.'
           : e?.response?.data?.error || 'Failed to import SSL tokens'
@@ -1158,6 +1192,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     size='xs'
                                     icon={<FiRefreshCw />}
                                     aria-label='Check now'
+                                    data-check-monitor={d.id}
                                     aria-describedby={
                                       isManualCheckBlocked(d)
                                         ? `endpoint-outbound-policy-${d.id}`
@@ -1232,58 +1267,22 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                         borderColor={border}
                         overflow='auto'
                       >
-                        <Table size='sm' variant='simple' tableLayout='fixed'>
+                        <Table size='sm' variant='simple'>
                           <Thead>
                             <Tr>
-                              <Th
-                                w='28%'
-                                cursor='pointer'
-                                userSelect='none'
-                                onClick={() => handleDomainListSort('az')}
-                              >
-                                <HStack spacing={1} justify='space-between'>
-                                  <Text>Endpoint</Text>
-                                  {renderDomainSortArrow('az')}
-                                </HStack>
+                              {renderDomainSortHeader('az', 'Endpoint')}
+                              {renderDomainSortHeader('expiration', 'SSL')}
+                              {renderDomainSortHeader('health', 'Health')}
+                              <Th whiteSpace='nowrap' textTransform='none'>
+                                Response
                               </Th>
-                              <Th
-                                whiteSpace='nowrap'
-                                cursor='pointer'
-                                userSelect='none'
-                                onClick={() =>
-                                  handleDomainListSort('expiration')
-                                }
-                              >
-                                <HStack spacing={1} justify='space-between'>
-                                  <Text>SSL</Text>
-                                  {renderDomainSortArrow('expiration')}
-                                </HStack>
+                              <Th whiteSpace='nowrap' textTransform='none'>
+                                Last check
                               </Th>
-                              <Th
-                                whiteSpace='nowrap'
-                                cursor='pointer'
-                                userSelect='none'
-                                onClick={() => handleDomainListSort('health')}
-                              >
-                                <HStack spacing={1} justify='space-between'>
-                                  <Text>Health</Text>
-                                  {renderDomainSortArrow('health')}
-                                </HStack>
+                              {renderDomainSortHeader('interval', 'Interval')}
+                              <Th whiteSpace='nowrap' textTransform='none'>
+                                Alert after
                               </Th>
-                              <Th whiteSpace='nowrap'>Response</Th>
-                              <Th whiteSpace='nowrap'>Last Check</Th>
-                              <Th
-                                whiteSpace='nowrap'
-                                cursor='pointer'
-                                userSelect='none'
-                                onClick={() => handleDomainListSort('interval')}
-                              >
-                                <HStack spacing={1} justify='space-between'>
-                                  <Text>Interval</Text>
-                                  {renderDomainSortArrow('interval')}
-                                </HStack>
-                              </Th>
-                              <Th whiteSpace='nowrap'>Alert after</Th>
                               <Th
                                 textAlign='right'
                                 whiteSpace='nowrap'
@@ -1405,6 +1404,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                         size='xs'
                                         icon={<FiRefreshCw />}
                                         aria-label='Check now'
+                                        data-check-monitor={d.id}
                                         aria-describedby={
                                           isManualCheckBlocked(d)
                                             ? `endpoint-outbound-policy-${d.id}`

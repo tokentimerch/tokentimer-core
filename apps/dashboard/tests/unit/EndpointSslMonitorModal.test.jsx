@@ -1,5 +1,11 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import EndpointSslMonitorModal from '../../src/components/EndpointSslMonitorModal.jsx';
@@ -41,7 +47,10 @@ vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsIsWorkspaceAdmin: isWorkspaceAdmin,
 }));
 
-vi.mock('react-hot-toast', () => ({ default: { error: toastError } }));
+vi.mock('../../src/utils/toast.js', () => ({
+  showError: toastError,
+  showSuccess: showSuccessMessage,
+}));
 
 beforeEach(() => {
   toastError.mockClear();
@@ -83,6 +92,21 @@ function renderMonitor(overrides, props, session = null) {
     </ChakraProvider>
   );
 }
+
+it('exposes the active endpoint sort and its direction to the keyboard', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  const sort = await screen.findByRole('button', { name: 'Sort by SSL' });
+  expect(
+    screen.getByRole('button', { name: 'Sort by Endpoint' }).closest('th')
+  ).toHaveAttribute('aria-sort', 'ascending');
+  sort.focus();
+  fireEvent.click(sort);
+  expect(sort.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+  fireEvent.click(sort);
+  expect(sort.closest('th')).toHaveAttribute('aria-sort', 'descending');
+  expect(sort).toHaveFocus();
+});
 
 function expectHealthVisible(visible) {
   for (const value of ['healthy', '145ms']) {
