@@ -1,5 +1,6 @@
 "use strict";
 
+const { queryActiveRenewalFixture } = require("../helpers/active-renewal-fixture");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -49,6 +50,8 @@ function createMemoryClient() {
     async query(sql, params = []) {
       const normalizedSql = sql.replace(/\s+/g, " ");
       queryLog.push({ sql: normalizedSql, params });
+      const activeRenewal = queryActiveRenewalFixture(normalizedSql, params, jobs);
+      if (activeRenewal) return activeRenewal;
 
       if (
         normalizedSql.includes("FROM workspaces") &&

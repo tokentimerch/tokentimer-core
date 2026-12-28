@@ -3,6 +3,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { queryActiveRenewalFixture } = require("../helpers/active-renewal-fixture");
 
 const {
   CERTOPS_JOB_LOG_EVENT_TYPE_INVALID,
@@ -137,6 +138,8 @@ function createMemoryClient(options = {}) {
     },
     async query(sql, params = []) {
       const normalizedSql = sql.replace(/\s+/g, " ");
+      const activeRenewal = queryActiveRenewalFixture(normalizedSql, params, jobs);
+      if (activeRenewal) return activeRenewal;
 
       if (
         normalizedSql.includes("FROM workspaces") &&
@@ -2185,7 +2188,7 @@ describe("CertOps jobs service", () => {
       workspaceId: WORKSPACE_A,
       operation: "renew",
       subjectType: "managed_certificate",
-      subjectId: "cert-1",
+      subjectId: "cert-enrollment-bound",
       payload: { target: "host/web" },
       enrollmentId: "5f0c2a8e-3b1d-4c6e-9a7f-1e2d3c4b5a69",
     });
@@ -2267,6 +2270,30 @@ describe("CertOps jobs service", () => {
         error?.code === CERTOPS_ADCS_RENEWAL_NOT_MANUAL &&
         /Open Renewals/.test(error.message),
     );
+  });
+
+  it("returns the active job for a duplicate renewal and allows a replacement after it ends", async () => {
+    const client = createMemoryClient();
+    const renewal = {
+      client,
+      workspaceId: WORKSPACE_A,
+      operation: "renew",
+      subjectType: "managed_certificate",
+      subjectId: "cert-duplicate-fixture",
+    };
+    const first = await createCertificateJob(renewal);
+    await assert.rejects(
+      createCertificateJob({ ...renewal, subjectId: "CERT-DUPLICATE-FIXTURE" }),
+      { code: "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS", jobId: first.id },
+    );
+    await updateCertificateJobStatus({
+      client,
+      workspaceId: WORKSPACE_A,
+      jobId: first.id,
+      status: "cancelled",
+    });
+    const replacement = await createCertificateJob(renewal);
+    assert.notEqual(replacement.id, first.id);
   });
 
   it("enforces per-CA renew capacity across sequential creators for the same CA", async () => {
@@ -2686,6 +2713,8 @@ describe("CertOps jobs service - managed certificate ownership guard", () => {
       jobs,
       async query(sql, params = []) {
         const normalizedSql = sql.replace(/\s+/g, " ");
+        const activeRenewal = queryActiveRenewalFixture(normalizedSql, params, jobs);
+        if (activeRenewal) return activeRenewal;
 
         if (
           normalizedSql.includes("FROM workspaces") &&
@@ -3158,6 +3187,8 @@ describe("CertOps jobs service - manualRenewalJobCreator (canonical manual/bulk 
       jobs,
       async query(sql, params = []) {
         const normalizedSql = sql.replace(/\s+/g, " ");
+        const activeRenewal = queryActiveRenewalFixture(normalizedSql, params, jobs);
+        if (activeRenewal) return activeRenewal;
 
         if (
           normalizedSql.includes("FROM workspaces") &&
