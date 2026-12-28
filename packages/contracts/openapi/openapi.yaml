@@ -4992,21 +4992,40 @@ paths:
       summary: Delete authenticated account
       operationId: deleteAccount
       description: |
-        Deletes the account. Workspaces created by the caller are deleted automatically
-        if the caller is their only member.
-        If the caller is the only administrator of other workspaces, review the list in
-        ONLY_ADMIN before retrying. Cancel to keep those workspaces and their data.
-        Granting system administrator access does not transfer workspace ownership.
+        Deletes your account and any workspace you created where you are the only member.
+        This disconnects your assistants and cancels their unstarted jobs.
+        If you receive ONLY_ADMIN, review the listed workspaces. Cancel to keep their
+        data. System administrator access does not transfer workspace ownership.
       parameters:
+        - $ref: "#/components/parameters/CsrfTokenHeader"
         - in: query
           name: force
           description: |
-            Permanently delete all workspaces where the caller is the only administrator,
-            including shared workspaces. Use only after explicit confirmation. The server
-            accepts true, 1 or yes. This cannot bypass LAST_SYSTEM_ADMIN.
+            Permanently delete the confirmed workspaces and their data for all members.
+            Only send true, 1 or yes after explicit confirmation. This cannot bypass LAST_SYSTEM_ADMIN.
           schema:
             type: boolean
             default: false
+        - in: query
+          name: confirmed_workspace_id
+          description: |
+            Required with force. Repeat once per workspace ID listed by ONLY_ADMIN.
+            If confirmation is missing or stale, restart without force and review the new list.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            uniqueItems: true
+            items: { type: string, format: uuid }
+        - in: query
+          name: workspace_confirmation
+          description: |
+            Required with force. Send the value returned by ONLY_ADMIN unchanged.
+            Restart without confirmation if a workspace was renamed or the deletion list changed.
+          schema:
+            type: string
+            pattern: "^[a-f0-9]{64}$"
       responses:
         "200":
           description: Account deletion completed
@@ -5034,6 +5053,8 @@ paths:
         "409":
           description: |
             ONLY_ADMIN lists workspaces that require deletion confirmation.
+            WORKSPACE_CONFIRMATION_CHANGED lists the current workspaces, which may be empty.
+            No account or workspace has been deleted. Review the list before trying again.
             LAST_SYSTEM_ADMIN applies to self-hosted and Enterprise installations.
             Grant system administrator access to another active user before retrying.
           content:
@@ -5041,13 +5062,27 @@ paths:
               schema:
                 oneOf:
                   - type: object
-                    required: [error, code, workspaces]
+                    required: [error, code, workspaces, workspace_confirmation]
                     properties:
                       error: { type: string }
                       code: { type: string, enum: [ONLY_ADMIN] }
+                      workspace_confirmation: { type: string, pattern: "^[a-f0-9]{64}$" }
                       workspaces:
                         type: array
                         minItems: 1
+                        items:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                  - type: object
+                    required: [error, code, workspaces]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [WORKSPACE_CONFIRMATION_CHANGED] }
+                      workspaces:
+                        type: array
                         items:
                           type: object
                           required: [id, name]

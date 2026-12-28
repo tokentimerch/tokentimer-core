@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { pool } = require("../db/database");
 const { logger } = require("../utils/logger");
 const { requireAuth } = require("../middleware/auth");
@@ -12,10 +13,42 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { disableAutomaticOwnerContacts } = require("../services/workspace");
 const { writeAudit } = require("../services/audit");
 const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
+
+function matchesConfirmedWorkspaces(value, workspaces) {
+  const ids = Array.isArray(value) ? value : [value];
+  if (!workspaces.length || ids.length !== workspaces.length) return false;
+  const confirmed = new Set(ids);
+  return confirmed.size === ids.length && workspaces.every(({ id }) => confirmed.has(id));
+}
+
+async function deleteAccountWorkspaces(client, userId, workspaces) {
+  if (workspaces.length === 0) return;
+  const ids = workspaces.map(({ id }) => id);
+  await deleteWorkspaces(client, ids);
+  // The existing helper returns a count. Check the selected, locked rows so the
+  // audit describes each workspace the transaction actually deleted.
+  const remaining = await client.query(
+    "SELECT id FROM workspaces WHERE id = ANY($1::uuid[])",
+    [ids],
+  );
+  const remainingIds = new Set(remaining.rows.map(({ id }) => id));
+  for (const { id, name } of workspaces) {
+    if (remainingIds.has(id)) continue;
+    await writeAudit({
+      client,
+      subjectUserId: userId,
+      action: "WORKSPACE_DELETED",
+      targetType: "workspace",
+      // Keep the system audit event after the workspace is gone.
+      metadata: { workspaceId: id, name, reason: "account_deleted" },
+    });
+  }
+}
 
 router.delete(
   "/api/account",
@@ -61,7 +94,7 @@ router.delete(
           );
           return res.status(409).json({
             error:
-              "You are the last system administrator. Grant system admin to another user before deleting your account.",
+              "You are the last system administrator. In Workspaces → Members → System admin, grant another active user access before deleting your account.",
             code: "LAST_SYSTEM_ADMIN",
           });
         }
@@ -69,7 +102,7 @@ router.delete(
 
       // Lock parents before the grants and connections that workspace deletion
       // cascades to. Include accounts that no longer have a membership.
-      await client.query(
+      const lockedWorkspaces = await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
@@ -89,6 +122,89 @@ router.delete(
             FOR UPDATE OF w`,
         [userId],
       );
+
+      // Parent locks block new memberships. Keep existing roles stable until
+      // confirmation has been checked and the deletion has committed.
+      await client.query(
+        `SELECT workspace_id FROM workspace_memberships
+          WHERE workspace_id = ANY($1::uuid[])
+          ORDER BY workspace_id, user_id FOR UPDATE`,
+        [lockedWorkspaces.rows.map(({ id }) => id)],
+      );
+
+      // Read the complete deletion set under the locks, before revoking access.
+      const soleAdmin = await client.query(
+        `SELECT w.id, w.name
+         FROM workspaces w
+         JOIN workspace_memberships wm
+           ON wm.workspace_id = w.id
+        WHERE wm.user_id = $1
+          AND wm.role = 'admin'
+          AND NOT (
+            w.created_by = $1 AND (SELECT COUNT(*) FROM workspace_memberships x WHERE x.workspace_id = w.id) = 1
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM workspace_memberships wm2
+             WHERE wm2.workspace_id = w.id AND wm2.role = 'admin' AND wm2.user_id <> $1
+          )
+         ORDER BY w.id`,
+        [userId],
+      );
+      const ownedSolo = await client.query(
+        `SELECT w.id, w.name
+           FROM workspaces w
+          WHERE w.created_by = $1
+            AND EXISTS (
+              SELECT 1 FROM workspace_memberships m
+               WHERE m.workspace_id = w.id AND m.user_id = $1
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_memberships m
+               WHERE m.workspace_id = w.id AND m.user_id <> $1
+            )
+         ORDER BY w.id`,
+        [userId],
+      );
+      // Matching IDs alone cannot detect a rename or a new personal workspace.
+      const workspaceConfirmation = crypto
+        .createHash("sha256")
+        .update(JSON.stringify([userId, soleAdmin.rows, ownedSolo.rows.map(({ id }) => id)]))
+        .digest("hex");
+      const force = req.query?.force;
+      const forceParam = typeof force === "string" ? force.toLowerCase() : "";
+      const confirmed = ["1", "true", "yes"].includes(forceParam);
+      const hasConfirmation =
+        (force !== undefined && !["0", "false", "no"].includes(forceParam)) ||
+        req.query?.confirmed_workspace_id !== undefined ||
+        req.query?.workspace_confirmation !== undefined;
+      if (hasConfirmation) {
+        if (
+          !confirmed ||
+          req.query?.workspace_confirmation !== workspaceConfirmation ||
+          !matchesConfirmedWorkspaces(req.query?.confirmed_workspace_id, soleAdmin.rows)
+        ) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            error:
+              "Workspace confirmation is missing or out of date. Start account deletion again to review the current list.",
+            code: "WORKSPACE_CONFIRMATION_CHANGED",
+            workspaces: soleAdmin.rows,
+          });
+        }
+      } else if (soleAdmin.rowCount > 0) {
+        await client.query("ROLLBACK");
+        logger.warn(
+          "Account deletion blocked: user is sole admin of workspaces",
+          { userId, workspaces: soleAdmin.rows },
+        );
+        return res.status(409).json({
+          error:
+            "You are the only admin of one or more workspaces. Cancel account deletion to keep the listed workspaces.",
+          code: "ONLY_ADMIN",
+          workspace_confirmation: workspaceConfirmation,
+          workspaces: soleAdmin.rows,
+        });
+      }
 
       // Settle pending enrollments before collecting active connections. A
       // concurrent redemption that finishes first must be included below.
@@ -142,69 +258,8 @@ router.delete(
         [userId.toString()],
       );
 
-      // Determine if user requested forced deletion (with workspace wipe)
-      const forceParam = String(req.query?.force || "").toLowerCase();
-      const forceDeleteWorkspaces =
-        forceParam === "1" || forceParam === "true" || forceParam === "yes";
-
-      // Check for any workspaces where this user is the sole admin and there are other members
-      const soleAdmin = await client.query(
-        `SELECT w.id, w.name
-         FROM workspaces w
-         JOIN workspace_memberships wm
-           ON wm.workspace_id = w.id
-        WHERE wm.user_id = $1
-          AND wm.role = 'admin'
-          AND NOT (
-            w.created_by = $1 AND (SELECT COUNT(*) FROM workspace_memberships x WHERE x.workspace_id = w.id) = 1
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM workspace_memberships wm2
-             WHERE wm2.workspace_id = w.id AND wm2.role = 'admin' AND wm2.user_id <> $1
-          )`,
-        [userId],
-      );
-      if (soleAdmin.rowCount > 0) {
-        if (forceDeleteWorkspaces) {
-          const ids = (soleAdmin.rows || []).map((r) => r.id).filter(Boolean);
-          if (ids.length > 0) {
-            await deleteWorkspaces(client, ids);
-          }
-        } else {
-          await client.query("ROLLBACK");
-          logger.warn(
-            "Account deletion blocked: user is sole admin of workspaces",
-            { userId, workspaces: soleAdmin.rows },
-          );
-          return res.status(409).json({
-            error:
-              "You are the only admin of one or more workspaces. Transfer admin or delete the workspace(s) first.",
-            code: "ONLY_ADMIN",
-            workspaces: soleAdmin.rows, // [{ id, name }]
-          });
-        }
-      }
-
-      // Delete the workspaces this user created and is the only member of.
-      // A creator may have no membership, so the remaining member can be someone else.
-      const ownedSolo = await client.query(
-        `SELECT w.id
-           FROM workspaces w
-          WHERE w.created_by = $1
-            AND EXISTS (
-              SELECT 1 FROM workspace_memberships m
-               WHERE m.workspace_id = w.id AND m.user_id = $1
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_memberships m
-               WHERE m.workspace_id = w.id AND m.user_id <> $1
-            )`,
-        [userId],
-      );
-      await deleteWorkspaces(
-        client,
-        ownedSolo.rows.map((r) => r.id),
-      );
+      await deleteAccountWorkspaces(client, userId, soleAdmin.rows);
+      await deleteAccountWorkspaces(client, userId, ownedSolo.rows);
 
       // Transfer ownership of remaining workspaces created by this user to their admin (if present).
       // Never pick a manager or viewer: a creator can hold implicit admin access.
@@ -226,12 +281,8 @@ router.delete(
         "SELECT id FROM workspaces WHERE created_by = $1 ORDER BY id",
         [userId],
       );
-      if (withoutAdmin.rowCount > 0) {
-        logger.warn("Account deletion leaves workspaces without an admin", {
-          userId,
-          workspaceIds: withoutAdmin.rows.map((r) => r.id),
-        });
-      }
+
+      await disableAutomaticOwnerContacts(client, { userId, email: lockedUser.email });
 
       const anonEmail = `deleted+${userId}@example.invalid`;
       const dummyHash = await bcrypt.hash(
@@ -326,6 +377,13 @@ router.delete(
       const commit = await client.query("COMMIT");
       if (commit.command !== "COMMIT") {
         throw new Error("Account deletion was rolled back");
+      }
+
+      if (withoutAdmin.rowCount > 0) {
+        logger.warn("Account deletion leaves workspaces without an admin", {
+          userId,
+          workspaceIds: withoutAdmin.rows.map((r) => r.id),
+        });
       }
 
       res.clearCookie(

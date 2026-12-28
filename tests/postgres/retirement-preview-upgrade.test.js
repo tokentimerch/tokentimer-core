@@ -48,6 +48,7 @@ test("retirement preview upgrades through PagerDuty recovery and survives restar
       "workspace_automation_tokens",
       "automation_renewal_requests",
       "system_admin_membership_origin",
+      "workspace_automatic_owner_contact",
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT version,name FROM migrations ORDER BY version")).rows,upgraded);

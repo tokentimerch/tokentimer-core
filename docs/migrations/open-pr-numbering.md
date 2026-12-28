@@ -70,6 +70,7 @@ are reservations, not no-op migrations. They do not install another feature.
 | 143–147 | Reserved | |
 | 148 | system_admin_membership_origin | Record workspace access created by the system admin role |
 | 149 | Reserved | |
+| 150 | workspace_automatic_owner_contact | Record automatic contact provenance for account deletion |
 
 Keep the solo confirmation migration at 134 and the weekly digest day at 136. The runner preserves both reviewed preview orders. Before integrating any later unpublished migration currently numbered 130–135, give it an unused reservation above 149. If a preview already applied that migration at a lower number, qualify that exact ledger and its schema dependencies before changing the canonical reservation.
 

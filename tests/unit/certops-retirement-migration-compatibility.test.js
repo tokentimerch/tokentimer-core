@@ -178,7 +178,7 @@ test("retirement preview retains a recorded Store receipt deadline and appends I
       "certops_acme_store_cancelled", ...(soloApproval ? [soloApproval.name] : []),
       "workspace_weekly_digest_day", "certops_agent_log_disabled_reason", "certops_store_only_connector",
       "certops_identity_restore", "certops_acme_file_issuance_receipts", "workspace_automation_tokens", "automation_renewal_requests",
-      "system_admin_membership_origin"];
+      "system_admin_membership_origin", "workspace_automatic_owner_contact"];
     const expected = [...recorded, ...at(missing, 110 + tail.length)];
     validateMigrationHistory(recorded);
     assert.deepEqual(identities(composeMigrations(migrations, recorded)), expected);
@@ -241,6 +241,7 @@ test("retirement preview with the preflight index retains its ledger when secure
     { version: soloApproval ? 136 : 135, name: "workspace_automation_tokens" },
     { version: soloApproval ? 137 : 136, name: "automation_renewal_requests" },
     { version: soloApproval ? 138 : 137, name: "system_admin_membership_origin" },
+    { version: soloApproval ? 139 : 138, name: "workspace_automatic_owner_contact" },
   ]);
   assert.deepEqual(composeMigrations(registry, after), after);
   const forged = after.map((row) => ({ ...row }));
@@ -279,7 +280,7 @@ test("the applied SSO preview retains 115 on released and retirement-preview his
 function independentAppends(firstVersion) {
   return ledger.filter(({ version }) =>
     (version >= 115 && version <= 126 && version !== 122) ||
-    [129, soloApproval?.version, 136, 137, 138, 139, 140, 141, 142, 148].includes(version))
+    [129, soloApproval?.version, 136, 137, 138, 139, 140, 141, 142, 148, 150].includes(version))
     .map(({ name }, index) => ({ version: firstVersion + index, name }));
 }
 

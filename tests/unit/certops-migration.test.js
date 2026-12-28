@@ -15,7 +15,7 @@ const soloApproval = migrations.some(({ version, name }) =>
 const soloVersions = soloApproval ? [134] : [];
 // Unapplied companion reservations do not create migration rows.
 const companionVersions = [130, 131, 132, 133, 134, 135].filter((version) => !soloVersions.includes(version));
-const unappliedVersions = [...companionVersions, 143, 144, 145, 146, 147];
+const unappliedVersions = [...companionVersions, 143, 144, 145, 146, 147, 149];
 
 it("adds migrations 143 to 147 before or after 148 and 149", () => {
   const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
@@ -72,7 +72,7 @@ it("preserves the Store-only provider preview through its receipt deadline", () 
     94, 95, 96, 97, 98, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 126];
   const preview = previewVersions.map((version, index) => ({ version: 78 + index, name: names.get(version) }));
   const recorded = [...base, ...preview];
-  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148]
+  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148, 150]
     .map((version, index) => ({ version: 119 + index, name: names.get(version) }));
   const expected = [...recorded, ...added];
   validateMigrationHistory(recorded);
@@ -118,8 +118,8 @@ describe("operational notifications migration", () => {
     assert.equal(migrations.find(entry => entry.version === 140).name, "certops_acme_file_issuance_receipts");
     assert.equal(migrations.find(entry => entry.version === 141).name, "workspace_automation_tokens");
     assert.equal(migrations.find(entry => entry.version === 142).name, "automation_renewal_requests");
-    assert.equal(migrations.at(-1).version, 148);
-    assert.equal(migrations.at(-1).name, "system_admin_membership_origin");
+    assert.equal(migrations.at(-1).version, 150);
+    assert.equal(migrations.at(-1).name, "workspace_automatic_owner_contact");
     assert.equal(migrations.find((entry) => entry.version === 114).name, "distribution_pagerduty_recovery");
     assert.equal(migrations.find((entry) => entry.version === 115).name, "store_issuance_explicit_renewal_consent");
     assert.equal(migrations.find((entry) => entry.version === 116).name, "certops_acme_store_enrollment_identity");
@@ -169,7 +169,7 @@ describe("operational notifications migration", () => {
     assert.match(migrations.find(entry => entry.version === 72).sql, /fk_certificate_profiles_issuer/);
     assert.deepEqual(
       migrations.map((entry) => entry.version),
-      [...Array.from({ length: 129 }, (_, index) => index + 1), ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148],
+      [...Array.from({ length: 129 }, (_, index) => index + 1), ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148, 150],
     );
     assert.equal(migrations.find(entry => entry.version === 73).name, "certops_job_alert_context");
     assert.match(migrations.find(entry => entry.version === 72).sql, /ON DELETE SET NULL \(issuer_id\)/);
@@ -2014,11 +2014,11 @@ describe("migration 46 alert_queue agent-health anchor", () => {
     const notificationVersions = [56, 57, 58, 59];
     const notificationCount = notificationVersions.filter((version) => sorted.includes(version)).length;
     assert.ok(notificationCount === 0 || notificationCount === 4);
-    const expected = Array.from({ length: 148 }, (_, index) => index + 1)
+    const expected = Array.from({ length: 150 }, (_, index) => index + 1)
       .filter((version) => !unappliedVersions.includes(version) &&
         (notificationCount === 4 || !notificationVersions.includes(version)));
     assert.deepEqual(sorted, expected);
-    assert.equal(sorted[sorted.length - 1], 148);
+    assert.equal(sorted[sorted.length - 1], 150);
   });
 });
 

@@ -133,6 +133,29 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
     const creatorChanged = workspace.created_by !== target.id;
     if (creatorChanged) {
       await client.query("UPDATE workspaces SET created_by = $2 WHERE id = $1", [workspaceId, target.id]);
+      await client.query(
+        `UPDATE alert_queue q SET user_id = $3
+          WHERE q.user_id = $2 AND $1 = COALESCE(
+            (SELECT workspace_id FROM tokens WHERE id = q.token_id),
+            (SELECT workspace_id FROM certops_agents WHERE id = q.certops_agent_id)
+          )`,
+        [workspaceId, workspace.created_by, target.id],
+      );
+      await client.query(
+        `WITH retained AS (
+           SELECT d.id
+             FROM alert_delivery_log d
+             LEFT JOIN alert_queue q ON q.id = d.alert_queue_id
+             LEFT JOIN tokens t ON t.id = COALESCE(d.token_id, q.token_id)
+             LEFT JOIN certops_agents a ON a.id = q.certops_agent_id
+            WHERE d.user_id = $2 AND $1 = COALESCE(t.workspace_id, a.workspace_id, d.workspace_id)
+              AND date_trunc('month', d.sent_at AT TIME ZONE 'UTC') =
+                  date_trunc('month', NOW() AT TIME ZONE 'UTC')
+         )
+         UPDATE alert_delivery_log d SET user_id = $3
+           FROM retained r WHERE d.id = r.id AND d.user_id = $2`,
+        [workspaceId, workspace.created_by, target.id],
+      );
     }
     await writeAudit({
       client,

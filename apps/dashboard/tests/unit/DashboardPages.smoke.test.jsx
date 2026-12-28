@@ -961,6 +961,7 @@ describe('Dashboard page smoke tests', () => {
         data: {
           error: 'You are the only admin of one or more workspaces.',
           code: 'ONLY_ADMIN',
+          workspace_confirmation: 'a'.repeat(64),
           workspaces: [{ id: 'ws-1', name: 'Shared' }],
         },
       },
@@ -970,7 +971,6 @@ describe('Dashboard page smoke tests', () => {
 
     beforeEach(() => {
       apiDeleteMock.mockReset();
-      vi.spyOn(window, 'confirm').mockReturnValue(true);
     });
 
     function renderAccount(twoFactorEnabled = false) {
@@ -1001,6 +1001,49 @@ describe('Dashboard page smoke tests', () => {
       fireEvent.click(confirm);
     }
 
+    async function reviewDeletion() {
+      const confirm = await screen.findByRole('button', {
+        name: 'Delete account and workspaces',
+      });
+      expect(confirm).toBeDisabled();
+      expect(screen.getByText('Shared')).toBeInTheDocument();
+      expect(screen.getByText('ws-1')).toBeInTheDocument();
+      expect(screen.getByText(/Cancel to keep them/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/does not transfer workspace ownership/)
+      ).toBeInTheDocument();
+      const agreement = screen.getByRole('checkbox', {
+        name: /I agree to delete all listed workspaces/i,
+      });
+      expect(agreement).not.toBeChecked();
+      fireEvent.click(agreement);
+      expect(confirm).toBeEnabled();
+      return confirm;
+    }
+
+    it('refuses a workspace review without a current confirmation and allows a fresh start', async () => {
+      apiDeleteMock
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'ONLY_ADMIN',
+              workspaces: [{ id: 'ws-1', name: 'Shared' }],
+            },
+          },
+        })
+        .mockResolvedValueOnce({});
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(
+        'Unable to confirm the workspaces. Start account deletion again.'
+      );
+      expect(apiDeleteMock).toHaveBeenCalledTimes(1);
+      await confirmDeletion();
+      await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account');
+    });
+
     async function expectMessageOnPage(message) {
       expect(await screen.findByText(message)).toBeInTheDocument();
       await waitFor(() =>
@@ -1011,18 +1054,77 @@ describe('Dashboard page smoke tests', () => {
       expect(onAccountDeleted).not.toHaveBeenCalled();
     }
 
+    it('sends only the confirmed workspace IDs and stops if the list changes', async () => {
+      const error = 'Start account deletion again to review the current list.';
+      apiDeleteMock
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'ONLY_ADMIN',
+              workspace_confirmation: 'a'.repeat(64),
+              workspaces: [
+                { id: 'ws-1', name: 'Shared' },
+                { id: 'ws-2', name: 'Second' },
+              ],
+            },
+          },
+        })
+        .mockRejectedValueOnce({
+          response: {
+            status: 409,
+            data: {
+              code: 'WORKSPACE_CONFIRMATION_CHANGED',
+              error,
+              workspaces: [],
+            },
+          },
+        });
+      renderAccount();
+      await confirmDeletion();
+      const submit = await reviewDeletion();
+      expect(screen.getByText('Second')).toBeInTheDocument();
+      expect(screen.getByText('ws-2')).toBeInTheDocument();
+      fireEvent.click(submit);
+      await expectMessageOnPage(error);
+      expect(apiDeleteMock).toHaveBeenCalledTimes(2);
+      expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
+        params: {
+          force: 1,
+          confirmed_workspace_id: ['ws-1', 'ws-2'],
+          workspace_confirmation: 'a'.repeat(64),
+        },
+        paramsSerializer: { indexes: null },
+      });
+    });
+
+    it('does not confirm a workspace without an ID', async () => {
+      apiDeleteMock.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            code: 'ONLY_ADMIN',
+            workspace_confirmation: 'a'.repeat(64),
+            workspaces: [{ name: 'Shared' }],
+          },
+        },
+      });
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(
+        'Unable to confirm the workspaces. Start account deletion again.'
+      );
+      expect(screen.queryByText('Review workspaces')).toBeNull();
+      expect(apiDeleteMock).toHaveBeenCalledTimes(1);
+    });
+
     it('cancels the workspace prompt without submitting a forced deletion', async () => {
-      window.confirm.mockReturnValueOnce(false);
       apiDeleteMock.mockRejectedValueOnce(onlyAdmin);
       renderAccount();
       await confirmDeletion();
+      await reviewDeletion();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       await expectMessageOnPage('Account deletion canceled.');
-      expect(window.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('Shared')
-      );
-      expect(window.confirm).toHaveBeenCalledWith(
-        expect.stringContaining('does not transfer workspace ownership')
-      );
       expect(apiDeleteMock.mock.calls).toEqual([['/api/account']]);
     });
 
@@ -1038,13 +1140,24 @@ describe('Dashboard page smoke tests', () => {
         .mockResolvedValueOnce({});
       renderAccount();
       await confirmDeletion();
+      fireEvent.click(await reviewDeletion());
       await expectMessageOnPage('Failed to delete account. Please try again.');
       expect(screen.queryByText('Internal server error')).toBeNull();
       await confirmDeletion();
       await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
       expect(apiDeleteMock.mock.calls).toEqual([
         ['/api/account'],
-        ['/api/account', { params: { force: 1 } }],
+        [
+          '/api/account',
+          {
+            params: {
+              force: 1,
+              confirmed_workspace_id: ['ws-1'],
+              workspace_confirmation: 'a'.repeat(64),
+            },
+            paramsSerializer: { indexes: null },
+          },
+        ],
         ['/api/account'],
       ]);
     });
@@ -1060,6 +1173,24 @@ describe('Dashboard page smoke tests', () => {
       renderAccount();
       await confirmDeletion();
       await expectMessageOnPage(reason);
+    });
+
+    it('keeps the confirmation visible while a deletion is pending', async () => {
+      let finish;
+      apiDeleteMock.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          finish = reject;
+        })
+      );
+      renderAccount();
+      await confirmDeletion();
+      await waitFor(() => expect(apiDeleteMock).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+      fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      finish({ response: { status: 500, data: {} } });
+      await expectMessageOnPage('Failed to delete account. Please try again.');
     });
 
     it('uses the shared expiry handler on deletion', async () => {
@@ -1246,11 +1377,17 @@ describe('Dashboard page smoke tests', () => {
 
       renderAccount();
       await confirmDeletion();
+      fireEvent.click(await reviewDeletion());
 
       await expectMessageOnPage('Failed to delete account. Please try again.');
       expect(screen.queryByText(/only admin of one or more/)).toBeNull();
       expect(apiDeleteMock).toHaveBeenLastCalledWith('/api/account', {
-        params: { force: 1 },
+        params: {
+          force: 1,
+          confirmed_workspace_id: ['ws-1'],
+          workspace_confirmation: 'a'.repeat(64),
+        },
+        paramsSerializer: { indexes: null },
       });
     });
 
