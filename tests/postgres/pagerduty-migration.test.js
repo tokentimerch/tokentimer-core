@@ -364,6 +364,7 @@ it(`upgrades ${upgradeFrom} without replaying PagerDuty SQL or losing history`, 
     { version: 141, name: "workspace_automation_tokens" },
     { version: 142, name: "automation_renewal_requests" },
     { version: 148, name: "system_admin_membership_origin" },
+    { version: 150, name: "workspace_automatic_owner_contact" },
   ]);
   assert.equal(
     (

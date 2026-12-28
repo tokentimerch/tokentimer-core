@@ -54,6 +54,7 @@ test("an applied retirement preview upgrades and replays without rewriting its l
       { version: soloApproval ? 136 : 135, name: "workspace_automation_tokens" },
       { version: soloApproval ? 137 : 136, name: "automation_renewal_requests" },
       { version: soloApproval ? 138 : 137, name: "system_admin_membership_origin" },
+      { version: soloApproval ? 139 : 138, name: "workspace_automatic_owner_contact" },
     ]);
     await runMigrations();
     assert.deepEqual((await pool.query("SELECT * FROM migrations ORDER BY version")).rows, upgraded);
