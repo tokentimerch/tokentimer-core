@@ -28,6 +28,18 @@ const job = {
 };
 
 describe("cert_renewal_failed webhook content", () => {
+  it("identifies a confirmed retry blocker in email and webhook guidance", async () => {
+    const { _test } = await import(deliveryWorkerUrl);
+    for (const [retry_block_reason, message] of [
+      ["ca_capacity", /waiting for capacity at its certificate authority/],
+      ["agent_offline", /assigned agent is offline/],
+    ]) {
+      const job = { retry_block_reason, retry_stage: "intermediate" };
+      assert.match(_test.buildCertRenewalFailedEmailContent(alert, job).text, message);
+      assert.match(_test.buildCertRenewalFailedWebhookPayload("generic", alert, { job }).message, message);
+    }
+  });
+
   for (const [retry_stage, phrase] of [
     ["eligible", "eligible after one hour"],
     ["exhausted", "last automatic retry failed"],

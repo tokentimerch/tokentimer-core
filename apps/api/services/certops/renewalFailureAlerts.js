@@ -30,7 +30,7 @@ const { pool } = require("../../db/database");
 const {
   RENEWAL_ALERTING_OPERATIONS,
 } = require("./renewalAlertPolicy");
-const { renewalRetryStage } = require("./renewalRetry");
+const { RETRY_DELAYS_HOURS, RENEWAL_RETRY_BLOCK, renewalRetryStage } = require("./renewalRetry");
 const {
   shouldSkipRetiredCertificateAlert,
   loadRenewalAlertCertificate,
@@ -97,6 +97,7 @@ async function queueCertRenewalFailedAlert({
   jobId = null,
   workspaceId = null,
   errorCode = null,
+  retryBlockReason = null,
 } = {}) {
   let jobRow = job;
   const resolvedWorkspaceId =
@@ -148,7 +149,11 @@ async function queueCertRenewalFailedAlert({
   }
 
   const retryStage = await renewalRetryStage({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId });
-  if (retryStage === "intermediate") {
+  const retryBlocked = Object.values(RENEWAL_RETRY_BLOCK).includes(retryBlockReason);
+  if (retryBlocked && retryStage !== "intermediate") {
+    return { queued: false, reason: "retry_not_intermediate", alertKey };
+  }
+  if (retryStage === "intermediate" && !retryBlocked) {
     return { queued: false, reason: "automatic_retry_scheduled", alertKey };
   }
 
@@ -235,7 +240,11 @@ async function queueCertRenewalFailedAlert({
       JSON.stringify(channels),
       resolvedWorkspaceId,
       resolvedJobId,
-      JSON.stringify({ renewalAlert: "queued", groups, channels, ...(retryStage ? { retryStage } : {}) }),
+      JSON.stringify({
+        renewalAlert: "queued", groups, channels,
+        ...(retryStage ? { retryStage } : {}),
+        ...(retryBlocked ? { retryBlockReason } : {}),
+      }),
     ],
   );
 
@@ -243,8 +252,52 @@ async function queueCertRenewalFailedAlert({
   return { queued: true, alertKey, tokenId, errorCode: errorCode || null };
 }
 
+async function queueBlockedRenewalRetryAlert({ dbPool = pool, workspaceId, jobId, retryBlockReason }) {
+  if (!Object.values(RENEWAL_RETRY_BLOCK).includes(retryBlockReason)) return;
+  const client = await dbPool.connect();
+  try {
+    await client.query("BEGIN");
+    // All attempts for this expiry share the initial job. Lock it while checking
+    // the durable queue snapshots and recording the first blocked retry.
+    const { rows: [series] } = await client.query(
+      `SELECT first_job.idempotency_key AS key
+         FROM certificate_jobs failed
+         JOIN certificate_jobs first_job ON first_job.workspace_id = failed.workspace_id
+          AND first_job.idempotency_key = regexp_replace(failed.idempotency_key, ':retry:[0-9]+$', '')
+        WHERE failed.workspace_id = $1 AND failed.id = $2
+          AND failed.idempotency_key ~ '^certops-renewal:[a-f0-9-]+:[0-9]+:retry:[0-9]+$'
+        FOR UPDATE OF first_job`,
+      [workspaceId, jobId],
+    );
+    if (series) {
+      const keys = RETRY_DELAYS_HOURS.slice(1).map((_, index) => `${series.key}:retry:${index + 1}`);
+      const previous = await client.query(
+        `SELECT 1 FROM certificate_jobs j JOIN certificate_job_log l
+           ON l.workspace_id = j.workspace_id AND l.job_id = j.id
+          WHERE j.workspace_id = $1 AND j.idempotency_key = ANY($2::text[])
+            AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
+            AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
+            AND l.metadata->>'renewalAlert' = 'queued'
+            AND l.metadata->>'retryBlockReason' = ANY($3::text[])
+          LIMIT 1`,
+        [workspaceId, keys, Object.values(RENEWAL_RETRY_BLOCK)],
+      );
+      if (previous.rowCount === 0) {
+        await queueCertRenewalFailedAlert({ client, workspaceId, jobId, retryBlockReason });
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   CERT_RENEWAL_FAILED_ALERT_PREFIX,
   certRenewalFailedAlertKey,
   queueCertRenewalFailedAlert,
+  queueBlockedRenewalRetryAlert,
 };

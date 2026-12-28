@@ -41,12 +41,13 @@ const renewalProfile = (overrides = {}) => ({
 
 let userId, workspaceId, agent, profileId, certificateId;
 
-async function sweep() {
+async function sweep(env = {}) {
   const summary = await runRenewalSchedulerSweep({
     dbPool: pool,
-    env: { ...process.env, CERTOPS_ENABLED: "true" },
+    env: { ...process.env, CERTOPS_ENABLED: "true", ...env },
   });
   assert.deepEqual(summary.errors, []);
+  return summary;
 }
 
 async function jobs() {
@@ -142,6 +143,27 @@ async function ciRenews() {
 const alertFor = (job) =>
   queueCertRenewalFailedAlert({ client: pool, jobId: job.id, workspaceId });
 
+async function failIntermediateRetry() {
+  await sweep();
+  const initial = await newestJob(1);
+  await agentReports(initial);
+  await endedHoursAgo(initial, RETRY_DELAYS_HOURS[0]);
+  await sweep();
+  const intermediate = await newestJob(2);
+  await agentReports(intermediate);
+  assert.equal((await alertFor(intermediate)).reason, "automatic_retry_scheduled");
+  return intermediate;
+}
+
+async function blockedAlerts(job) {
+  const result = await pool.query(
+    `SELECT metadata->>'retryBlockReason' AS reason FROM certificate_job_log
+      WHERE workspace_id=$1 AND job_id=$2 AND message='Renewal alert queued'`,
+    [workspaceId, job.id],
+  );
+  return result.rows.map((row) => row.reason);
+}
+
 describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: false }, () => {
   before(async () => {
     userId = (
@@ -204,6 +226,65 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
 
   after(async () => {
     await pool.end();
+  });
+
+  it("notifies once when a due retry is capped, then resumes without duplicate alerts", async () => {
+    const intermediate = await failIntermediateRetry();
+    const { rows: [occupied] } = await pool.query(
+      `INSERT INTO certificate_jobs(workspace_id,operation,status,source,mode,payload)
+       VALUES($1,'renew','pending','api','real',$2::jsonb) RETURNING id`,
+      [workspaceId, JSON.stringify(intermediate.payload)],
+    );
+    const env = { CERTOPS_RENEWAL_PER_CA_CAP: "1" };
+    await sweep(env);
+    assert.deepEqual(await blockedAlerts(intermediate), [], "the retry delay still applies");
+    await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+    const [first, second] = await Promise.all([sweep(env), sweep(env)]);
+    assert.equal([first, second].filter((result) => result.lockAcquired).length, 1);
+    assert.deepEqual(await blockedAlerts(intermediate), ["ca_capacity"]);
+    await sweep(env);
+    assert.deepEqual(await blockedAlerts(intermediate), ["ca_capacity"]);
+
+    await pool.query("UPDATE certificate_jobs SET status='succeeded' WHERE id=$1", [occupied.id]);
+    await sweep(env);
+    const retry = await newestJob(3);
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=$2 WHERE id=$1", [retry.id, agent.id]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW()-INTERVAL '1 day' WHERE id=$1", [agent.id]);
+    await sweep(env);
+    assert.deepEqual(await blockedAlerts(intermediate), ["ca_capacity"], "the reason can change without another delivery");
+    assert.equal(retry.status, "pending");
+
+    await pool.query("DELETE FROM alert_queue WHERE alert_key=$1", [`cert_renewal_failed:${intermediate.id}`]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW() WHERE id=$1", [agent.id]);
+    await agentReports(retry);
+    await endedHoursAgo(retry, RETRY_DELAYS_HOURS[2]);
+    await pool.query("UPDATE certificate_jobs SET status='pending' WHERE id=$1", [occupied.id]);
+    await sweep(env);
+    assert.equal((await newestJob(3)).id, retry.id);
+    assert.deepEqual(await blockedAlerts(retry), [], "the series remains notified after queue retention");
+  });
+
+  it("notifies only when a waiting retry has an assigned offline agent", async () => {
+    const intermediate = await failIntermediateRetry();
+    await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+    await sweep();
+    const retry = await newestJob(3);
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=NULL WHERE id=$1", [retry.id]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW()-INTERVAL '1 day' WHERE id=$1", [agent.id]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), [], "unassigned is not proven blocked");
+
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=$2, attempt_count=1 WHERE id=$1", [retry.id, agent.id]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), [], "a previous claim is not an initial dispatch blocker");
+
+    await pool.query("UPDATE certificate_jobs SET attempt_count=0 WHERE id=$1", [retry.id]);
+    await Promise.all([sweep(), sweep()]);
+    assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW() WHERE id=$1", [agent.id]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+    assert.equal((await newestJob(3)).status, "pending");
   });
 
   it("retries a failed order with growing delays, then stops, and alerts twice at most", async () => {
@@ -536,7 +617,8 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     const retry = await newestJob(2);
     await agentReports(retry);
     const { drainCertOpsOutbox } = await import("../../apps/worker/src/certops-worker.js");
-    await drainCertOpsOutbox({ dbPool: pool, env: { ...process.env, CERTOPS_ENABLED: "true" } });
+    // The dedicated test database still holds the other cases' outbox rows.
+    await drainCertOpsOutbox({ dbPool: pool, batchSize: 200, env: { ...process.env, CERTOPS_ENABLED: "true" } });
     const timeline = await listRenewalAlertTimeline({ client: pool, workspaceId, jobId: retry.id });
     assert.match(
       timeline.find((item) => item.eventType === "alert.skipped").message,
