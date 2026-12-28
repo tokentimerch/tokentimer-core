@@ -50,7 +50,8 @@ async function transaction(operation) {
 function parseCreation(body = {}) {
   const { scopes, expires_in_days: days = 90, track_inventory: track = true } = body;
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  if (name.length < 3 || name.length > 100 || /[\u0000-\u001f]/u.test(name) || family.containsEmbedded(name)) return null;
+  const length = Array.from(name).length;
+  if (length < 3 || length > 100 || /[\u0000-\u001f]/u.test(name) || family.containsEmbedded(name)) return null;
   if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((scope) => SCOPES.includes(scope))) return null;
   if (!Number.isInteger(days) || days < 1 || days > 365 || typeof track !== "boolean") return null;
   return { name, scopes: [...new Set(scopes)], days, track };
@@ -99,6 +100,16 @@ async function listAutomationTokens(workspaceId) {
 
 async function revokeAutomationToken({ workspaceId, tokenId, userId }) {
   return transaction(async (client) => {
+    // Deleting the inventory row locks it first, then clears the reference
+    // via ON DELETE SET NULL. Take locks in the same order and re-read the
+    // credential after any concurrent deletion or revocation has finished.
+    await client.query(
+      `SELECT t.id FROM tokens t
+       JOIN workspace_automation_tokens a ON a.inventory_token_id = t.id AND a.workspace_id = t.workspace_id
+       WHERE a.workspace_id = $1 AND a.id = $2 AND a.revoked_at IS NULL
+       FOR UPDATE OF t`,
+      [workspaceId, tokenId],
+    );
     const { rows: [token] } = await client.query(
       `SELECT ${SAFE_FIELDS} FROM workspace_automation_tokens WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
       [workspaceId, tokenId],
@@ -110,7 +121,17 @@ async function revokeAutomationToken({ workspaceId, tokenId, userId }) {
       [token.id],
     );
     if (token.inventory_token_id) {
-      await client.query("DELETE FROM tokens WHERE workspace_id = $1 AND id = $2", [workspaceId, token.inventory_token_id]);
+      const { rows: [deleted] } = await client.query(
+        "DELETE FROM tokens WHERE workspace_id = $1 AND id = $2 RETURNING id, name",
+        [workspaceId, token.inventory_token_id],
+      );
+      if (deleted) {
+        await writeAudit({
+          client, workspaceId, actorUserId: userId,
+          action: "TOKEN_DELETED", targetType: "token", targetId: deleted.id,
+          metadata: { name: deleted.name, reason: "automation_token_revoked" },
+        });
+      }
     }
     await writeAudit({
       client, workspaceId, actorUserId: userId,

@@ -423,6 +423,9 @@ test("store renewal leaves an endpoint's observed certificate and expiry alert i
   await pool.query(`INSERT INTO alert_queue(user_id,token_id,alert_key,threshold_days,due_date,status)
     VALUES($1,$2,$3,30,'2026-11-01','pending')`, [f.actor, endpointToken, `token_expiry:${endpointToken}:30`]);
   await pool.query("UPDATE managed_certificates SET token_id=$1 WHERE id=$2", [endpointToken, f.certificate.id]);
+  const { loadAssignedGroupIds, replaceAssetContactGroups } = require("../../apps/api/src/shared/replaceAssetContactGroups");
+  const assignment = { workspaceId: f.workspaceId, kind: "token" };
+  await replaceAssetContactGroups({ ...assignment, client: pool, assetId: endpointToken, ids: ["ops", "alerts"] });
   const leaf = { commonName: "app.example.com", subjectAltNames: ["app.example.com"], issuer: "new CA", serialNumber: "2", notAfter: new Date("2027-11-10T00:00:00Z") };
   const link = require("../../apps/api/services/certops/inventory").linkReconciledCertificateToken;
   const client = await pool.connect();
@@ -440,6 +443,12 @@ test("store renewal leaves an endpoint's observed certificate and expiry alert i
     const newToken = await link({ client, workspaceId: f.workspaceId, certificateId: f.certificate.id, certificate: leaf, existingTokenId: endpointToken, isolateFromEndpoint: true });
     assert.notEqual(newToken, endpointToken);
     assert.equal(await link({ client, workspaceId: f.workspaceId, certificateId: f.certificate.id, certificate: leaf, existingTokenId: newToken, isolateFromEndpoint: true }), newToken);
+    for (const assetId of [endpointToken, newToken]) {
+      const groups = await loadAssignedGroupIds({ ...assignment, client, assetId });
+      assert.deepEqual(groups.sort(), ["alerts", "ops"]);
+      const mirror = await client.query("SELECT contact_group_id FROM tokens WHERE id=$1", [assetId]);
+      assert.equal(mirror.rows[0].contact_group_id, "alerts");
+    }
     await client.query("COMMIT");
     const old = (await pool.query("SELECT expiration::text,issuer FROM tokens WHERE id=$1", [endpointToken])).rows[0];
     assert.deepEqual(old, { expiration: "2026-11-10", issuer: "old CA" });

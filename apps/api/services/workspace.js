@@ -60,9 +60,15 @@ async function acceptPendingInvitations(db, userId, userEmail, options, onAccept
     // A revoked or concurrently claimed invite grants nothing. Read the current role
     // from the deleted row so changing an invitation also changes the grant.
     const membership = await db.query(
-      `WITH claimed AS (
+      `WITH target AS MATERIALIZED (
+         -- Deleting a workspace locks it before its invitations and memberships.
+         SELECT id FROM workspaces
+          WHERE id = (SELECT workspace_id FROM workspace_invitations WHERE id = $2)
+            FOR UPDATE
+       ), claimed AS (
          DELETE FROM workspace_invitations
           WHERE id = $2 AND email = $3 AND accepted_at IS NULL
+            AND workspace_id IN (SELECT id FROM target)
           RETURNING workspace_id, role
        )
        INSERT INTO workspace_memberships (user_id, workspace_id, role, invited_by)
@@ -150,7 +156,7 @@ async function ensureInitialWorkspaceForUser(
         workspaceId = existing.rows[0].id;
       } else {
         const allWorkspaces = await client.query(
-          `SELECT id FROM workspaces ORDER BY created_at ASC FOR UPDATE`,
+          `SELECT id FROM workspaces ORDER BY id FOR UPDATE`,
         );
         if (allWorkspaces.rowCount === 1) {
           workspaceId = allWorkspaces.rows[0].id;
@@ -297,8 +303,8 @@ async function seedCreatorContact(workspaceId, userId, userEmail, displayName) {
   let contactId = existing.rows?.[0]?.id || null;
   if (!contactId) {
     const ins = await pool.query(
-      `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by)
-       VALUES ($1,$2,$3,NULL,$4,$5) RETURNING id`,
+      `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by, automatic_owner_user_id)
+       VALUES ($1,$2,$3,NULL,$4,$5,$5) RETURNING id`,
       [
         workspaceId,
         String(ownerFirst).trim(),
@@ -328,8 +334,58 @@ async function seedCreatorContact(workspaceId, userId, userEmail, displayName) {
   }
 }
 
+async function disableAutomaticOwnerContacts(client, { userId, email }) {
+  const normalizedEmail = email?.trim().toLowerCase();
+  if (!normalizedEmail) return;
+
+  // An administrator may be adding an existing contact to a shared group.
+  // Wait for in-progress settings changes before deciding which contacts to keep.
+  await client.query(
+    `SELECT s.workspace_id
+         FROM workspace_settings s
+        WHERE EXISTS (
+          SELECT 1 FROM workspace_contacts c
+           WHERE c.workspace_id = s.workspace_id
+             AND c.automatic_owner_user_id = $1
+             AND LOWER(TRIM(c.details->>'email')) = $2
+        )
+        ORDER BY s.workspace_id
+        FOR SHARE OF s`,
+    [userId, normalizedEmail],
+  );
+  await client.query(
+    `UPDATE workspace_contacts c
+          SET details = c.details - 'email',
+              automatic_owner_user_id = NULL,
+              updated_at = NOW()
+         FROM workspaces w
+        WHERE w.id = c.workspace_id
+          AND c.automatic_owner_user_id = $1
+          AND LOWER(TRIM(c.details->>'email')) = $2
+          AND c.phone_e164 IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM workspace_settings s
+             WHERE s.workspace_id = w.id
+               AND (
+                 jsonb_typeof(s.contact_groups) <> 'array'
+                 OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(s.contact_groups) = 'array'
+                          THEN s.contact_groups ELSE '[]'::jsonb END
+                   ) AS groups(contact_group)
+                    WHERE ((contact_group->>'id') IS DISTINCT FROM 'default_admin'
+                           AND (contact_group->'email_contact_ids') ? c.id::text)
+                       OR (contact_group->'whatsapp_contact_ids') ? c.id::text
+                 )
+               )
+          )`,
+    [userId, normalizedEmail],
+  );
+}
+
 module.exports = {
   acceptPendingInvitations,
+  disableAutomaticOwnerContacts,
   ensureInitialWorkspaceForUser,
   DEFAULT_WORKSPACE_NAME,
 };

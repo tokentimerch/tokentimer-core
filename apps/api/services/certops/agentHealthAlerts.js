@@ -31,6 +31,9 @@ const {
   dedupeNormalizedDestinations,
 } = require("../../src/shared/contactGroups");
 const { loadAssignedGroupIds } = require("../../src/shared/replaceAssetContactGroups");
+const {
+  unreachableGroupsForAsset,
+} = require("../../../../packages/recipient-verification/groupReach");
 
 function unionSingleShotChannels(groups, settings) {
   const channels = [];
@@ -213,6 +216,12 @@ async function queueAgentHealthAlert({
     contactGroups: settings.contact_groups,
     assignedIds,
     defaultContactGroupId: settings.default_contact_group_id,
+    unreachableGroups: await unreachableGroupsForAsset(client, {
+      workspaceId: agent.workspaceId,
+      settings,
+      assignedIds,
+      whatsapp: false,
+    }),
   });
   const channels = unionSingleShotChannels(resolvedGroups, settings);
   // WhatsApp intentionally not queued, same reasoning as cert_renewal_failed:

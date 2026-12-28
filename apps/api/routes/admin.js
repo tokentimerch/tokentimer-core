@@ -29,6 +29,7 @@ const { formatDateYmd } = require("../services/integrationUtils");
 const {
   validateAutoSyncCredentials,
 } = require("../services/autoSyncCredentials");
+const { requestAutoSyncRun } = require("../services/autoSyncRunRequests");
 const {
   getDomainCheckerDiscoveryMaxResults,
   getDomainCheckerImportMaxCertificates,
@@ -874,16 +875,11 @@ router.post(
         });
       }
 
-      // A running job keeps one durable, coalesced follow-up request.
-      const result = await pool.query(
-        `UPDATE auto_sync_configs SET pending_manual_run = TRUE,
-             next_sync_at = CASE WHEN active_run_id IS NULL THEN NOW() ELSE next_sync_at END,
-             updated_at = NOW()
-         WHERE id = $1 AND workspace_id = $2 AND enabled = TRUE
-         RETURNING id, provider, next_sync_at, pending_manual_run`,
-        [req.params.configId, req.workspace.id],
-      );
-      if (result.rows.length === 0) {
+      const requested = await requestAutoSyncRun(pool, {
+        configId: req.params.configId,
+        workspaceId: req.workspace.id,
+      });
+      if (!requested) {
         return res
           .status(404)
           .json({ error: "Auto-sync config not found or disabled" });
@@ -897,7 +893,11 @@ router.post(
           targetId: req.params.configId,
           channel: null,
           workspaceId: req.workspace.id,
-          metadata: { provider: result.rows[0].provider, config_id: result.rows[0].id },
+          metadata: {
+            provider: requested.config.provider,
+            config_id: requested.config.id,
+            run_generation: requested.run_generation,
+          },
         });
       } catch (_err) {
         logger.warn("Audit write failed (AUTO_SYNC_TRIGGERED)", {
@@ -906,8 +906,14 @@ router.post(
       }
       res.json({
         success: true,
-        message: "Sync queued",
-        config: result.rows[0],
+        message: requested.state === "queued"
+          ? "Sync queued after the current run"
+          : "Sync starting",
+        ...requested,
+      });
+      req.app.locals.dispatchAutoSync?.({
+        configId: requested.config.id,
+        workspaceId: req.workspace.id,
       });
     } catch (e) {
       logger.error("Auto-sync run error", { error: e.message });
@@ -2364,16 +2370,8 @@ router.post(
 
       const responseMs = Date.now() - startTime;
 
-      // Update endpoint monitor
-      await pool.query(
-        `UPDATE domain_monitors
-         SET last_health_check_at = NOW(), last_health_status = $1,
-             last_health_status_code = $2, last_health_error = $3,
-             last_health_response_ms = $4, updated_at = NOW()
-         WHERE id = $5`,
-        [status, statusCode, errorMsg, responseMs, domain.id],
-      );
-
+      // Only the worker advances the schedule and the alert transition state.
+      // A manual observation is returned to the operator and recorded in audit.
       try {
         await writeAudit({
           actorUserId: req.user.id,
@@ -2396,6 +2394,12 @@ router.post(
         });
       }
 
+      logger.info("Manual endpoint health check completed", {
+        monitorId: domain.id,
+        workspaceId: req.workspace.id,
+        status,
+        statusCode,
+      });
       res.json({
         status,
         statusCode,
@@ -2404,7 +2408,11 @@ router.post(
         checkedAt: new Date().toISOString(),
       });
     } catch (e) {
-      logger.error("Endpoint health check error", { error: e.message });
+      logger.error("Endpoint health check error", {
+        monitorId: req.params.domainId,
+        workspaceId: req.workspace.id,
+        errorCode: e?.code,
+      });
       res.status(500).json({ error: "Health check failed" });
     }
   },

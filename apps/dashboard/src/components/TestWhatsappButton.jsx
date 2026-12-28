@@ -21,9 +21,9 @@ export default function TestWhatsappButton({
   const bg = useColorModeValue('#25D366', '#14532d');
   const hoverBg = useColorModeValue('#20BD5A', '#166534');
   const activeBg = useColorModeValue('#1DA851', '#15803d');
-  const color = useColorModeValue('white', '#dcfce7');
-  const disabledBg = useColorModeValue('gray.400', 'gray.600');
-  const disabledColor = useColorModeValue('white', 'gray.300');
+  const color = useColorModeValue('dashboard.text.primary', 'green.100');
+  const disabledBg = useColorModeValue('gray.200', 'gray.600');
+  const disabledColor = useColorModeValue('gray.600', 'gray.300');
   const borderColor = useColorModeValue(
     'transparent',
     'rgba(74, 222, 128, 0.22)'

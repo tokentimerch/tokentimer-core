@@ -38,6 +38,7 @@ The generic package uses the Node.js installed on the server. The bundled packag
 - [Supporting database runner](../../../scripts/certops-integration-qualification.js): exact named integration groups and bounded reporting.
 - [Windows qualification sources](../../../packages/agent/scripts/host) and [E2E helpers](../../../tests/e2e/helpers): host fixtures, safety boundaries and cleanup.
 - [Native and browser E2E tests](../../../tests/e2e): public API, installed agents, independent TLS and UI journeys.
+- [Installed issuer revocation](../../../tests/e2e/issuer-revocation-installed.js): the Linux agent archive against a disposable ACME CA with signed OCSP and CRL status. Dispatch `ci.yml` with `native_issuer_revocation` and `expected_sha`.
 - [Distribution guide](qualification/distribution/README.md): shared disposable lab operation; scenario details are beside its tests.
 - [AD CS lab guide](../../../infra/certops-adcs/README.md): protected environment setup, ownership and independent TTL cleanup.
 - [Release collector](../../../scripts/certops-release-qualification.js) and [skip mapper](../../../scripts/certops-skip-qualification.js): evidence validation and inventory maintenance.
@@ -98,6 +99,10 @@ For each capability, record:
 Multi-source calibration, including the four-source Security, ETW, SCM, and CNG relay and its 320 ms deadline, stays available through **CertOps / Run protected Store calibration**. It is not a mandatory prerequisite when this checklist is the recorded evidence. Universal operation observation, exhaustive ESE attestation, and extra governance review are outside this contract. Do not weaken runtime authorization, signature verification, claim fencing, or capability admission to satisfy the checklist.
 
 The four names are in `qualified-capabilities.json`, and `qualified-capabilities.generated.js` is regenerated from that list. A generic archive keeps all four. A qualification profile build drops every Store capability and then appends only the requested profile. On Windows Server 2022, `certreq -q -machine -accept` accepts a two-certificate PEM when the intermediate is already in `LocalMachine\CA` and the root is in `LocalMachine\Root`. The same PEM fails with `CERT_E_CHAINING` (`0x800b010a`) when the intermediate is present only in the PEM. The agent still passes the ACME full chain through unchanged.
+
+## ACME HTTP-01 on Linux
+
+The **ACME HTTP-01 on an installed Linux agent** job in `ci.yml` is the evidence for `acme-http01-webroot-v1`. It installs the agent package on Ubuntu 24.04 with the real installer and systemd unit, then uses the API, Certbot 4.2.0, a Pebble test CA and nginx. It covers issuance without a DNS provider, the wildcard refusal, a missing challenge directory and its recovery, scheduled renewal after a restart, and an unchanged DNS-01 wildcard on the same agent. Restarting the service stands in for a host reboot. A public CA, other Linux distributions and acme.sh are not covered. [First passing run](https://github.com/tokentimerch/tokentimer-core/actions/runs/51102425039/job/157801369314)
 
 ## Store-only evidence for 0.22.0
 

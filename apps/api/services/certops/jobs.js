@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
+const { HTTP01_CHALLENGE, findHttp01Problem, usesHttp01 } = require("./acmeChallenge");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -32,6 +33,7 @@ const { attachUserDisplayNames } = require("./userDisplayNames");
 const { normalizeCertificateSearchQuery } = require("./certificateIdentity");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
+const CERTOPS_RENEWAL_ALREADY_IN_PROGRESS = "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS";
 const CERTOPS_JOB_NOT_FOUND = "CERTOPS_JOB_NOT_FOUND";
 const CERTOPS_JOB_OPERATION_INVALID = "CERTOPS_JOB_OPERATION_INVALID";
 const CERTOPS_JOB_SOURCE_INVALID = "CERTOPS_JOB_SOURCE_INVALID";
@@ -195,6 +197,9 @@ const JOB_OPERATIONS = Object.freeze([
   "reconcile-from-store",
   "reload",
   "revoke",
+  "revoke-from-issuer",
+  // Read-only status check of an issuer revocation request.
+  "verify-issuer-revocation",
   "noop",
   "protocol_smoke",
   "distribute-trust",
@@ -280,6 +285,28 @@ const JOB_LOG_EVENT_TYPES = Object.freeze([
   "approval.invalidated",
 ]);
 const JOB_LOG_EVENT_TYPE_SET = new Set(JOB_LOG_EVENT_TYPES);
+
+// Derive origin from the workspace-scoped request, even after revocation.
+// Keep machine jobs unattributed to a human and never return creator or token IDs.
+const AUTOMATION_REQUEST_CREATORS = `
+  ARRAY(
+    SELECT t.created_by
+      FROM operator_action_requests r
+      JOIN workspace_automation_tokens t
+        ON t.workspace_id = r.workspace_id AND t.id = r.automation_token_id
+     WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+       AND r.automation_token_id IS NOT NULL
+  ) AS automation_request_creators`;
+
+function automationRequestOrigin(row, viewerUserId) {
+  if (!row.automation_request_creators?.length) return {};
+  return {
+    requestedViaAutomationToken: true,
+    isAutomationTokenCreator: viewerUserId != null && row.automation_request_creators.some(
+      id => id != null && String(id) === String(viewerUserId),
+    ),
+  };
+}
 
 const SAFE_JOB_SELECT_FIELDS = `
   id,
@@ -743,6 +770,19 @@ const EXECUTION_FIELD_VALIDATORS = Object.freeze({
       );
     }
   },
+  challengeType(value) {
+    if (value !== HTTP01_CHALLENGE) {
+      throw executionFieldError(
+        "challengeType",
+        "must be http-01; omit it for DNS-01",
+      );
+    }
+  },
+  webrootRef(value) {
+    if (typeof value !== "string") {
+      throw executionFieldError("webrootRef", "must be a string");
+    }
+  },
   keyMode(value) {
     if (typeof value !== "string" || !JOB_KEY_MODE_SET.has(value)) {
       throw executionFieldError(
@@ -774,6 +814,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   renew: new Set([
@@ -787,6 +829,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
     "verifyPort",
     "dnsZone",
     "dnsProvider",
+    "challengeType",
+    "webrootRef",
     "keyMode",
   ]),
   deploy: new Set([
@@ -797,6 +841,8 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
   ]),
   reload: new Set(["reloadService", "verifyHost", "verifyPort"]),
   revoke: new Set(),
+  "revoke-from-issuer": new Set(),
+  "verify-issuer-revocation": new Set(),
   // AD CS continuation carries the same Windows key custody marker as the
   // original renew. The scheduler copies that payload forward.
   "continue-enrollment": new Set(["keyMode"]),
@@ -817,9 +863,10 @@ const EXECUTION_FIELDS_BY_OPERATION = Object.freeze({
 // Fields an operation cannot function without. Only `issue` is covered today:
 // it is the one operation with no renewalProfile to fall back on (only
 // renew jobs get one, via validateRenewalProfileOnPayload / dispatch-time
-// merge), and DNS-01 is the only challenge mechanism this agent supports
-// (.github/maintainers/certops/CONTEXT.md), so every field the agent needs to actually run
-// the ACME order must be present on the payload at creation time. Without
+// merge), so every field the agent needs to actually run
+// the ACME order must be present on the payload at creation time. DNS-01, the
+// default, needs the zone and provider; HTTP-01 needs a webroot instead
+// (validateAcmeChallenge). Without
 // this, validateExecutionFields only validated fields that were present,
 // so an issue request missing commandRef/caEndpoint/dnsZone/dnsProvider was
 // accepted, a provisioning certificate row and job were created, and the
@@ -842,9 +889,34 @@ function requiredExecutionFieldsForOperation(payload, operation) {
   if (!base) return base;
   if (operation !== "issue") return base;
   const required = new Set(base);
+  if (usesHttp01(payload)) {
+    required.delete("dnsZone");
+    required.delete("dnsProvider");
+  }
   if (payload?.publication) return required;
   required.add(["windows-iis", "windows-cert-store"].includes(payload?.target?.type) ? "keyMode" : "certPath");
   return required;
+}
+
+// An incomplete or unknown challenge is refused, never run as DNS-01.
+function validateAcmeChallenge(payload) {
+  if (payload.challengeType === undefined && payload.webrootRef === undefined) return;
+  if (!usesHttp01(payload)) {
+    throw executionFieldError(
+      "challengeType",
+      "webrootRef requires challengeType http-01; omit both fields for DNS-01",
+    );
+  }
+  const targets = Array.isArray(payload.deploymentTargets) ? payload.deploymentTargets : [];
+  const problem = findHttp01Problem({
+    webrootRef: payload.webrootRef,
+    acmeKind: payload.acmeKind,
+    names: [payload.target?.reference, ...(Array.isArray(payload.sans) ? payload.sans : [])],
+    targetTypes: [payload.target, ...targets].map((target) => target?.type),
+    hasDns: payload.dnsProvider != null || payload.dnsZone != null,
+    hasPublication: payload.publication != null || payload.publicationDestination != null,
+  });
+  if (problem) throw executionFieldError("challengeType", problem);
 }
 
 // Multi-destination deployment is a real agent capability, but only through a
@@ -883,7 +955,7 @@ function validateIssueDeploymentTargets(payload, operation) {
 // from the control plane's issuer and enrollment records (ADR-0014). Signed
 // dispatch spreads the stored payload, so a client-supplied value would be
 // signed as if the control plane had resolved it. Refused even when null.
-const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof"]);
+const DISPATCH_ATTACHED_FIELD_NAMES = Object.freeze(["issuerKind", "enrollment", "acmeStoreEnrollment", "adcsProof", "certbotAccountEvidence"]);
 
 function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = false } = {}) {
   for (const fieldName of DISPATCH_ATTACHED_FIELD_NAMES) {
@@ -931,6 +1003,7 @@ function validateExecutionFields(payload, operation, { adcsEnrollmentIssue = fal
   }
 
   validateIssueDeploymentTargets(payload, operation);
+  validateAcmeChallenge(payload);
 
   if (adcsEnrollmentIssue) {
     for (const fieldName of EXECUTION_FIELD_NAMES) {
@@ -1244,13 +1317,28 @@ function resolveExecutorKindAndRouting(options, source, payload, autoAssignedAge
     );
   }
 
+  // The webroot and deployment paths are local to the recorded agent.
+  // A manual pin may confirm that agent, never move the renewal to another host.
+  const httpRenewal = options.operation === "renew" && usesHttp01(payload);
+  if (httpRenewal) {
+    const pins = [options.assignedAgentId, payload.assignedAgentId]
+      .map(value => normalizeOptionalShortText(value, "assignedAgentId"));
+    if (!autoAssignedAgentId || pins.some(id => id && id.toLowerCase() !== autoAssignedAgentId)) {
+      throw serviceError(
+        "HTTP-01 renewal requires the agent that serves this certificate's webroot. Check the recorded deployment agent.",
+        CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+      );
+    }
+  }
+
   // Derive the same raw requirements consumed by dispatch and renewal-path
   // health, then apply this write path's validation and normalization.
   const rawRouting = resolveAgentJobRoutingRequirements({
     operation: options.operation,
     executorKind,
-    assignedAgentId:
-      options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
+    assignedAgentId: httpRenewal
+      ? autoAssignedAgentId
+      : options.assignedAgentId ?? payload.assignedAgentId ?? autoAssignedAgentId,
     requiredTargetSelector: options.requiredTargetSelector,
     requiredDnsProvider: options.requiredDnsProvider,
     requiredCommandProfile: options.requiredCommandProfile,
@@ -1457,7 +1545,8 @@ async function resolveManagedCertificateJobDefaults({
             mc.deployed_agent_id,
             mc.public_metadata->'controllerObservation'->>'agentId'
               AS discovery_agent_id,
-            cp.status AS profile_status
+            cp.status AS profile_status,
+            cp.issuer_id AS profile_issuer_id
        FROM managed_certificates mc
        LEFT JOIN certificate_profiles cp
          ON cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id
@@ -1523,6 +1612,19 @@ async function resolveManagedCertificateJobDefaults({
         "job cannot be created for it",
       CERTOPS_RENEWAL_AUTO_RENEW_DISABLED,
     );
+  }
+
+  // The webroot belongs to one host, so an HTTP-01 renewal stays with the
+  // agent that installed the certificate.
+  if (operation === "renew" && usesHttp01(payload)) {
+    return { autoAssignedAgentId: row.deployed_agent_id || null };
+  }
+
+  // The ACME store creator binds renewals to the original agent. Include
+  // that same routing in a preview, including certificates issued by an agent.
+  if (source === "api" && operation === "renew" && payload?.target?.type === "windows-cert-store" &&
+      row.profile_status && !row.profile_issuer_id && row.deployed_agent_id) {
+    return { autoAssignedAgentId: row.deployed_agent_id };
   }
 
   // Windows store/IIS observations already persist the reporting agent's row
@@ -1746,10 +1848,10 @@ async function preflightManualRenewalRouting({ client, workspaceId, certificateI
     db: client, workspaceId, source: "api", operation: "renew",
     subjectType: "managed_certificate", subjectId: certificateId, payload, assignedAgentId: payload.assignedAgentId,
   });
-  return resolveExecutorKindAndRouting({}, "api", payload, autoAssignedAgentId);
+  return resolveExecutorKindAndRouting({ operation: "renew" }, "api", payload, autoAssignedAgentId);
 }
 
-function jobFromRow(row) {
+function jobFromRow(row, viewerUserId = null) {
   if (!row) return null;
   const job = {
     id: row.id,
@@ -1763,6 +1865,7 @@ function jobFromRow(row) {
     requestedByUserId: row.requested_by_user_id,
     requestedByApiTokenId: row.requested_by_api_token_id,
     requestedByConnectionId: row.requested_by_connection_id ?? null,
+    ...automationRequestOrigin(row, viewerUserId),
     idempotencyKey: row.idempotency_key,
     creationRequestHash: row.creation_request_hash,
     subjectType: row.subject_type,
@@ -1883,16 +1986,16 @@ function jobLogFromRow(row) {
   };
 }
 
-async function getJobById(db, workspaceId, jobId) {
+async function getJobById(db, workspaceId, jobId, viewerUserId) {
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE workspace_id = $1
         AND id = $2
       LIMIT 1`,
     [workspaceId, jobId],
   );
-  return jobFromRow(result.rows[0] || null);
+  return jobFromRow(result.rows[0] || null, viewerUserId);
 }
 
 async function getJobByIdempotencyKey(db, workspaceId, idempotencyKey) {
@@ -1969,7 +2072,42 @@ async function createCertificateJob(options) {
     CERTOPS_JOB_OPERATION_INVALID,
     "operation",
   );
+  if (operation === "renew" && !options.client) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await createCertificateJob({ ...options, client });
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
+  if (operation === "revoke-from-issuer" &&
+      (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
+       options.requestedByApiTokenId || options.requestedByConnectionId || !options.assignedAgentId ||
+       options.source !== "api" || options.mode !== "real" || options.subjectType !== "managed_certificate")) {
+    throw serviceError("Issuer revocation requires a confirmed workspace session and an exact issuance receipt", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  const issuerRevocationCheck = operation === "verify-issuer-revocation";
+  if (issuerRevocationCheck &&
+      (options.allowIssuerRevocationCheck !== true || !options.client || !options.assignedAgentId ||
+       options.source !== "control-plane" || options.mode !== "real" || options.subjectType !== "external" ||
+       !SUBJECT_ID_UUID_PATTERN.test(options.subjectId || "") || Object.keys(options.payload || {}).length > 0)) {
+    throw serviceError("Issuer revocation checks are created only for an existing revocation request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (operation !== "revoke-from-issuer" && options.payload &&
+      Object.keys(options.payload).some(key => key.startsWith("issuerRevocation"))) {
+    throw serviceError("Issuer revocation fields require the dedicated request", CERTOPS_JOB_OPERATION_INVALID);
+  }
+  if (options.payload?.certbotAccount !== undefined &&
+      (options.allowCertbotAccount !== true || operation !== "issue" || !options.client)) {
+    throw serviceError("Certbot account evidence requires the dedicated issuance service", CERTOPS_JOB_OPERATION_INVALID);
+  }
   // protocol_smoke is diagnostic-only and must never enter through the
   // general-purpose job-creation path: allowing it here would let a
   // protocol_smoke job pick up an approval gate, a per-CA cap check, a
@@ -2038,9 +2176,10 @@ async function createCertificateJob(options) {
   // workspace lock may still pass the column value as a hint; an explicit
   // true is OR'd in, but an explicit false cannot override a true DB value.
   // protocol_smoke is exempt by the same by-construction exclusion as every
-  // other approval-flow concept.
+  // other approval-flow concept. An issuer revocation check is exempt because
+  // it only reads public status for a request that was already authorized.
   const workspaceForcesApproval =
-    operation !== "protocol_smoke" &&
+    operation !== "protocol_smoke" && !issuerRevocationCheck &&
     (await resolveWorkspaceRequiresApprovalAlways(
       db,
       workspaceId,
@@ -2223,10 +2362,16 @@ async function createCertificateJob(options) {
     requiredTargetSelector,
     requiredDnsProvider,
     requiredCommandProfile,
-  } = resolveExecutorKindAndRouting(options, source, payload, autoAssignedAgentId);
+  } = resolveExecutorKindAndRouting({ ...options, operation }, source, payload, autoAssignedAgentId);
   if (["renew", "issue", "continue-enrollment"].includes(operation) && payload.target?.type === "windows-iis") {
     await require("./windowsIisConsent").assertIndependentIisTarget({ client:db,workspaceId,
       agentId:assignedAgentId,target:payload.target,recovery:operation === "continue-enrollment" });
+  }
+  if (usesHttp01(payload) && !assignedAgentId) {
+    throw serviceError(
+      "HTTP-01 runs on the host that serves the webroot, so the job must be assigned to that agent",
+      operation === "renew" ? CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE : CERTOPS_JOB_INVALID,
+    );
   }
   if (options.expectedRenewalRouting && (
     executorKind !== options.expectedRenewalRouting.executorKind ||
@@ -2278,6 +2423,14 @@ async function createCertificateJob(options) {
       WHERE workspace_id=$1::uuid AND original_job_id=$2::uuid
         AND certificate_id=$3::uuid AND agent_id=$4::uuid`, [workspaceId, job.id, subjectId, assignedAgentId]);
     if (match.rows.length !== 1) throw serviceError("ACME store job is missing its durable owner binding", CERTOPS_JOB_INVALID);
+  }
+
+  const queuesUnapprovedRenewal = operation === "renew" && subjectType === "managed_certificate" &&
+    mode === "real" && status === "pending";
+  if (queuesUnapprovedRenewal) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      JSON.stringify(["certops-renew", workspaceId, subjectId.toLowerCase()]),
+    ]);
   }
 
   // Idempotent replays must not be rejected by the per-CA cap: a retry of an
@@ -2333,6 +2486,20 @@ async function createCertificateJob(options) {
     }
     if (["revoked", "decommissioned"].includes(identity?.lifecycle_status)) {
       throw serviceError("Certificate lifecycle blocks this operation", "CERTOPS_CERTIFICATE_RETIRED");
+    }
+  }
+
+  if (queuesUnapprovedRenewal) {
+    const active = await findActiveJobForSubject({
+      client: db, workspaceId, subjectType, subjectId, operation: "renew", realOnly: true,
+    });
+    if (active) {
+      const error = serviceError(
+        "A renewal is already in progress for this certificate",
+        CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+      );
+      error.jobId = active.id;
+      throw error;
     }
   }
 
@@ -2535,6 +2702,7 @@ async function getCertificateJobById(options) {
     db,
     normalizeWorkspaceId(options.workspaceId),
     normalizeRequiredId(options.jobId),
+    options.viewerUserId,
   );
   if (!job) return null;
   const [withPending] = await attachJobPendingReasons({
@@ -2588,7 +2756,7 @@ async function findActiveJobForSubject(options) {
   const conditions = [
     "workspace_id = $1",
     "subject_type = $2",
-    "subject_id = $3",
+    subjectType === "managed_certificate" ? "lower(subject_id) = lower($3)" : "subject_id = $3",
     "status = ANY($4)",
   ];
 
@@ -2601,6 +2769,14 @@ async function findActiveJobForSubject(options) {
     );
     params.push(operation);
     conditions.push(`operation = $${params.length}`);
+  }
+  if (options.realOnly) conditions.push("COALESCE(mode, 'real') = 'real'");
+  if (options.ignoreExpiredOperatorApprovals) {
+    conditions.push(`NOT (status = 'pending_approval' AND EXISTS (
+      SELECT 1 FROM operator_action_requests r
+       WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+         AND r.state_override IS NULL AND r.approval_expires_at <= NOW()
+    ))`);
   }
 
   const result = await db.query(
@@ -2704,6 +2880,7 @@ async function listCertificateJobs(options) {
 
   const search = normalizeJobSearchQuery(options.q);
   if (search) {
+    const canReadTopology = options.canReadTopology === true ? "TRUE" : "FALSE";
     params.push(escapeIlikePattern(search.q));
     const idx = params.length;
     let fingerprintIdx = null;
@@ -2739,10 +2916,10 @@ async function listCertificateJobs(options) {
            AND mc.id::text = certificate_jobs.subject_id
            AND (
              COALESCE(mc.common_name, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
-             OR COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'${mcFingerprintMatch}
+             OR (${canReadTopology} AND COALESCE(mc.source_ref, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\')${mcFingerprintMatch}
            )
       )
-      OR EXISTS (
+      OR (${canReadTopology} AND EXISTS (
         SELECT 1 FROM certops_agents a
          WHERE a.workspace_id = certificate_jobs.workspace_id
            AND a.id IN (certificate_jobs.claimed_by_agent_id, certificate_jobs.assigned_agent_id)
@@ -2751,7 +2928,7 @@ async function listCertificateJobs(options) {
              OR COALESCE(a.hostname, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
              OR COALESCE(a.agent_id, '') ILIKE '%' || $${idx} || '%' ESCAPE '\\'
            )
-      )
+      ))
       OR EXISTS (
         SELECT 1 FROM certops_trust_anchors ta
          WHERE ta.workspace_id = certificate_jobs.workspace_id
@@ -2776,7 +2953,7 @@ async function listCertificateJobs(options) {
 
   params.push(limit, offset);
   const result = await db.query(
-    `SELECT ${SAFE_JOB_SELECT_FIELDS}
+    `SELECT ${SAFE_JOB_SELECT_FIELDS}, ${AUTOMATION_REQUEST_CREATORS}
        FROM certificate_jobs
       WHERE ${conditions.join(" AND ")}
       ORDER BY created_at DESC, id ASC
@@ -2787,7 +2964,7 @@ async function listCertificateJobs(options) {
   const withPending = await attachJobPendingReasons({
     db,
     workspaceId,
-    jobs: result.rows.map(jobFromRow),
+    jobs: result.rows.map(row => jobFromRow(row, options.viewerUserId)),
     env: options.env,
   });
   const items = await attachUserDisplayNames({
@@ -3025,6 +3202,9 @@ async function listCertificateJobLog(options) {
 }
 
 module.exports = {
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+  AUTOMATION_REQUEST_CREATORS,
+  automationRequestOrigin,
   CERTOPS_JOB_INVALID,
   CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
   CERTOPS_CERTIFICATE_NOT_FOUND,

@@ -20,6 +20,9 @@ describe("published image boot probes", () => {
     const refused =
       "AggregateError [ECONNREFUSED] at /app/node_modules/pg-pool/index.js";
     assert.equal(workerBootFailure({ status: 1 }, refused), null);
+    const safeRefusal = '{"level":"error","message":"Worker run failed","failureCode":"DB_CONNECTION_REFUSED"}';
+    assert.equal(workerBootFailure({ status: 1 }, safeRefusal), null);
+    assert.ok(workerBootFailure({ status: 125 }, safeRefusal));
     assert.equal(workerBootFailure({ status: 0 }, "completed"), null);
     for (const output of [
       "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'pg' imported from worker.js",
@@ -28,6 +31,7 @@ describe("published image boot probes", () => {
       "ReferenceError: config is not defined",
       "TypeError: cannot read properties of undefined",
       "unrecognized fatal error",
+      '{"level":"error","message":"Worker run failed"}',
       "ECONNREFUSED contacting the Docker daemon",
       refused + "\nReferenceError: shutdown is not defined",
     ]) {

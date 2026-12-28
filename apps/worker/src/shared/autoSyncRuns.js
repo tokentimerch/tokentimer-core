@@ -21,8 +21,8 @@ export function settingsSnapshot(config) {
   return snapshot;
 }
 
-export async function claimDueAutoSyncRuns(limit = 10) {
-  const client = await pool.connect();
+export async function claimDueAutoSyncRuns(limit = 10, { request, db = pool } = {}) {
+  const client = await db.connect();
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
@@ -31,8 +31,9 @@ export async function claimDueAutoSyncRuns(limit = 10) {
           AND (lease_until IS NULL OR lease_until <= NOW())
           AND (next_sync_at <= NOW()
             OR (active_run_id IS NOT NULL AND lease_until <= NOW()))
-        ORDER BY next_sync_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`,
-      [limit],
+          ${request ? "AND pending_manual_run AND id = $2 AND workspace_id = $3" : ""}
+        ORDER BY next_sync_at, id LIMIT $1 FOR UPDATE ${request ? "" : "SKIP LOCKED"}`,
+      request ? [limit, request.configId, request.workspaceId] : [limit],
     );
     const claimed = [];
     // Claim batches retain their due-time selection, but acquire durable
@@ -84,8 +85,8 @@ export function runContext(config) {
     lease_owner: config.leaseOwner, provider: config.provider };
 }
 
-export async function renewAutoSyncLease(config) {
-  const result = await pool.query(
+export async function renewAutoSyncLease(config, db = pool) {
+  const result = await db.query(
     `UPDATE auto_sync_configs SET lease_until = NOW() + INTERVAL '300 seconds'
       WHERE id = $1 AND active_run_id = $2 AND run_generation = $3
         AND scan_version = $4 AND lease_owner = $5 AND enabled = TRUE
@@ -96,8 +97,8 @@ export async function renewAutoSyncLease(config) {
   return result.rowCount === 1;
 }
 
-export async function withCurrentRun(config, callback) {
-  const client = await pool.connect();
+export async function withCurrentRun(config, callback, db = pool) {
+  const client = await db.connect();
   try {
     await client.query("BEGIN");
     const lock = await client.query(

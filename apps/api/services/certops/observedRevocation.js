@@ -1,10 +1,16 @@
 "use strict";
 
+const { withRevocationDiagnostics } = require("./observedRevocationDiagnostics");
+
 const VERDICTS = new Set(["good", "revoked", "issuer_revoked", "unknown"]);
 const CHAIN_STATES = new Set(["valid", "invalid", "unknown"]);
 
 // An absent legacy result is distinct from a malformed current observation.
 function normalizeObservedRevocation(metadata, serverObservedAt) {
+  return withRevocationDiagnostics(normalizeVerdict(metadata, serverObservedAt), metadata);
+}
+
+function normalizeVerdict(metadata, serverObservedAt) {
   const recognized = metadata && Object.keys(metadata).some((key) =>
     key.startsWith("observedRevocation") || key === "observedChainStatus" || key === "observedRevokedIssuerFingerprintSha256");
   if (!recognized) return null;

@@ -388,6 +388,8 @@ export const chakraSemanticTokens = {
     },
 
     // Status
+    'status.okText': { default: 'green.700', _dark: 'green.300' },
+    'status.infoText': { default: 'cyan.800', _dark: 'cyan.300' },
     'status.ok': {
       default: tokens.status.ok.light,
       _dark: tokens.status.ok.dark,
@@ -440,10 +442,9 @@ export function colorModeValue(lightColor, darkColor) {
 }
 
 /**
- * Get expiry status with AA-compliant colors and label
- * Returns color values and text for status badges
+ * Get expiry status. Use summaryColor for text on the modal surface.
  * @param {string|Date} expiry - Expiration date
- * @returns {Object} - { color, textColor, label }
+ * @returns {Object} - { color, textColor, summaryColor, label }
  */
 export function getExpiryStatus(expiry) {
   // Handle "never expires" sentinel value (year 9999 or 2099-12-31) or missing expiry
@@ -457,6 +458,7 @@ export function getExpiryStatus(expiry) {
     return {
       color: primitives.cyan[500], // Vibrant cyan
       textColor: '#ffffff',
+      summaryColor: 'status.infoText',
       label: 'Never expires',
     };
   }
@@ -470,6 +472,7 @@ export function getExpiryStatus(expiry) {
       return {
         color: primitives.slate[500],
         textColor: '#ffffff',
+        summaryColor: 'dashboard.modal.subtleText',
         label: 'Expired',
       };
     }
@@ -479,6 +482,7 @@ export function getExpiryStatus(expiry) {
       return {
         color: primitives.red[600],
         textColor: '#ffffff',
+        summaryColor: 'dashboard.modal.danger',
         label: 'Expires today',
       };
     }
@@ -488,6 +492,7 @@ export function getExpiryStatus(expiry) {
       return {
         color: primitives.red[600],
         textColor: '#ffffff',
+        summaryColor: 'dashboard.modal.danger',
         label: '≤ 7 days',
       };
     }
@@ -497,6 +502,7 @@ export function getExpiryStatus(expiry) {
       return {
         color: primitives.orange[500], // AA compliant
         textColor: '#ffffff',
+        summaryColor: 'dashboard.callout.warningText',
         label: '< 30 days',
       };
     }
@@ -507,6 +513,7 @@ export function getExpiryStatus(expiry) {
       return {
         color: primitives.green[500], // Vibrant green
         textColor: '#ffffff',
+        summaryColor: 'status.okText',
         label: '≥ 30 days',
       };
     }
@@ -515,12 +522,14 @@ export function getExpiryStatus(expiry) {
     return {
       color: primitives.green[500], // Vibrant green
       textColor: '#ffffff',
+      summaryColor: 'status.okText',
       label: 'Long term',
     };
   } catch (e) {
     return {
       color: primitives.slate[500],
       textColor: '#ffffff',
+      summaryColor: 'dashboard.modal.subtleText',
       label: 'Invalid date',
     };
   }

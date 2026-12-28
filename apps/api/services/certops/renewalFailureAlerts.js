@@ -30,7 +30,7 @@ const { pool } = require("../../db/database");
 const {
   RENEWAL_ALERTING_OPERATIONS,
 } = require("./renewalAlertPolicy");
-const { isFollowedByRetry } = require("./renewalRetry");
+const { renewalRetryStage } = require("./renewalRetry");
 const {
   shouldSkipRetiredCertificateAlert,
   loadRenewalAlertCertificate,
@@ -43,6 +43,9 @@ const {
   dedupeNormalizedDestinations,
 } = require("../../src/shared/contactGroups");
 const { loadAssignedGroupIds } = require("../../src/shared/replaceAssetContactGroups");
+const {
+  unreachableGroupsForAsset,
+} = require("../../../../packages/recipient-verification/groupReach");
 
 function unionSingleShotChannels(groups, settings) {
   const channels = [];
@@ -144,7 +147,8 @@ async function queueCertRenewalFailedAlert({
     return { queued: false, reason: "already_queued", alertKey };
   }
 
-  if (await isFollowedByRetry({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId })) {
+  const retryStage = await renewalRetryStage({ client, workspaceId: resolvedWorkspaceId, jobId: resolvedJobId });
+  if (retryStage === "intermediate") {
     return { queued: false, reason: "automatic_retry_scheduled", alertKey };
   }
 
@@ -189,6 +193,12 @@ async function queueCertRenewalFailedAlert({
     contactGroups: settings.contact_groups,
     assignedIds,
     defaultContactGroupId: settings.default_contact_group_id,
+    unreachableGroups: await unreachableGroupsForAsset(client, {
+      workspaceId: resolvedWorkspaceId,
+      settings,
+      assignedIds,
+      whatsapp: false,
+    }),
   });
   const channels = unionSingleShotChannels(resolvedGroups, settings);
 
@@ -225,7 +235,7 @@ async function queueCertRenewalFailedAlert({
       JSON.stringify(channels),
       resolvedWorkspaceId,
       resolvedJobId,
-      JSON.stringify({ renewalAlert: "queued", groups, channels }),
+      JSON.stringify({ renewalAlert: "queued", groups, channels, ...(retryStage ? { retryStage } : {}) }),
     ],
   );
 

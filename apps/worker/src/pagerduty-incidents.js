@@ -17,7 +17,9 @@ import {
 } from "./shared/webhookDestinations.js";
 import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import emailAddress from "../../../packages/email-address/index.js";
+import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import { deliveryWindowAdmission } from "./shared/deliveryWindow.js";
+import { rotationDateSourceLabel } from "./shared/rotationDeadlineLabel.js";
 import { notificationDeliveryState } from "./shared/notificationDeliveryState.js";
 import {
   pagerDutyDestinationId,
@@ -175,7 +177,14 @@ async function loadContext(client, workspaceId, tokenId) {
       WHERE w.id = $1`,
     [workspaceId, tokenId],
   );
-  return result.rows[0] || null;
+  const context = result.rows[0] || null;
+  if (context) {
+    context.unreachable_groups = await groupReach.unreachableGroupsForAsset(
+      client,
+      { workspaceId, settings: context, assignedIds: context.assigned_ids },
+    );
+  }
+  return context;
 }
 
 // Compare the decision's committed facts/settings again in the same statement
@@ -242,6 +251,7 @@ function resolvedGroups(context) {
     contactGroups: context.contact_groups,
     assignedIds: context.assigned_ids,
     defaultContactGroupId: context.default_contact_group_id,
+    unreachableGroups: context.unreachable_groups,
   });
 }
 
@@ -716,7 +726,7 @@ function triggerPayload(incident, context, webhook) {
       summary:
         webhook.template ||
         (context.kv_deadline === "rotation_policy" ?
-          `${name} rotation deadline: ${context.expiration} (${context.rotation_date_source}).` :
+          `${name} rotation deadline: ${context.expiration} (${rotationDateSourceLabel(context.rotation_date_source)}).` :
         `${name} ${days <= 0 ? `expired ${Math.abs(days)} day(s) ago` : `expires in ${days} day(s)`} (on ${context.expiration}).`),
       source: "TokenTimer",
       severity,

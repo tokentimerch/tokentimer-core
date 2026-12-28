@@ -56,6 +56,7 @@ const {
   readdManagingSource,
   replaceManagingSource,
 } = require("../services/certops/certificateIdentity");
+const { listRevocationOrigins } = require("../services/certops/revocationOrigins");
 const { CERTOPS_CERTIFICATE_TOO_LARGE } = require("../services/certops/parser");
 const {
   acknowledgeCsrNames,
@@ -417,12 +418,45 @@ async function attachAgentContactGroupIds(client, workspaceId, agents) {
   return agents;
 }
 
+// The path identifiers are UUIDs, and a database error detail never reaches the client.
+function issuerRevocationHandler(message, action) {
+  return async (req, res) => {
+    const { certId, jobId = certId } = req.params;
+    if (!UUID_PATTERN.test(certId) || !UUID_PATTERN.test(jobId)) {
+      return res.status(404).json({ error: "Certificate not found", code: "CERTOPS_CERTIFICATE_NOT_FOUND" });
+    }
+    try {
+      return await action(req, res, { workspaceId: req.workspace.id, registrationId: certId.toLowerCase() });
+    } catch (error) {
+      if (error.code === CERTOPS_WORKSPACE_PAUSED || error.code === CERTOPS_DISABLED) {
+        return res.status(error.code === CERTOPS_WORKSPACE_PAUSED ? 409 : 404).json({
+          error: error.message, code: error.code,
+        });
+      }
+      if (error.code === "23505" && error.constraint === "uq_certops_issuer_revocation_leaf") {
+        return res.status(409).json({ error: "An issuer revocation request already exists for this certificate.", code: "CERTOPS_ISSUER_REVOCATION_EXISTS" });
+      }
+      if (error.code === "CERTOPS_JOB_IDEMPOTENCY_CONFLICT") {
+        return res.status(409).json({ error: "The request ID was used for a different job.", code: error.code });
+      }
+      if (error.statusCode && /^(CERTOPS_ISSUER_REVOCATION_|CERTOPS_CERTIFICATE_NOT_FOUND$|INSUFFICIENT_ROLE$)/.test(error.code || "")) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      logger.error(message, { code: error.code || null, workspaceId: req.workspace?.id });
+      return res.status(500).json({ error: message, code: "INTERNAL_ERROR" });
+    }
+  };
+}
+
 function handleCertOpsError(res, err) {
   if (err?.code === "CERTOPS_ACME_STORE_INVALID") {
     return res.status(400).json({ error: err.message, code: err.code });
   }
   if (err?.code === "CERTOPS_ACME_STORE_ORDER_UNCERTAIN") {
     return res.status(409).json({ error: err.message, code: err.code });
+  }
+  if (err?.statusCode && /^CERTOPS_ISSUER_REVOCATION_/.test(err.code || "")) {
+    return res.status(err.statusCode).json({ error: err.message, code: err.code });
   }
   if (err?.code === "CERTOPS_WINDOWS_CONSENT_REFUSED") return res.status(409).json({ error:err.message,code:err.code });
   if (err?.statusCode && /^CERTOPS_(MATERIAL|DISTRIBUTION|PUBLICATION)_/.test(err.code || "")) {
@@ -926,6 +960,11 @@ function handleCertOpsError(res, err) {
     });
   }
 
+  if (err?.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS") {
+    return res.status(409).json({
+      error: err.message, code: err.code, jobId: err.jobId,
+    });
+  }
   if (err?.code === CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED || err?.code === "CERTOPS_ENROLLMENT_OPEN") {
     return res.status(409).json({
       error: err.message || "Per-CA renewal capacity exceeded",
@@ -1011,6 +1050,8 @@ function agentIdFromParams(req, res) {
 function jobListOptionsFromRequest(req) {
   return {
     workspaceId: req.workspace.id,
+    canReadTopology: viewer.canReadTopology(req),
+    viewerUserId: req.user?.id,
     limit: req.query.limit,
     offset: req.query.offset,
     status: req.query.status,
@@ -1032,10 +1073,7 @@ function jobCreateOptionsFromRequest(req) {
     subjectId: req.body?.subjectId,
     payload: req.body?.payload,
     idempotencyKey: req.body?.idempotencyKey,
-    // Optional pin to a specific agent (jobs.js: explicit assignment always
-    // wins over auto-assignment from the certificate's discovery agent).
-    // Lets an operator route a manual job to a known-good host instead of
-    // whichever eligible agent happens to poll first.
+    // A manual pin must respect host-bound targets such as an HTTP-01 webroot.
     assignedAgentId: req.body?.assignedAgentId,
     // Per-job approval gate: an explicitly requested boolean true makes
     // the job start at pending_approval; anything else defaults to false.
@@ -1391,6 +1429,7 @@ function bulkRenewCertificatesHandler({
             ok: false,
             errorCode: err.code,
             message: err.message || "CertOps job creation failed",
+            ...(err.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" && err.jobId ? { jobId: err.jobId } : {}),
           });
           continue;
         }
@@ -1544,6 +1583,10 @@ function jobSummary(job) {
     cancelledAt: job.cancelledAt,
     requestedByUserId: job.requestedByUserId,
     requestedByConnectionId: job.requestedByConnectionId ?? null,
+    ...(job.requestedViaAutomationToken ? {
+      requestedViaAutomationToken: true,
+      isAutomationTokenCreator: job.isAutomationTokenCreator,
+    } : {}),
     requestedByApiTokenId: job.requestedByApiTokenId,
     approvedByUserId: job.approvedByUserId,
     approvedByDisplayName: job.approvedByDisplayName ?? null,
@@ -1627,6 +1670,7 @@ function observationHistoryItem(item, includeTopology) {
     "fingerprintSha256",
     "observedRevocationVerdict",
     "observedRevocationState",
+    "observedRevocationReason",
     "observedRevocationCheckedAt",
     "observedRevocationValidUntil",
   ];
@@ -2511,6 +2555,7 @@ router.patch(
             agentId: agent.agentId,
             downtimeAlertsEnabled: agent.downtimeAlertsEnabled,
             contactGroupId: agent.contactGroupId,
+            contactGroupIds: agent.contactGroupIds,
           },
         });
 
@@ -2659,6 +2704,71 @@ router.put(
       });
     }
   },
+);
+
+router.get(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
+  getApiLimiter(),
+  requireCertOpsEnabled,
+  issuerRevocationHandler("Failed to load the issuer revocation status", async (req, res, target) => {
+    res.set("Cache-Control", "no-store");
+    const view = await require("../services/certops/issuerRevocationRead").readIssuerRevocation({
+      ...target, viewerUserId: req.user?.id ?? null,
+    });
+    return res.json(viewer.forRole(req, view, viewer.issuerRevocationForViewer));
+  }),
+);
+
+router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  issuerRevocationHandler("Failed to request issuer revocation", async (req, res, target) => {
+    const { job, created } = await require("../services/certops/issuerRevocationJobs").requestIssuerRevocation({
+      ...target, userId: req.user.id, body: req.body,
+    });
+    return res.status(created ? 201 : 200).json({
+      job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)),
+    });
+  }),
+);
+
+router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/confirm",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  issuerRevocationHandler("Failed to confirm the issuer revocation", async (req, res, target) => {
+    const job = await require("../services/certops/issuerRevocationJobs").confirmIssuerRevocationAgain({
+      ...target, jobId: req.params.jobId, userId: req.user.id, body: req.body,
+    });
+    return res.json({ job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)) });
+  }),
+);
+
+// Reads the public OCSP or CRL status through the issuing agent. It never
+// contacts the ACME API and never sends the revocation request again.
+router.post(
+  "/api/v1/workspaces/:id/certops/certificates/:certId/issuer-revocation/:jobId/check",
+  getApiLimiter(),
+  rejectKeyMaterial,
+  requireCertOpsEnabled,
+  requireCertOpsSessionUser,
+  requireCertOpsWriteRole,
+  requireWorkspaceCertOpsActive,
+  issuerRevocationHandler("Failed to check the issuer revocation status", async (req, res, target) => {
+    const { job } = await require("../services/certops/issuerRevocationVerification").requestStatusCheck({
+      ...target, jobId: req.params.jobId, userId: req.user.id,
+    });
+    return res.status(202).json({ job: redactClaimIdForNonAdmins(req, jobDetail(job, req.authz?.workspaceRole)) });
+  }),
 );
 
 router.post(
@@ -3119,6 +3229,7 @@ router.get(
     try {
       const job = await getCertificateJobById({
         workspaceId: req.workspace.id,
+        viewerUserId: req.user?.id,
         jobId,
       });
 
@@ -3670,7 +3781,7 @@ router.get(
         includeObservedRetired: req.query.includeObservedRetired,
         unmanaged: req.query.unmanaged,
         q: req.query.q,
-        canReadTopology: req.isWorkerCall || hasAtLeastRole(req.authz?.workspaceRole, "workspace_manager"),
+        canReadTopology: viewer.canReadTopology(req),
         sort: req.query.sort, direction: req.query.direction,
       });
       const enriched = await withRenewalState({
@@ -3702,6 +3813,27 @@ router.get(
     } catch (err) {
       return handleCertOpsError(res, err) || res.status(500).json({
         error: "Failed to load certificate identity", code: "INTERNAL_ERROR" });
+    }
+  },
+);
+
+router.get(
+  "/api/v1/workspaces/:id/certops/revocation-origins",
+  getApiLimiter(),
+  requireCertOpsEnabled,
+  // Responder addresses describe internal PKI, so this follows the agent list
+  // and stays manager-only.
+  requireCertOpsWriteRole,
+  async (req, res) => {
+    try {
+      const fingerprint = req.query.fingerprintSha256;
+      if (fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(String(fingerprint))) {
+        return res.status(400).json({ error: "Invalid certificate fingerprint", code: "VALIDATION_ERROR" });
+      }
+      return res.json(await listRevocationOrigins({ workspaceId: req.workspace.id, fingerprintSha256: fingerprint }));
+    } catch (err) {
+      return handleCertOpsError(res, err) || res.status(500).json({
+        error: "Failed to list revocation origins", code: "INTERNAL_ERROR" });
     }
   },
 );
@@ -3880,6 +4012,7 @@ router.get(
     try {
       const result = await listManagedCertificates({
         workspaceId: req.workspace.id,
+        canReadTopology: viewer.canReadTopology(req),
         limit: req.query.limit,
         offset: req.query.offset,
         status: req.query.status,

@@ -28,7 +28,11 @@ const {
   transferTokenAssociations,
 } = require("../services/workspaceTokenTransfer");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
-const { auditMetadataForViewer } = require("../services/certops/viewerVisibility");
+const { lockWorkspaces } = require("../services/systemAdmin");
+const {
+  AUDIT_TOPOLOGY_FIELDS_BY_ACTION,
+  redactAuditTopologyForRole,
+} = require("../services/certops/auditVisibility");
 const {
   CONNECTION_INITIALIZED,
   READ_ACTIVITY,
@@ -101,8 +105,8 @@ router.post(
             const firstName = parts[0] || "Owner";
             const lastName = parts.slice(1).join(" ");
             const ins = await pool.query(
-              `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by)
-               VALUES ($1,$2,$3,NULL,$4,$5) RETURNING id`,
+              `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by, automatic_owner_user_id)
+               VALUES ($1,$2,$3,NULL,$4,$5,$5) RETURNING id`,
               [
                 id,
                 String(firstName).trim(),
@@ -472,25 +476,22 @@ router.delete(
           code: "FORBIDDEN",
         });
       }
-      // Record audit without a hard FK to avoid race/FK issues. Persist workspaceId in metadata.
-      try {
-        await writeAudit({
-          actorUserId: userId,
-          subjectUserId: userId,
-          action: "WORKSPACE_DELETED",
-          targetType: "workspace",
-          workspaceId: null,
-          metadata: { name: ws.name, workspaceId: ws.id },
-        });
-      } catch (_err) {
-        logger.warn("Audit write failed (WORKSPACE_DELETED)", {
-          error: _err.message,
-        });
-      }
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        await deleteWorkspaces(client, [ws.id]);
+        const deleted = await deleteWorkspaces(client, [ws.id]);
+        if (deleted) {
+          // The event must commit with the deletion and survive its FK cascade.
+          await writeAudit({
+            client,
+            actorUserId: userId,
+            subjectUserId: userId,
+            action: "WORKSPACE_DELETED",
+            targetType: "workspace",
+            workspaceId: null,
+            metadata: { name: ws.name, workspaceId: ws.id },
+          });
+        }
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
@@ -583,7 +584,7 @@ router.post(
       await memberClient.query("BEGIN");
       memberTransaction = true;
       const lockedUsers = await memberClient.query("SELECT id FROM users WHERE id IN ($1,$2) OR LOWER(email)=$3 ORDER BY id FOR SHARE", [ws.created_by, userId, normalizedEmail]);
-      const lockedWorkspace = await memberClient.query("SELECT created_by,plan FROM workspaces WHERE id=$1 FOR SHARE", [ws.id]);
+      const lockedWorkspace = await memberClient.query("SELECT created_by,plan FROM workspaces WHERE id=$1 FOR UPDATE", [ws.id]);
       if (!lockedWorkspace.rows[0] || String(lockedWorkspace.rows[0].created_by) !== String(ws.created_by)) {
         return res.status(409).json({ error: "Workspace ownership changed", code: "WORKSPACE_CHANGED" });
       }
@@ -836,10 +837,16 @@ router.post(
     }
   },
 );
-async function withLockedWorkspaceMember(workspaceId, userId, change) {
+async function withLockedWorkspaceMember(workspaceId, { userId, actorUserId }, change) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // The audit event refers to both people. See the lock order in systemAdmin.js.
+    await client.query(
+      "SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR KEY SHARE",
+      [actorUserId, userId],
+    );
+    await lockWorkspaces(client, "SELECT $1::uuid", [workspaceId]);
     const { rows } = await client.query(
       "SELECT role FROM workspace_memberships WHERE user_id=$1 AND workspace_id=$2 FOR UPDATE",
       [userId, workspaceId],
@@ -887,11 +894,30 @@ router.patch(
       }
       const outcome = await withLockedWorkspaceMember(
         ws.id,
-        targetUserId,
+        { userId: targetUserId, actorUserId: userId },
         async (client, currentRole) => {
           if (!currentRole) return "missing";
           if (currentRole === "admin") return "protected";
-          if (currentRole === nextRole) return "unchanged";
+          if (currentRole === nextRole) {
+            // Confirming access that the system admin role added makes it a role given here.
+            const confirmed = await client.query(
+              `UPDATE workspace_memberships
+                  SET system_admin_grant = NULL, source = 'manual', source_provider_slug = NULL
+                WHERE user_id = $1 AND workspace_id = $2 AND system_admin_grant IS NOT NULL`,
+              [targetUserId, ws.id],
+            );
+            if (confirmed.rowCount === 0) return "unchanged";
+            await writeAudit({
+              client,
+              actorUserId: userId,
+              subjectUserId: targetUserId,
+              action: "MEMBER_ROLE_CHANGED",
+              targetType: "workspace",
+              workspaceId: ws.id,
+              metadata: { role: nextRole, previous_role: currentRole, reason: "system_admin_access_confirmed" },
+            });
+            return "changed";
+          }
 
           const updated = await client.query(
             `UPDATE workspace_memberships
@@ -963,7 +989,7 @@ router.delete(
       }
       const outcome = await withLockedWorkspaceMember(
         ws.id,
-        targetUserId,
+        { userId: targetUserId, actorUserId: userId },
         async (client, targetRole) => {
           if (!targetRole) return "missing";
           if (targetRole === "admin") return "protected";
@@ -1153,49 +1179,6 @@ router.delete(
 );
 
 // Section endpoints removed: sections have been simplified to a free-text token field.
-
-/**
- * Deployment topology (paths, CA endpoint, command reference, DNS zone/provider)
- * that a small number of machine-initiated CertOps audit events carry in
- * metadata, keyed by the action that carries it.
- *
- * These events are written for operator troubleshooting (ADR-0011) and are not
- * wrong to record. The gap is on the read side: this audit feed is intentionally
- * viewer-readable (see docs-selfhosted/audit.mdx "workspace scope"), while the
- * renewal-profile routes gate the identical information behind
- * workspace_manager because it discloses where a certificate's private key
- * lives and what deploys to it (see the CertOps profile-read hardening work).
- * Returning it here for any workspace member would defeat that gate through a
- * second, unguarded path. Redacting at read time keeps the full row available
- * to whoever runs the direct DB/export path documented for admins, while
- * closing the gap for the one endpoint every member can call.
- */
-const AUDIT_TOPOLOGY_FIELDS_BY_ACTION = Object.freeze({
-  CERTOPS_RENEWAL_PROFILE_DERIVED: [
-    "commandRef",
-    "caEndpoint",
-    "certPath",
-    "dnsProvider",
-    "dnsZone",
-  ],
-  CERTOPS_CERTIFICATE_ISSUED: ["deployedCertPath"],
-  CERTOPS_ISSUER_PREFLIGHT_DISPATCHED: ["caConfig"],
-  CERTOPS_ISSUER_KEY_CONFIRMED: ["caConfig"],
-  CERTOPS_WINDOWS_STORE_REASSOCIATED: ["dnsName"],
-});
-
-// Every CertOps action also loses the location fields that the certificate and
-// job routes hide (services/certops/viewerVisibility.js). The metadata then says
-// `topologyRedacted`: null would be indistinguishable from "never recorded".
-function redactAuditTopologyForRole(row, role) {
-  if (hasAtLeastRole(role, "workspace_manager")) return row;
-  if (!String(row?.action || "").startsWith("CERTOPS_")) return row;
-  const metadata = auditMetadataForViewer(
-    row.metadata,
-    AUDIT_TOPOLOGY_FIELDS_BY_ACTION[row.action],
-  );
-  return metadata === row.metadata ? row : { ...row, metadata };
-}
 
 // Who connected an assistant and what it read is for audit readers. The row
 // itself is the disclosure, so this member-readable feed leaves it out instead

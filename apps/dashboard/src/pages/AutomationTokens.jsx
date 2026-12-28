@@ -4,6 +4,7 @@ import {
   Box,
   Checkbox,
   FormControl,
+  FormHelperText,
   FormLabel,
   HStack,
   Input,
@@ -38,6 +39,8 @@ function WorkspaceTokens({ workspaceId }) {
   const [workspace, setWorkspace] = useState(null);
   const [tokens, setTokens] = useState(null);
   const [name, setName] = useState('');
+  const nameLength = Array.from(name.trim()).length;
+  const invalidName = nameLength < 3 || nameLength > 100;
   const [days, setDays] = useState('90');
   const [scopes, setScopes] = useState(DEFAULT_SCOPES);
   const [track, setTrack] = useState(true);
@@ -79,7 +82,7 @@ function WorkspaceTokens({ workspaceId }) {
 
   async function create(event) {
     event.preventDefault();
-    if (busy || secret || !tokens || needsReload) return;
+    if (busy || secret || !tokens || needsReload || invalidName) return;
     setBusy(true);
     setError('');
     try {
@@ -103,7 +106,16 @@ function WorkspaceTokens({ workspaceId }) {
       setDays('90');
       setScopes(DEFAULT_SCOPES);
       setTrack(true);
-    } catch {
+    } catch (failure) {
+      const { status, data } = failure?.response || {};
+      if (status >= 400 && status < 500 && status !== 408) {
+        setError(
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Token creation was refused. Check the name, scopes and expiry.'
+        );
+        return;
+      }
       setNeedsReload(true);
       setError(
         'Could not confirm token creation. Refresh the list. If the new token is there but you did not receive its secret, revoke it before creating a replacement.'
@@ -131,22 +143,29 @@ function WorkspaceTokens({ workspaceId }) {
 
   return (
     <VStack align='stretch' spacing={SETTINGS_SECTION_GAP}>
-      {error && <DashboardErrorAlert>{error}</DashboardErrorAlert>}
-      {(!tokens || needsReload) &&
-        (error ? (
-          <DashboardActionButton
-            alignSelf='start'
-            variant='outline'
-            onClick={() => {
-              setError('');
-              setAttempt(value => value + 1);
-            }}
-          >
-            {needsReload ? 'Refresh token list' : 'Retry'}
-          </DashboardActionButton>
-        ) : (
-          <DashboardState type='loading' title='Loading automation tokens…' />
-        ))}
+      {(error || !tokens || needsReload) && (
+        <DashboardPanel as='section' aria-label='Automation token status'>
+          {error ? (
+            <VStack align='stretch' spacing={3}>
+              <DashboardErrorAlert>{error}</DashboardErrorAlert>
+              {(!tokens || needsReload) && (
+                <DashboardActionButton
+                  alignSelf='start'
+                  variant='outline'
+                  onClick={() => {
+                    setError('');
+                    setAttempt(value => value + 1);
+                  }}
+                >
+                  {needsReload ? 'Refresh token list' : 'Retry'}
+                </DashboardActionButton>
+              )}
+            </VStack>
+          ) : (
+            <DashboardState type='loading' title='Loading automation tokens…' />
+          )}
+        </DashboardPanel>
+      )}
       {tokens && (
         <>
           <DashboardPanel>
@@ -166,6 +185,7 @@ function WorkspaceTokens({ workspaceId }) {
                 <Input
                   size='sm'
                   aria-label='Automation token secret'
+                  fontFamily='mono'
                   value={secret}
                   readOnly
                   onFocus={event => event.target.select()}
@@ -215,17 +235,32 @@ function WorkspaceTokens({ workspaceId }) {
                   spacing={4}
                   maxW='40rem'
                 >
-                  <FormControl isRequired>
+                  <FormControl
+                    isRequired
+                    isInvalid={name.length > 0 && invalidName}
+                  >
                     <FormLabel fontSize='sm'>Token name</FormLabel>
                     <Input
                       ref={nameInput}
                       size='sm'
                       placeholder='e.g. Scheduled Vault scan'
+                      _placeholder={{ color: muted }}
                       value={name}
                       onChange={event => setName(event.target.value)}
-                      minLength={3}
-                      maxLength={100}
                     />
+                    <FormHelperText
+                      color={
+                        name.length > 0 && invalidName
+                          ? 'dashboard.state.danger'
+                          : muted
+                      }
+                      fontSize='xs'
+                      aria-live='polite'
+                    >
+                      {name.length > 0 && invalidName
+                        ? `Use 3 to 100 characters. Current length: ${nameLength}.`
+                        : '3 to 100 characters'}
+                    </FormHelperText>
                   </FormControl>
                   <FormControl isRequired>
                     <FormLabel fontSize='sm'>Expires in (days)</FormLabel>
@@ -240,12 +275,13 @@ function WorkspaceTokens({ workspaceId }) {
                     />
                   </FormControl>
                 </SimpleGrid>
-                <VStack as='fieldset' align='start' spacing={2}>
+                <VStack as='fieldset' minW={0} align='start' spacing={2}>
                   <Text as='legend' fontSize='sm' fontWeight='medium' mb={2}>
                     Scopes
                   </Text>
                   {SCOPES.map(([id, label]) => (
                     <Checkbox
+                      size='sm'
                       key={id}
                       isChecked={scopes.includes(id)}
                       onChange={event => {
@@ -269,6 +305,7 @@ function WorkspaceTokens({ workspaceId }) {
                   )}
                 </VStack>
                 <Checkbox
+                  size='sm'
                   isChecked={track}
                   onChange={event => setTrack(event.target.checked)}
                 >
@@ -283,10 +320,7 @@ function WorkspaceTokens({ workspaceId }) {
                   colorScheme='blue'
                   isLoading={busy && !revokeId}
                   isDisabled={
-                    busy ||
-                    needsReload ||
-                    !scopes.length ||
-                    name.trim().length < 3
+                    busy || needsReload || !scopes.length || invalidName
                   }
                 >
                   Create token
@@ -311,13 +345,30 @@ function WorkspaceTokens({ workspaceId }) {
                   pt={3}
                 >
                   <HStack wrap='wrap'>
-                    <Text fontWeight='medium' overflowWrap='anywhere'>
+                    <Text
+                      fontSize='sm'
+                      fontWeight='semibold'
+                      overflowWrap='anywhere'
+                    >
                       {token.name}
                     </Text>
-                    <Badge>{token.status}</Badge>
+                    <Badge
+                      colorScheme={
+                        token.status === 'active'
+                          ? 'green'
+                          : token.status === 'expired'
+                            ? 'orange'
+                            : 'gray'
+                      }
+                    >
+                      {token.status}
+                    </Badge>
                   </HStack>
                   <Text color={muted} fontSize='sm'>
-                    {token.token_prefix} · {token.scopes.join(', ')}
+                    <Text as='span' fontFamily='mono'>
+                      {token.token_prefix}
+                    </Text>{' '}
+                    · {token.scopes.join(', ')}
                   </Text>
                   <Text color={muted} fontSize='sm'>
                     Expires {formatDateTime(token.expires_at)}

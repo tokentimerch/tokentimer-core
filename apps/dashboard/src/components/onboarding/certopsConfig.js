@@ -424,6 +424,30 @@ export function agentRestartCommandFor(os) {
     : 'sudo systemctl restart tokentimer-agent';
 }
 
+export function agentConfigCopyCommandFor(os) {
+  const path = agentConfigPathFor(os);
+  return os === 'windows'
+    ? `Copy-Item ${path} ${path}.bak`
+    : `sudo cp -p ${path} ${path}.bak`;
+}
+
+export function agentConfigRestoreCommandFor(os) {
+  const path = agentConfigPathFor(os);
+  return os === 'windows'
+    ? `Copy-Item ${path}.bak ${path}`
+    : `sudo cp -p ${path}.bak ${path}`;
+}
+
+/**
+ * Shows whether the agent stayed up, and its last log lines. A restart command
+ * succeeds even when the agent then refuses its file, so this waits first.
+ */
+export function agentCheckCommandFor(os) {
+  return os === 'windows'
+    ? 'Start-Sleep 3; Get-Service TokenTimerAgent; Get-Content C:\\ProgramData\\TokenTimerAgent\\state\\host.log -Tail 5'
+    : 'sleep 3; systemctl is-active tokentimer-agent; sudo journalctl -u tokentimer-agent -n 5 --no-pager';
+}
+
 /**
  * Observe-only agent configuration: it registers and reports discovery, and
  * never claims jobs, because execution stays disabled.
@@ -433,6 +457,7 @@ export function parseRevocationOrigins(value = '') {
     .split(/[\s,]+/)
     .filter(Boolean);
   if (origins.length > 128) return { ok: false };
+  const distinct = new Set();
   for (const origin of origins) {
     if (origin.length > 2048) return { ok: false };
     try {
@@ -446,11 +471,12 @@ export function parseRevocationOrigins(value = '') {
         url.pathname !== '/'
       )
         return { ok: false };
+      distinct.add(url.origin);
     } catch {
       return { ok: false };
     }
   }
-  return { ok: true, origins: [...new Set(origins)] };
+  return { ok: true, origins: [...distinct] };
 }
 
 export function buildObserveConfig({ os, directories = [] }) {

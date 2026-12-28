@@ -332,10 +332,27 @@ describe('Core provider administration', () => {
     const retire = await screen.findByRole('button', {
       name: 'Retire provider',
     });
+    expect(
+      screen.getByRole('option', { name: 'Delete permanently' })
+    ).toHaveValue('drop');
+    expect(
+      screen.getByRole('option', { name: 'Remove SSO access' })
+    ).toHaveValue('delete');
     expect(screen.getByText('Group mappings: 1')).toBeInTheDocument();
     expect(
       screen.getByText('Provider-managed administrator grants: 1')
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Manager access it automatically gave them since version 0.24.0. Older access may stay/
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'list it with a command' })
+    ).toHaveAttribute(
+      'href',
+      'https://tokentimer.ch/docs/self-hosted/authentication#review-former-system-administrators'
+    );
     expect(retire).toBeDisabled();
     enter(/Linked identity cleanup/, 'archive');
     expect(retire).toBeDisabled();

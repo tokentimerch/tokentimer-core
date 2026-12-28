@@ -40,7 +40,26 @@ The worker's polling cadence (`WORKER_AUTO_SYNC_CRON` in Compose or `worker.cron
 
 To set a deployment-wide scan limit for GitHub and GitLab auto-sync, set `AUTO_SYNC_MAX_ITEMS` in the Compose `.env` file or `worker.env.AUTO_SYNC_MAX_ITEMS` in Helm values. Use an integer from 1 to 2,000. A valid value overrides saved connection limits. With the setting unset or invalid, the worker uses the saved limit or 2,000 by default.
 
-Use **Manage auto-sync** to review or edit a saved connection. **Run now** requests a scan; repeated clicks while one is active coalesce into one later run. Disabled configurations do not run queued requests until enabled.
+Use **Manage auto-sync** to review or edit a saved connection. Disabled configurations do not run saved requests until enabled.
+
+### Run a sync now
+
+**Sync now** asks the API to start a run in the background. It uses the saved settings, so select **Save changes** first if you edited them. It uses the same scan, import, filters, cleanup and failure alerts as a scheduled run.
+
+- **Starting sync**: the request is saved and no other run is active.
+- **Sync queued**: a run is already active. All requests made meanwhile share one run, which starts when it ends.
+- **Sync running**: the run has started. Its **Run ID** also appears in **Recent runs**, followed by the result.
+
+You can close the window. When you open it again, it shows the progress of your request.
+
+After 90 seconds without a start, the dashboard shows that the request is still saved. The scheduled worker can pick it up at its next check, which takes up to 10 syncs. If it stays pending, an administrator can check the API logs for background dispatch errors and confirm that the scheduled worker is healthy.
+
+- **Compose** uses the `worker-auto-sync` service for scheduled checks.
+- **Helm** uses the `auto-sync` CronJob, which runs every minute by default.
+
+If the API or worker stops during a run, the run stays protected for up to five minutes. A scheduled check can replace it after its lease expires.
+
+From a script, `POST /api/v1/workspaces/{id}/auto-sync/{configId}/run` returns `state` and `run_generation`. Look for that `generation` in `GET .../runs` to read the status of exactly this run.
 
 ## Verify an update
 

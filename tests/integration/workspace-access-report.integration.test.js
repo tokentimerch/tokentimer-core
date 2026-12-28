@@ -134,12 +134,14 @@ describe("Workspace access report (real database)", function () {
       const unverified = await addUser(client, { email_verified: false });
       const systemAdmin = await addUser(client, { is_admin: true });
       const invited = await addUser(client);
+      const removed = await addUser(client);
       const viaSso = await addUser(client, { auth_method: "oidc" });
       const workspace = await addWorkspace(client, admin, {
         [admin]: "admin",
         [unverified]: "viewer",
         [systemAdmin]: "workspace_manager",
         [invited]: "workspace_manager",
+        [removed]: "workspace_manager",
       });
       await addWorkspace(client, recent, { [recent]: "admin" });
       await client.query(
@@ -148,8 +150,11 @@ describe("Workspace access report (real database)", function () {
       );
       await client.query(
         `INSERT INTO audit_events (actor_user_id, subject_user_id, workspace_id, action)
-         VALUES ($1, $1, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED')`,
-        [invited, workspace],
+         VALUES ($1, $1, $2, 'MEMBER_REMOVED'),
+                ($1, $1, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED'),
+                ($3, $3, $2, 'WORKSPACE_MEMBERSHIP_ACCEPTED'),
+                ($1, $3, $2, 'MEMBER_REMOVED')`,
+        [invited, workspace, removed],
       );
       await client.query(
         "INSERT INTO sso_providers (slug, type, display_name, enabled) VALUES ($1, 'oidc', $2, FALSE)",
@@ -190,10 +195,56 @@ describe("Workspace access report (real database)", function () {
       const unexplained = report.managers_without_recorded_origin.map((item) => item.user_id);
       expect(unexplained).to.include(systemAdmin);
       expect(unexplained).to.not.include(invited);
+      expect(unexplained).to.include(removed);
       expect(forWorkspace(report.pending_admin_invitations, workspace)).to.have.length(1);
 
       // Names, addresses and credentials of every seeded row carry the marker.
       expect(JSON.stringify(report)).to.not.include(MARKER);
+    });
+  });
+
+  it("only lists active assistant connections that use the creator's implicit access", async () => {
+    await inRolledBackTransaction(async (client) => {
+      const { createConnection, revokeConnection } = require("../../apps/api/services/operator/connections");
+      const userId = await addUser(client);
+      const workspaceId = await addWorkspace(client, userId);
+      const explicit = await addWorkspace(client, userId, { [userId]: "viewer" });
+      const issue = async (workspaceId) => (await createConnection({
+        client, workspaceId, userId, name: MARKER, roleCeiling: "viewer",
+        scopes: ["mcp:identity:read"], noExpiry: true,
+      })).connection.id;
+      const active = await issue(workspaceId);
+      const expired = await issue(workspaceId);
+      const revoked = await issue(workspaceId);
+      await issue(explicit);
+      await revokeConnection({ client, workspaceId, connectionId: revoked, revokedBy: userId });
+      await client.query(
+        "UPDATE operator_connections SET created_at = NOW() - INTERVAL '2 days', expires_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+        [expired],
+      );
+
+      const report = await collectReport(client);
+      expect(forWorkspace(report.connections_using_creator_access, workspaceId)).to.deep.equal([
+        { connection_id: active, workspace_id: workspaceId, user_id: userId, role_ceiling: "viewer" },
+      ]);
+      expect(forWorkspace(report.connections_using_creator_access, explicit)).to.deep.equal([]);
+      expect(JSON.stringify(report)).to.not.include(MARKER);
+    });
+  });
+
+  it("uses the requested inactivity period for an admin who signed in 60 days ago", async () => {
+    await inRolledBackTransaction(async (client) => {
+      const userId = await addUser(client);
+      await addWorkspace(client, userId, { [userId]: "admin" });
+      await client.query(
+        `INSERT INTO audit_events (actor_user_id, subject_user_id, action, occurred_at)
+         VALUES ($1, $1, 'LOGIN_SUCCESS', NOW() - INTERVAL '60 days')`,
+        [userId],
+      );
+      const listed = async (inactiveDays) =>
+        (await collectReport(client, { inactiveDays })).admins_without_recent_sign_in.some((r) => r.user_id === userId);
+      expect(await listed(30)).to.equal(true);
+      expect(await listed(180)).to.equal(false);
     });
   });
 
@@ -267,7 +318,7 @@ describe("Workspace access report (real database)", function () {
           invited_by INTEGER);
         CREATE TABLE workspace_invitations (id UUID, workspace_id UUID, role TEXT,
           accepted_at TIMESTAMPTZ, created_at TIMESTAMPTZ);
-        CREATE TABLE audit_events (actor_user_id INTEGER, subject_user_id INTEGER,
+        CREATE TABLE audit_events (id SERIAL PRIMARY KEY, actor_user_id INTEGER, subject_user_id INTEGER,
           workspace_id UUID, action TEXT, occurred_at TIMESTAMPTZ);
         CREATE TABLE migrations (version INTEGER);
         INSERT INTO users VALUES (1, 'a@example.test', 'A', 'local', TRUE, TRUE),
@@ -298,6 +349,8 @@ describe("Workspace access report (real database)", function () {
     let refusal;
     const client = await pool.connect();
     const observed = {
+      on: client.on.bind(client),
+      off: client.off.bind(client),
       async query(text, values) {
         statements.push(text);
         const result = await client.query(text, values);

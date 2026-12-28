@@ -75,7 +75,7 @@ export default function AzureInventoryAuthFields({
             </RadioGroup>
           </Box>
           {authMethod === 'token' ? (
-            <Box minW='320px'>
+            <Box minW={{ base: 'full', sm: '320px' }}>
               <Text fontSize='sm' mb={1}>
                 Access token
               </Text>
@@ -105,7 +105,7 @@ export default function AzureInventoryAuthFields({
             </Box>
           ) : (
             <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-              <Box minW='220px'>
+              <Box minW={{ base: 'full', sm: '220px' }}>
                 <Text fontSize='sm' mb={1}>
                   Tenant ID
                 </Text>
@@ -115,7 +115,7 @@ export default function AzureInventoryAuthFields({
                   onChange={e => onTenantIdChange(e.target.value)}
                 />
               </Box>
-              <Box minW='220px'>
+              <Box minW={{ base: 'full', sm: '220px' }}>
                 <Text fontSize='sm' mb={1}>
                   Application (client) ID
                 </Text>
@@ -125,7 +125,7 @@ export default function AzureInventoryAuthFields({
                   onChange={e => onClientIdChange(e.target.value)}
                 />
               </Box>
-              <Box minW='220px'>
+              <Box minW={{ base: 'full', sm: '220px' }}>
                 <Text fontSize='sm' mb={1}>
                   Client secret
                 </Text>

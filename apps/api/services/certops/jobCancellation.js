@@ -17,7 +17,7 @@ const CERTOPS_JOB_CANCELLATION_UNAVAILABLE = "CERTOPS_JOB_CANCELLATION_UNAVAILAB
 const CERTOPS_JOB_CANCELLATION_UNSUPPORTED = "CERTOPS_JOB_CANCELLATION_UNSUPPORTED";
 const CERTOPS_JOB_CANCELLATION_FORBIDDEN = "CERTOPS_JOB_CANCELLATION_FORBIDDEN";
 const UNKNOWN_EFFECT_REASON = "operator_cancelled_after_execution_started";
-const READ_ONLY_OPERATIONS = new Set(["noop", "adcs-preflight"]);
+const READ_ONLY_OPERATIONS = new Set(["noop", "adcs-preflight", "verify-issuer-revocation"]);
 
 const MATERIAL_JOB_FIELDS = [
   "publication", "materialDeployment", "materialCleanup", "materialReconciliation",
@@ -31,11 +31,23 @@ function cancellationBlockReason(job) {
   if (job.enrollmentId || isMarkedAdcsJob(job)) {
     return "Use the AD CS enrollment controls to cancel or recover this job";
   }
-  if (MATERIAL_JOB_FIELDS.some(field => job.payload?.[field])) {
+  const renewalWithoutApproval = job.operation === "renew" && job.mode !== "dry_run" &&
+    job.status !== "pending_approval" && !job.approvedAt;
+  if (MATERIAL_JOB_FIELDS.some(field => job.payload?.[field] &&
+      !(renewalWithoutApproval && field === "publication"))) {
     return "Use the distribution lifecycle controls to manage this job";
   }
   if (job.executorKind !== "agent" || ["executor", "external", "controller_provisioning"].includes(job.source)) {
     return NO_AGENT_DISPATCH;
+  }
+  if (renewalWithoutApproval) {
+    // The existing cancellation trigger releases a publication only when the
+    // job and the allocation have never been claimed.
+    if (job.status === "pending" && !job.claimId && !job.claimedByAgentId &&
+        !job.startedAt && !job.attemptCount && !job.leaseExpiresAt && !job.leaseRenewedAt) {
+      return null;
+    }
+    return "This renewal can only be cancelled before an agent picks it up";
   }
   if (job.status === "pending_approval") return null;
   if ((job.status === "pending" || job.status === "approved") && job.assignedAgentId) return null;
@@ -56,7 +68,9 @@ async function cancelCertificateJob({ client, workspaceId, jobId, actorUserId, c
   const { rows: [job] } = await client.query(
     `SELECT id, status, mode, operation, source, payload, enrollment_id AS "enrollmentId",
             COALESCE(executor_kind, 'agent') AS "executorKind", assigned_agent_id AS "assignedAgentId",
-            claimed_by_agent_id AS "claimedByAgentId", claim_id AS "claimId", lease_renewed_at,
+            claimed_by_agent_id AS "claimedByAgentId", claim_id AS "claimId",
+            approved_at AS "approvedAt", started_at AS "startedAt", attempt_count AS "attemptCount",
+            lease_expires_at AS "leaseExpiresAt", lease_renewed_at AS "leaseRenewedAt",
             needs_operator_reconciliation AS "needsOperatorReconciliation"
        FROM certificate_jobs
       WHERE workspace_id = $1 AND id = $2
@@ -78,7 +92,7 @@ async function cancelCertificateJob({ client, workspaceId, jobId, actorUserId, c
   // Dispatched agents must confirm their initial lease before they execute.
   // The confirmation sets running and lease_renewed_at under the same lock.
   const needsOperatorReconciliation = job.mode !== "dry_run" && !READ_ONLY_OPERATIONS.has(job.operation) &&
-    (job.status === "running" || (job.status === "claimed" && job.lease_renewed_at != null));
+    (job.status === "running" || (job.status === "claimed" && job.leaseRenewedAt != null));
   const status = needsOperatorReconciliation ? "orphaned_unknown_effect" : "cancelled";
   const message = needsOperatorReconciliation
     ? "Operator cancelled control-plane execution after work may have started. Verify the host before retrying."

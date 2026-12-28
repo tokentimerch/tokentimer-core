@@ -305,6 +305,7 @@ test("a host name reaches its own site on a server with several sites", () =>
 test("an IP address needs a name to reach the site behind it", () =>
   withTwoSites(async ({ check, requested }) => {
     assert.equal((await check({ host: "127.0.0.1" })).verified, false);
+    assert.equal((await check({ host: "web-01.internal", servername: null })).verified, false);
     assert.deepEqual(requested, []);
     for (const host of ["127.0.0.1", "web-01.internal"]) {
       const servername = resolveCheckServername({ certificatePem: LEAF_CERT_PEM, host });
@@ -323,7 +324,9 @@ test("resolveCheckServername only picks a name the certificate covers", () => {
   assert.equal(pick(WILDCARD_CERT_PEM, "app.example.test", undefined), "app.example.test");
   assert.equal(pick(LEAF_CERT_PEM, "WWW.valid.example.com.", undefined), "www.valid.example.com");
   assert.equal(pick(WILDCARD_CERT_PEM, "b\u00fccher.example", "app.example.test"), "xn--bcher-kva.example");
-  assert.equal(pick(WILDCARD_CERT_PEM, "10.0.0.5", "*.example.test"), "xn--bcher-kva.example");
+  assert.equal(pick(WILDCARD_CERT_PEM, "10.0.0.5", "*.example.test"), "tokentimer-probe.example.test");
+  assert.equal(pick(WILDCARD_CERT_PEM, "10.0.0.5", "*.unrelated.test"), "xn--bcher-kva.example");
+  assert.equal(pick(readFixture("wildcard-only.crt.pem"), "10.0.0.5"), "tokentimer-probe.example.test");
 });
 
 // ---------------------------------------------------------------------------
@@ -332,13 +335,14 @@ test("resolveCheckServername only picks a name the certificate covers", () => {
 
 test("socket error => verified: false with detail, never throws", async () => {
   const connectImpl = makeConnectStub({
-    error: new Error("connect ECONNREFUSED 127.0.0.1:8443"),
+    error: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8443"), { code: "ECONNREFUSED" }),
   });
   const result = await verifyDeployedCertificate(baseVerifyInputs(connectImpl));
 
   assert.equal(result.verified, false);
   assert.equal(result.actualFingerprintSha256, null);
   assert.match(result.detail, /ECONNREFUSED/);
+  assert.equal(result.reason, "connection refused");
 });
 
 test("handshake that never completes => verified: false via timeout", async () => {
@@ -350,6 +354,7 @@ test("handshake that never completes => verified: false via timeout", async () =
   assert.equal(result.verified, false);
   assert.equal(result.actualFingerprintSha256, null);
   assert.match(result.detail, /timed out after 50 ms/);
+  assert.equal(result.reason, "TLS probe timed out");
 });
 
 test("connectImpl throwing synchronously => verified: false, never throws", async () => {
@@ -359,6 +364,7 @@ test("connectImpl throwing synchronously => verified: false, never throws", asyn
   const result = await verifyDeployedCertificate(baseVerifyInputs(connectImpl));
 
   assert.equal(result.verified, false);
+  assert.equal(result.reason, "TLS connection failed");
   assert.match(result.detail, /synchronous connect explosion/);
 });
 

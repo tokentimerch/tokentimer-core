@@ -20,7 +20,7 @@ See [state files and custom directories](configuration/state.md), [first registr
 
 ## Config reference (`config.json`)
 
-Jump to [job settings](#execution), [allowed commands and paths](#local-policy) or [certificate folders](#file-discovery).
+Jump to [job settings](#execution), [allowed commands and paths](#local-policy), [certificate folders](#file-discovery) or [contact groups](#contact-groups-for-discovered-certificates).
 
 Validation is fail-loud: a malformed value aborts startup with a descriptive
 error instead of being silently normalized. Field names and defaults below
@@ -40,11 +40,13 @@ Top level:
 | `policy` | object or null | null | Agent-local allowlists (below). Null means every allowlist is empty: default deny. |
 | `discovery` | object or null | null | Filesystem discovery is off until `discovery.directories` is configured. The default interval is 60 minutes. |
 | `windowsDiscovery` | object or null | enabled | Windows scans `LocalMachine\\My` every 30 minutes and also observes stores referenced by IIS or HTTP.sys bindings. For GPO-distributed CA certificates, use `stores: ["My", "Root", "CA"]`. |
-| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. Add approved HTTP(S) responder origins to `allowedOrigins` and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
+| `observedRevocation` | object or null | disabled for existing configurations without the block | New installers enable monitoring with an empty allowlist. [Review the addresses that certificates advertise](configuration/trust.md#approve-origins), add the approved HTTP(S) origins to `allowedOrigins`, and restart the agent. Checks follow the discovery cadence and reuse results within each scan. Optional PEM files provide `trustAnchorFiles` and `intermediateFiles`. |
+| `issuerRevocationMappings` | object[] | absent | Linux only, at most 100 entries. Maps a certificate to the local Certbot account that may revoke it. Requires a `config.json` that only the agent user can read. See [Revoke at the issuing CA](configuration/trust.md#revoke-at-the-issuing-ca). |
 | `execution` | object or null | null | Null is treated as `{ enabled: false }` (observe-only mode). |
 | `caBundlePath` | string or null | null | Path to a PEM CA bundle trusted for the agent-to-control-plane HTTPS channel (private-CA control planes). Env override: `TOKENTIMER_AGENT_CA_BUNDLE`. Fail-loud at startup: a missing/unreadable file, a file without a `BEGIN CERTIFICATE` block, or a file containing private key material aborts before any network call. When set, the bundle replaces the default trust store for control-plane requests (it does not extend it); plain `http` URLs are unaffected. When unset, Node's default CA trust applies. The [Windows installer](install-windows.md) keeps an explicit per-service trust policy and stops when machine `NODE_OPTIONS` contains CA settings. It does not turn on system CA trust by itself. `caBundlePath` configures API trust only. Configure private CA trust separately for the ACME client and DNS hook. |
 | `dnsProviders` | object or null | null | Native DNS-01 solver configuration (see "DNS-01 providers" in [DNS and ACME](dns-and-acme.md)). Maps provider id to `{ credentialsFile: <absolute path>, ...non-secret options }`, plus a reserved `zoneProviderMap` key (zone to provider id). Credentials never live in `config.json`, only the path to a 0600 credentials file does. Fail-loud validation: unknown provider ids, relative paths, and `zoneProviderMap` entries naming unconfigured providers abort startup. |
 | `dnsPropagation` | object or null | defaults | Post-mutation DNS wait: `{ timeoutMs` (default 120000), `intervalMs` (default 2000), `resolvers` (optional recursive resolver IPs), `checkAuthoritative` (default true), `verificationMode` (`all` default, or `quorum`), `quorumCount` (required positive integer in quorum mode, else null) `}`. Used by `certops-dns-hook` after present/cleanup. See "DNS-01 providers" in [DNS and ACME](dns-and-acme.md) for the verification-mode semantics. |
+| `acmeWebroots` | object or null | null | Linux only. Maps a name to `{ path, domains }` for [HTTP-01](dns-and-acme.md#use-http-01-through-a-webroot). `path` is the absolute, real path of the web server directory. `domains` lists the names it may validate, subdomains included. |
 | `allowInsecureLocalHttp` | boolean | false | Permits a plain `http://` `serverUrl`, and only for loopback hosts (`localhost` / `127/8` / `::1` / `*.localhost`). Development only; the installer's `--allow-insecure-local-http` writes it. |
 | `acmeAccounts` | object or null | null | Maps an opaque account/EAB reference to `{ credentialsFile: <absolute path> }` for ACME External Account Binding. Like `dnsProviders`, only the path lives in config; the credentials stay in an agent-local 0600 file and are never transmitted by the control plane. |
 | `pinnedSigningKey` | object or null | null | **Derived, not hand-written.** Read back from `signing-key-pin.json` (`{ signingKeyId, publicKeyPem }`) and surfaced on the loaded config. Set by trust-on-first-use at registration and by rotation adoption; editing it by hand is not a supported way to change the trusted key. |
@@ -76,6 +78,8 @@ Top level:
 | `allowedCaEndpoints` | string[] | Full-URL exact match after trailing-slash normalization. |
 | `allowedDnsZones` | string[] | Suffix match with dot boundary (`sub.example.com` covered by `example.com`, `evilexample.com` is not). |
 | `allowedDnsProviders` | string[] | Exact match. |
+| `allowedWebroots` | string[] | Names from `acmeWebroots` that jobs may use. Exact match. A webroot must not overlap `allowedPaths` or the agent state directory. |
+| `allowedVerifyHosts` | string[] | Allow a live TLS check on loopback or a destination different from the job target. List IP addresses exactly. A hostname also allows its subdomains. Use outbound network rules to limit which addresses the agent can reach. |
 
 For [trust-store commands](configuration/trust.md), grant each named profile separately. [AD CS enrollment rules](adcs/prerequisites.md#enrollment-rules) restrict the CA, template, DNS scope and key algorithm together.
 
@@ -89,6 +93,15 @@ For [trust-store commands](configuration/trust.md), grant each named profile sep
 | `intervalMs` | positive int | 3600000 | Hourly by default. |
 
 See [revocation checks](configuration/trust.md#check-revocation) for responder URLs, trust files and troubleshooting.
+
+## Contact groups for discovered certificates
+
+In **Certificate Management → Agents**, workspace managers and admins can choose **Contact groups** in **Deploy an agent** or **Edit alerting**, even with downtime alerts off. These groups apply to downtime alerts and newly discovered certificates.
+
+- The first agent to discover a certificate sets its groups. Rediscovery at the same file path or binding and later agent changes preserve them.
+- TokenTimer keeps the groups on Windows store renewal. An external replacement in the store creates a new entry with the agent’s current groups. Review its assignments.
+- If none of the agent’s groups has a contact or webhook, discovery uses the workspace default. After repairing a group, edit certificates discovered in the meantime to assign them to it.
+- If no assigned group can receive alerts, [the default group takes over](../../CONFIGURATION_BASICS.md#unreachable-group) at its own thresholds, leaving assignments intact. Check its weekly digest settings too.
 
 ## Related
 

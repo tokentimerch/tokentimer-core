@@ -516,7 +516,9 @@ test("owned digest delivery holds the lease and recovers without a second immedi
     assert.equal((await stored(week7)).status, "sent");
 
     const week8 = "2026-12-21";
-    const thrownInput = { ...baseInput, weekStartDate: week8 };
+    // These are independent provider outcomes. A same-recipient delivery in a
+    // prior week can gate the next claim when this fixture runs on that Monday.
+    const thrownInput = { ...baseInput, weekStartDate: week8, recipientKey: "thrown@example.com" };
     const thrownClaim = await digest.claimWeeklyDigestRecipient(client, thrownInput);
     const thrownOutcome = await digest.runOwnedDigestDelivery(client, {
       ...thrownInput,
@@ -531,7 +533,7 @@ test("owned digest delivery holds the lease and recovers without a second immedi
     assert.equal((await stored(week8)).status, "pending");
 
     const week9 = "2026-12-28";
-    const rejectedInput = { ...baseInput, weekStartDate: week9 };
+    const rejectedInput = { ...baseInput, weekStartDate: week9, recipientKey: "rejected@example.com" };
     const rejectedClaim = await digest.claimWeeklyDigestRecipient(client, rejectedInput);
     const rejected = await digest.runOwnedDigestDelivery(client, {
       ...rejectedInput,

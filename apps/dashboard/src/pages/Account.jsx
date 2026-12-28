@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { logger } from '../utils/logger.js';
 import {
   Box,
+  Checkbox,
   Button,
   Text,
   VStack,
@@ -45,7 +46,7 @@ import {
 } from '../components/DashboardModalFrame.jsx';
 import { SettingsFormWidth } from '../components/SettingsPageShell.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme';
-import apiClient, { workspaceAPI } from '../utils/apiClient';
+import apiClient, { handleApiError, workspaceAPI } from '../utils/apiClient';
 import { showSuccess } from '../utils/toast.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { Link as RouterLink } from 'react-router';
@@ -225,11 +226,45 @@ function AccountProfileIdentity({
   );
 }
 
-function accountDeletionError(err) {
-  const data = err?.response?.data;
-  return data?.error && data.code !== 'INTERNAL_ERROR'
+function accountActionError(err, fallback) {
+  const { status, data } = err?.response || {};
+  if (status === 401) {
+    return (
+      handleApiError(err) || 'Your session has expired. Please log in again.'
+    );
+  }
+  if (status >= 500 || data?.code === 'INTERNAL_ERROR') return fallback;
+  return typeof data?.error === 'string' && data.error.trim()
     ? data.error
-    : 'Failed to delete account. Please try again.';
+    : fallback;
+}
+
+async function accountExportError(err) {
+  const { status, headers, data } = err?.response || {};
+  if (status === 429) {
+    const seconds = Number(headers?.['retry-after']);
+    if (Number.isSafeInteger(seconds) && seconds > 0) {
+      return `Try exporting again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`;
+    }
+    const retry = 'Too many requests. Please wait a moment and try again.';
+    if (data instanceof Blob) {
+      if (data.size > 16384 || !data.type.includes('json')) return retry;
+      try {
+        const body = JSON.parse(await data.text());
+        return typeof body?.error === 'string' && body.error.trim()
+          ? body.error
+          : retry;
+      } catch {
+        return retry;
+      }
+    }
+    return accountActionError(err, retry);
+  }
+  return accountActionError(err, 'Failed to export data. Please try again.');
+}
+
+function accountDeletionError(err) {
+  return accountActionError(err, 'Failed to delete account. Please try again.');
 }
 
 function Account({
@@ -241,7 +276,7 @@ function Account({
 }) {
   const loginMethodDisplay = resolveLoginMethodDisplay(session);
   const { selectWorkspace: _selectWorkspace } = useWorkspace();
-  const { border, text, muted, bodySecondary, dashboard } = useDashboardTheme();
+  const { border, text, bodySecondary, dashboard } = useDashboardTheme();
   const {
     overlayProps,
     headerProps,
@@ -254,8 +289,17 @@ function Account({
     tokens: modalTokens,
   } = useDashboardModalProps();
   const [canSeeManagerNav, setCanSeeManagerNav] = useState(false);
+  const [loginRequired, setLoginRequired] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deletionReview, setDeletionReview] = useState(null);
+  const [deleteShared, setDeleteShared] = useState(false);
+  const reviewHeading = useRef(null);
+  useEffect(() => {
+    if (deletionReview) reviewHeading.current?.focus();
+  }, [deletionReview]);
   const [error, setError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
   const [info, _setInfo] = useState('');
   const [pwdMessage, setPwdMessage] = useState('');
   const [pwdError, setPwdError] = useState('');
@@ -342,6 +386,23 @@ function Account({
     setTwoFaError('');
   };
 
+  const requireLoginAfterSave = err => {
+    if (
+      err?.response?.status !== 500 ||
+      err.response.data?.code !== 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED'
+    ) {
+      return false;
+    }
+
+    closeTwoFaWizard();
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setDisablePwd('');
+    setLoginRequired(true);
+    return true;
+  };
+
   const startTwoFaSetup = async () => {
     setTwoFaError('');
     onTwoFaWizardOpen();
@@ -351,12 +412,12 @@ function Account({
       setQrData(data.qr || '');
       setSecret(data.secret || '');
     } catch (e) {
-      const msg = e?.response?.data?.error || 'Failed to start 2FA setup';
+      const msg = accountActionError(e, 'Failed to start 2FA setup');
       setTwoFaError(msg);
     }
   };
 
-  if (!session) {
+  if (!session || loginRequired) {
     return (
       <>
         <SEO
@@ -366,65 +427,109 @@ function Account({
         />
         <DashboardPageLayout {...layoutProps}>
           <VStack spacing={6} align='stretch' w='full'>
-            <Alert status='error'>
+            <Alert status={loginRequired ? 'warning' : 'error'}>
               <AlertIcon />
               <AlertDescription>
-                Session not found. Please log in again.
+                {loginRequired
+                  ? 'Your change was saved. Please log in again.'
+                  : 'Session not found. Please log in again.'}
               </AlertDescription>
             </Alert>
+            {loginRequired && (
+              <Button
+                as='a'
+                href='/login'
+                colorScheme='blue'
+                alignSelf='flex-start'
+              >
+                Log in
+              </Button>
+            )}
           </VStack>
         </DashboardPageLayout>
       </>
     );
   }
 
+  const clearDeletionReview = () => {
+    setDeletionReview(null);
+    setDeleteShared(false);
+    onClose();
+  };
+
+  const closeDeletion = () => {
+    if (isDeleting) return;
+    if (deletionReview) setError('Account deletion canceled.');
+    clearDeletionReview();
+  };
+
   const handleDeleteAccount = async () => {
+    if (isDeleting || (deletionReview && !deleteShared)) return;
     setIsDeleting(true);
     setError('');
 
     try {
-      await apiClient.delete('/api/account');
-
+      if (deletionReview) {
+        await apiClient.delete('/api/account', {
+          params: {
+            force: 1,
+            confirmed_workspace_id: deletionReview.workspaces.map(w => w.id),
+            workspace_confirmation: deletionReview.workspace_confirmation,
+          },
+          paramsSerializer: { indexes: null },
+        });
+      } else {
+        await apiClient.delete('/api/account');
+      }
       try {
-        trackEvent('account_deletion');
+        trackEvent(
+          deletionReview ? 'account_deletion_force' : 'account_deletion'
+        );
       } catch (_) {}
       onAccountDeleted();
     } catch (err) {
-      logger.error('Account deletion error:', err);
-      const status = err?.response?.status;
       const data = err?.response?.data;
-      if (status === 409 && data?.code === 'ONLY_ADMIN') {
-        try {
-          const names = Array.isArray(data?.workspaces)
-            ? data.workspaces.map(w => w.name).join(', ')
-            : 'listed workspaces';
-          // eslint-disable-next-line no-alert
-          const ok = window.confirm(
-            `You are the only admin of: ${names}.\nIf you continue, these workspaces and their data will be deleted.\nDo you want to proceed?`
-          );
-          if (ok) {
-            await apiClient.delete('/api/account', { params: { force: 1 } });
-            try {
-              trackEvent('account_deletion_force');
-            } catch (_) {}
-            onAccountDeleted();
-            return;
-          }
-          setError('Account deletion canceled.');
-        } catch (forceErr) {
-          logger.error('Forced account deletion error:', forceErr);
-          setError(accountDeletionError(forceErr));
+      if (
+        !deletionReview &&
+        err?.response?.status === 409 &&
+        data?.code === 'ONLY_ADMIN'
+      ) {
+        const { workspaces } = data;
+        if (
+          Array.isArray(workspaces) &&
+          workspaces.length &&
+          workspaces.every(
+            w =>
+              typeof w?.name === 'string' &&
+              w.name.trim() &&
+              typeof w.id === 'string' &&
+              w.id.trim()
+          ) &&
+          new Set(workspaces.map(w => w.id)).size === workspaces.length &&
+          typeof data.workspace_confirmation === 'string' &&
+          /^[a-f0-9]{64}$/.test(data.workspace_confirmation)
+        ) {
+          setDeletionReview({
+            workspaces,
+            workspace_confirmation: data.workspace_confirmation,
+          });
+          return;
         }
+        setError(
+          'Unable to confirm the workspaces. Start account deletion again.'
+        );
       } else {
         setError(accountDeletionError(err));
       }
-      // The message is on the page, behind the open dialog.
-      onClose();
+      clearDeletionReview();
+    } finally {
       setIsDeleting(false);
     }
   };
 
   const handleExportData = async () => {
+    setExportError('');
+    setIsExporting(true);
     try {
       const response = await apiClient.get('/api/account/export', {
         responseType: 'blob',
@@ -443,7 +548,9 @@ function Account({
       window.URL.revokeObjectURL(url);
     } catch (err) {
       logger.error('Data export error:', err);
-      setError('Failed to export data. Please try again.');
+      setExportError(await accountExportError(err));
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -588,9 +695,11 @@ function Account({
                               setNewPassword('');
                               setConfirmNewPassword('');
                             } catch (err) {
-                              const msg =
-                                err?.response?.data?.error ||
-                                'Failed to change password';
+                              if (requireLoginAfterSave(err)) return;
+                              const msg = accountActionError(
+                                err,
+                                'Failed to change password'
+                              );
                               setPwdError(msg);
                             } finally {
                               setIsPwdSaving(false);
@@ -700,9 +809,11 @@ function Account({
                                       });
                                       setDisablePwd('');
                                     } catch (e) {
-                                      const msg =
-                                        e?.response?.data?.error ||
-                                        'Failed to disable 2FA';
+                                      if (requireLoginAfterSave(e)) return;
+                                      const msg = accountActionError(
+                                        e,
+                                        'Failed to disable 2FA'
+                                      );
                                       setTwoFaError(msg);
                                     }
                                   }}
@@ -769,6 +880,7 @@ function Account({
                   </Text>
                   <DashboardActionButton
                     onClick={handleExportData}
+                    isLoading={isExporting}
                     colorScheme='blue'
                     variant='outline'
                     mt={3}
@@ -776,6 +888,12 @@ function Account({
                   >
                     Export my data
                   </DashboardActionButton>
+                  {exportError && (
+                    <Alert status='error' mt={3} borderRadius='md'>
+                      <AlertIcon />
+                      <AlertDescription>{exportError}</AlertDescription>
+                    </Alert>
+                  )}
                 </Box>
 
                 <AccountSettingsLinkCard
@@ -960,8 +1078,8 @@ function Account({
                       setTwoFaCode('');
                       closeTwoFaWizard();
                     } catch (e) {
-                      const msg =
-                        e?.response?.data?.error || 'Failed to enable 2FA';
+                      if (requireLoginAfterSave(e)) return;
+                      const msg = accountActionError(e, 'Failed to enable 2FA');
                       setTwoFaError(msg);
                     }
                   }}
@@ -976,7 +1094,9 @@ function Account({
 
         <Modal
           isOpen={isOpen}
-          onClose={onClose}
+          onClose={closeDeletion}
+          closeOnEsc={!isDeleting}
+          closeOnOverlayClick={!isDeleting}
           isCentered
           scrollBehavior='inside'
         >
@@ -984,40 +1104,99 @@ function Account({
           <DashboardModalFrame maxW='560px'>
             <ModalHeader {...headerProps}>
               <DashboardModalTitle color={dashboard.state.danger}>
-                Delete account
+                {deletionReview ? 'Review workspaces' : 'Delete account'}
               </DashboardModalTitle>
               <DashboardModalDescription>
-                Confirm this permanent account action.
+                {deletionReview
+                  ? 'Check each workspace name and ID before you continue.'
+                  : 'Confirm this permanent account action.'}
               </DashboardModalDescription>
             </ModalHeader>
-            <ModalCloseButton {...closeButtonProps} />
+            <ModalCloseButton {...closeButtonProps} isDisabled={isDeleting} />
             <ModalBody {...bodyProps}>
-              <VStack spacing={4} align='stretch'>
-                <Alert status='error'>
-                  <AlertIcon />
-                  <Box>
-                    <AlertTitle fontSize='sm' fontWeight='semibold'>
-                      This action is irreversible!
-                    </AlertTitle>
-                    <AlertDescription>
-                      All your tokens, account data, and settings will be
-                      permanently deleted.
-                    </AlertDescription>
-                  </Box>
-                </Alert>
-                <Text fontSize='sm' color={bodySecondary}>
-                  Deleting your account removes your personal workspace data and
-                  memberships. Other workspace data remains according to
-                  ownership and role rules.
-                </Text>
-                <Text fontSize='sm' color={modalTokens.text}>
-                  Are you sure you want to delete your account{' '}
-                  <strong>{session.displayName}</strong>?
-                </Text>
-                <Text fontSize='sm' color={bodySecondary}>
-                  Consider exporting your data first if you need a backup.
-                </Text>
-              </VStack>
+              {deletionReview ? (
+                <VStack spacing={4} align='stretch'>
+                  <Alert status='error'>
+                    <AlertIcon />
+                    <Box>
+                      <AlertTitle
+                        ref={reviewHeading}
+                        tabIndex={-1}
+                        fontSize='sm'
+                      >
+                        Everyone will lose access to these workspaces.
+                      </AlertTitle>
+                      <AlertDescription>
+                        You are the only admin. Deleting your account also
+                        deletes all data in the listed workspaces.
+                      </AlertDescription>
+                    </Box>
+                  </Alert>
+                  <VStack
+                    as='ul'
+                    listStyleType='none'
+                    m={0}
+                    spacing={3}
+                    align='stretch'
+                  >
+                    {deletionReview.workspaces.map(workspace => (
+                      <Box as='li' key={workspace.id} overflowWrap='anywhere'>
+                        <Text fontSize='sm' fontWeight='semibold'>
+                          <bdi>{workspace.name}</bdi>
+                        </Text>
+                        <Text
+                          fontFamily='mono'
+                          fontSize='xs'
+                          color={bodySecondary}
+                        >
+                          {workspace.id}
+                        </Text>
+                      </Box>
+                    ))}
+                  </VStack>
+                  <Text fontSize='sm' color={bodySecondary}>
+                    Cancel to keep them. Granting system administrator access
+                    does not transfer workspace ownership.
+                  </Text>
+                  <Checkbox
+                    isChecked={deleteShared}
+                    onChange={event => setDeleteShared(event.target.checked)}
+                    isDisabled={isDeleting}
+                  >
+                    I agree to delete all listed workspaces for everyone.
+                  </Checkbox>
+                </VStack>
+              ) : (
+                <VStack spacing={4} align='stretch'>
+                  <Alert status='error'>
+                    <AlertIcon />
+                    <Box>
+                      <AlertTitle fontSize='sm' fontWeight='semibold'>
+                        This action is irreversible!
+                      </AlertTitle>
+                      <AlertDescription>
+                        Your account, settings and memberships will be removed.
+                        Tokens in workspaces that remain will be kept.
+                      </AlertDescription>
+                    </Box>
+                  </Alert>
+                  <Text fontSize='sm' color={bodySecondary}>
+                    Workspaces you created where you are the only member will be
+                    deleted with their tokens.
+                  </Text>
+                  <Text fontSize='sm' color={bodySecondary}>
+                    Deleting your account disconnects your assistants and
+                    cancels their certificate requests that have not started.
+                  </Text>
+                  <Text fontSize='sm' color={modalTokens.text}>
+                    Are you sure you want to delete your account{' '}
+                    <strong>{session.displayName}</strong>?
+                  </Text>
+                  <Text fontSize='sm' color={bodySecondary}>
+                    Consider exporting your data first if you need a backup.
+                  </Text>
+                </VStack>
+              )}
             </ModalBody>
             <ModalFooter {...footerProps}>
               <Flex
@@ -1027,20 +1206,29 @@ function Account({
                 direction={{ base: 'column-reverse', sm: 'row' }}
               >
                 <Button
-                  onClick={onClose}
+                  onClick={closeDeletion}
                   minW={{ base: '100%', sm: '104px' }}
                   {...outlineButtonProps}
+                  isDisabled={isDeleting}
                 >
                   Cancel
                 </Button>
                 <Button
                   onClick={handleDeleteAccount}
                   isLoading={isDeleting}
+                  isDisabled={Boolean(deletionReview) && !deleteShared}
                   loadingText='Deleting...'
                   minW={{ base: '100%', sm: '180px' }}
                   {...dangerButtonProps}
+                  whiteSpace='normal'
+                  h='auto'
+                  minH={10}
+                  py={2}
+                  lineHeight='short'
                 >
-                  Yes, delete my account
+                  {deletionReview
+                    ? 'Delete account and workspaces'
+                    : 'Yes, delete my account'}
                 </Button>
               </Flex>
             </ModalFooter>

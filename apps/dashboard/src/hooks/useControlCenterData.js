@@ -29,7 +29,7 @@ async function loadEligibilitySummary(workspaceId) {
     if (summaryError?.response?.status !== 404) throw summaryError;
   }
 
-  const counts = { outside_threshold: 0, due: 0, suppressed: 0 };
+  const counts = { outside_threshold: 0, due: 0, blocked: 0, suppressed: 0 };
   let offset = 0;
   let total = 0;
   do {
@@ -68,6 +68,7 @@ export function useControlCenterData(initialWorkspaceId = '') {
   const [eligibilitySummary, setEligibilitySummary] = useState({
     outside_threshold: 0,
     due: 0,
+    blocked: 0,
     suppressed: 0,
   });
   const [eligibilityTotal, setEligibilityTotal] = useState(0);
@@ -382,6 +383,7 @@ export function useControlCenterData(initialWorkspaceId = '') {
           setEligibilitySummary({
             outside_threshold: summaryData.counts?.outside_threshold || 0,
             due: summaryData.counts?.due || 0,
+            blocked: summaryData.counts?.blocked || 0,
             suppressed: summaryData.counts?.suppressed || 0,
           });
           setWorkspaceTokenCount(summaryData.total || 0);
@@ -420,6 +422,7 @@ export function useControlCenterData(initialWorkspaceId = '') {
           setEligibilitySummary({
             outside_threshold: 0,
             due: 0,
+            blocked: 0,
             suppressed: 0,
           });
           setEligibilityTotal(0);
@@ -475,7 +478,12 @@ export function useControlCenterData(initialWorkspaceId = '') {
       setEligibilityOffset(0);
       setEligibilityAssets([]);
       setEligibilityTotal(0);
-      setEligibilitySummary({ outside_threshold: 0, due: 0, suppressed: 0 });
+      setEligibilitySummary({
+        outside_threshold: 0,
+        due: 0,
+        blocked: 0,
+        suppressed: 0,
+      });
       setEligibilityWorkspaceId('');
       setSelectedWorkspaceId(workspaceId);
     }
@@ -637,7 +645,12 @@ export function useControlCenterData(initialWorkspaceId = '') {
       setEligibilityOffset(0);
       setEligibilityAssets([]);
       setEligibilityTotal(0);
-      setEligibilitySummary({ outside_threshold: 0, due: 0, suppressed: 0 });
+      setEligibilitySummary({
+        outside_threshold: 0,
+        due: 0,
+        blocked: 0,
+        suppressed: 0,
+      });
       setEligibilityWorkspaceId('');
       setSelectedWorkspaceId(id);
       if (id) {

@@ -8,11 +8,6 @@ try {
     process.env.ENVIRONMENT_SUFFIX || process.env.NODE_ENV || "unknown";
   metricsRegister.setDefaultLabels({ env });
 } catch (_) {}
-// Clear default registry (useful in dev/hot-reload to avoid duplicate registrations)
-try {
-  client.register.clear();
-} catch (_) {}
-
 // Removed collectDefaultMetrics to avoid including default Node/process metrics
 
 export const gQueueDepth = new client.Gauge({

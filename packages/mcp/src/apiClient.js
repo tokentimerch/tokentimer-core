@@ -36,8 +36,7 @@ class ToolError extends Error {
 }
 
 // What the API's own refusal codes mean to a client. Only a code found in this
-// table is ever acted on; the wording is ours, never the server's, so nothing
-// the API writes in a body can reach the model.
+// table is ever acted on. Messages use local wording and validated identifiers.
 const CODE_ERRORS = Object.freeze({
   OPERATOR_UNSAFE_METADATA: ["MCP_VALIDATION_ERROR", "Inventory metadata was refused because it appeared to contain a secret or credential URL. Remove secret values and try again.", false, "unsafe_metadata"],
   PLAN_TOKEN_LIMIT: ["MCP_CONFLICT", "This workspace's token inventory limit is reached. Review the plan or reduce the new records before importing.", false, "inventory_quota"],
@@ -55,7 +54,12 @@ const CODE_ERRORS = Object.freeze({
   OPERATOR_UPDATE_UNSUPPORTED: ["MCP_CONFLICT", "This inventory record cannot be updated through the assistant.", false, "update_unsupported"],
   OPERATOR_INTENT_STALE: ["MCP_INTENT_STALE", "The details changed since the preview. Preview again.", false, null],
   OPERATOR_IDEMPOTENCY_CONFLICT: ["MCP_IDEMPOTENCY_CONFLICT", "This request id was already used for something different. Use a new request id.", false, null],
-  OPERATOR_PENDING_LIMIT: ["MCP_RATE_LIMITED", "Too many assistant requests are already waiting for approval.", true, "pending_limit"],
+  OPERATOR_PENDING_LIMIT: ["MCP_RATE_LIMITED", "Too many automation token or assistant requests are already waiting for approval.", true, "pending_limit"],
+  CERTOPS_ACME_STORE_INVALID: ["MCP_VALIDATION_ERROR", "Check the Windows store certificate, its renewal profile and the original agent's capabilities.", false, "store_invalid"],
+  CERTOPS_ACME_STORE_ORDER_UNCERTAIN: ["MCP_CONFLICT", "Resolve the existing Windows store enrollment before requesting another renewal.", false, "store_order_uncertain"],
+  CERTOPS_PUBLICATION_UNRESOLVED: ["MCP_CONFLICT", "Resolve the previous publication before requesting another renewal.", false, "publication_unresolved"],
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS: ["MCP_CONFLICT", "A renewal is already in progress for this certificate.", false, "renewal_in_progress"],
+  CERTOPS_WINDOWS_CONSENT_REFUSED: ["MCP_CONFLICT", "Review the Windows IIS binding and consent before requesting another renewal.", false, "windows_consent"],
   OPERATOR_REQUEST_NOT_CANCELLABLE: ["MCP_CONFLICT", "The request was approved or has already moved beyond the queue.", false, "not_cancellable"],
   OPERATOR_CERTIFICATE_NOT_MANAGED: ["MCP_CONFLICT", "TokenTimer is not managing this certificate.", false, "not_managed"],
   OPERATOR_CERTIFICATE_RETIRED: ["MCP_CONFLICT", "The certificate is retired.", false, "retired"],
@@ -124,10 +128,10 @@ async function readCapped(response, maxBytes, correlationId) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// Pulls the machine code (and a snake_case reason, if present) out of a
-// refusal body, and nothing else. Anything unreadable is simply no code.
+// Pulls only machine-readable refusal data. The active job reference is
+// accepted only for the duplicate-renewal refusal and only as an identifier.
 async function refusalCode(response, maxBytes, correlationId) {
-  if (![402, 403, 409, 410, 422, 429].includes(response.status)) {
+  if (![400, 402, 403, 409, 410, 422, 429].includes(response.status)) {
     await response.body?.cancel().catch(() => {});
     return null;
   }
@@ -136,7 +140,11 @@ async function refusalCode(response, maxBytes, correlationId) {
     const body = JSON.parse(text);
     const code = typeof body?.code === "string" && /^[A-Z][A-Z0-9_]{2,80}$/.test(body.code) ? body.code : null;
     const reason = typeof body?.reason === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(body.reason) ? body.reason : undefined;
-    return code ? { code, reason } : null;
+    const jobId = code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" &&
+      typeof body?.jobId === "string" &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.jobId)
+      ? body.jobId : undefined;
+    return code ? { code, reason, jobId } : null;
   } catch (_error) {
     return null;
   }
@@ -179,12 +187,12 @@ function createApiClient(config, { fetchImpl = globalThis.fetch } = {}) {
       throw new ToolError("MCP_UPSTREAM_ERROR", "The TokenTimer API answered with an unexpected redirect.", { correlationId });
     }
     if (!response.ok) {
-      // A refusal may carry one of the API's own codes. Read it only to look it
-      // up in the table above; the body is otherwise discarded unread.
+      // Accept only the bounded refusal fields handled by the table above.
       const refusal = await refusalCode(response, config.maxResponseBytes, correlationId);
       if (refusal && Object.hasOwn(CODE_ERRORS, refusal.code)) {
         const [code, message, retryable, reason] = CODE_ERRORS[refusal.code];
-        throw new ToolError(code, message, { retryable, correlationId, reason: refusal.reason || reason || undefined });
+        const details = refusal.jobId ? `${message} Job reference: ${refusal.jobId}.` : message;
+        throw new ToolError(code, details, { retryable, correlationId, reason: refusal.reason || reason || undefined });
       }
       const mapped = STATUS_ERRORS[response.status];
       if (mapped) {

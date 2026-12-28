@@ -8,18 +8,22 @@
 | **How to grant** | **Workspaces → Members → System admin** toggle (system admins only), or SSO `admin` group mapping | Automatic when **creating** a workspace; not assignable from Members tab |
 | **How many** | Multiple system admins supported | One owner per workspace in normal operation (creator at provision time) |
 
-Granting system admin access gives the user at least Manager access in every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
+System admins automatically become Manager of every workspace. Owners keep their role. This applies to manual grants, SSO group grants and accounts updated at sign-in.
 
 Workspaces created after the grant are added at the administrator's next sign-in. Inside a workspace, a system administrator has the permissions of their membership, usually Manager. The system admin role also lets them read and export audit events across the installation.
+
+When you remove the role, that person loses this automatic access. They keep access they were given another way, and people they invited keep theirs. Access given another way means an accepted invitation, a role given in a workspace or an SSO group mapping. Where they were a Viewer before, they become a Viewer again. Automatic access from before version 0.24.0 has no recorded origin, so it usually stays until you [review it](administration.md#former-system-administrators).
+
+If no workspace is left, the person joins the [Default workspace](#default-workspace-on-join) as Manager at their next sign-in, or becomes its owner if that sign-in creates it. To prevent this, set their role to **Viewer** in one workspace before you remove **System admin**. For SSO, you can also enable [strict sync](sso.md#map-groups-and-recover-access), which refuses the sign-in when no group or invitation gives them access.
 
 ## Workspace permissions
 
 | Action | Viewer | Manager | Owner |
 |--|--|--|--|
 | Read assets, certificates, jobs, contacts and members | Yes | Yes | Yes |
-| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, without deployment details or assistant connections and reads | Yes | Yes |
+| Read the workspace audit feed (`GET /api/v1/audit`) | Yes, except deployment details, `OPERATOR_CONNECTION_INITIALIZED` and `OPERATOR_READ_ACTIVITY`. Connection creation stays visible. | Yes | Yes |
 | Open the **Audit** page and export audit events | No | Yes | Yes |
-| See deployment paths and agent log text | No | Yes | Yes |
+| Open Certificate Management and see [deployment paths, CRL and OCSP addresses, and agent logs](../certops/certificate-details.md#what-each-role-sees) | No | Yes | Yes |
 | Change assets, contacts, integrations and alert settings; manage automation tokens | No | Yes | Yes |
 | Invite and remove members, switch them between Viewer and Manager | No | Yes | Yes |
 | Request certificate jobs; manage issuers, profiles and machine tokens | No | Yes | Yes |
@@ -31,8 +35,8 @@ Workspaces created after the grant are added at the administrator's next sign-in
 | See and revoke other members' connections in **MCP assistants** | No | No | Yes |
 | Register a diagnostic agent, or move all assets from one contact group to another (API only) | No | No | Yes |
 
-- **Your own certificate jobs:** when a job needs approval, someone else must approve it. You can withdraw your pending request with **Reject**.
-- **Solo confirmation** is off by default. A Manager or owner can confirm their own pending job only when the self-hosted installation enables it and workspace **Job approval** is off. Some jobs, such as exact-version cleanup and requests from assistants or machine tokens, always need another person. See [Job approval](../CONFIGURATION.md#certops-job-approval).
+- With **Job approval** off, authorized requests, including assistant requests, can start immediately unless the operation requires approval, such as exact-version cleanup. If approval is required, another Manager or owner must approve. A token creator cannot approve their own automation token’s renewal request. You can withdraw a pending request with **Reject**.
+- [Solo confirmation](../CONFIGURATION.md#certops-job-approval) is off by default. When enabled on a self-hosted installation with **Job approval** off, Managers and owners can confirm eligible pending jobs they requested themselves. It excludes assistant requests, machine and automation tokens, and exact-version cleanup.
 - **Machine tokens and agents** can use only the endpoints their scope or credential allows. They cannot approve jobs.
 - **Assistant (MCP) connections** are limited by their scopes and by the user's current role. They cannot approve jobs. See the [MCP settings](../CONFIGURATION.md#mcp-operator-interface).
 - **A creator without a membership** keeps owner access through most workspace API endpoints, but the workspace does not appear in their list. [Check workspace access](administration.md#check-workspace-access) to find these cases.
@@ -66,6 +70,9 @@ source and target workspace, where each membership is `admin` **or**
 hold at least **2** workspace memberships in total. Otherwise the request is
 rejected with `403 FORBIDDEN`. The move is transactional and audited as
 `TOKENS_TRANSFERRED_BETWEEN_WORKSPACES`.
+
+Automation token expiry records stay in their original workspace. Selecting one blocks
+the entire transfer with `409 TRANSFER_CONFLICT`. Deselect the marked records and retry.
 
 Linked domain monitors and managed certificates move with the token, together
 with their associated targets, instances, jobs, and evidence. Destination

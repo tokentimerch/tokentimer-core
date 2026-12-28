@@ -129,7 +129,7 @@ function reuseFailureLabels(row, phase) {
   const message = typeof row?.error_message === "string" ? row.error_message.toLowerCase() : "";
   const kinds = [["acme step failed", "acme"], ["job execution failed", "execution"], ["preflight validation failed", "preflight"], ["pre-deploy validation failed", "pre-deploy"], ["deploy step failed", "deployment"], ["verify step failed", "verification"], ["reload step failed", "reload"]];
   const kind = kinds.find(([prefix]) => message.startsWith(prefix))?.[1] || (message ? "other" : "none");
-  const exit = /^acme step failed with exit code (\d+|null):/.exec(message)?.[1];
+  const exit = message.startsWith("acme step failed:") ? "null" : /^acme step failed with exit code (\d+|null):/.exec(message)?.[1];
   const exitClass = ["0", "1", "2", "null"].includes(exit) ? exit : (exit ? "other" : "unavailable");
   return [`reuse-${phase}-job-${status}`, `reuse-${phase}-error-${kind}`, `reuse-${phase}-exit-${exitClass}`];
 }

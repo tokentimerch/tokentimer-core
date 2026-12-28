@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { pool } from "./db.js";
+import { failureMetadata } from "./failure-metadata.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
@@ -452,8 +453,7 @@ export async function runWorkerOnce(
       worker: worker.name,
       trigger,
       durationMs,
-      error: error.message,
-      stack: error.stack,
+      ...failureMetadata(error),
     });
     if (exitOnError) throw error;
     return { status: "failed", error, durationMs };
@@ -604,12 +604,9 @@ export function startRunner(
         }
         return result;
       })
-      .catch((error) => {
+      .catch(() => {
         if (exitOnError) {
-          log.error("worker-runner-exit-on-error", {
-            worker: worker.name,
-            error: error.message,
-          });
+          log.error("worker-runner-exit-on-error", { worker: worker.name });
           void stop(1);
         }
       })
@@ -660,9 +657,7 @@ export function startRunner(
     try {
       await closePool();
     } catch (error) {
-      log.error("worker-runner-pool-close-failure", {
-        error: error.message,
-      });
+      log.error("worker-runner-pool-close-failure", failureMetadata(error));
       exitCode = exitCode || 1;
     }
 
@@ -732,6 +727,7 @@ function printHelp() {
 }
 
 async function main() {
+  let runningOnce = false;
   try {
     warnIfNodeUseEnvProxyUnsupported();
     logger.info("recipient verification mode", recipientVerification.describeEnforcement());
@@ -743,6 +739,7 @@ async function main() {
     }
 
     if (parsed.runOnce) {
+      runningOnce = true;
       const results = await runWorkersOnce(parsed.workerNames, {
         exitOnError: parsed.exitOnError,
       });
@@ -756,14 +753,15 @@ async function main() {
       safeLocalDefaults: parsed.safeLocalDefaults,
     });
   } catch (error) {
-    logger.error("worker-runner-start-failure", {
-      error: error.message,
-      stack: error.stack,
-    });
+    if (runningOnce) {
+      logger.error("worker-runner-once-failure", failureMetadata(error));
+    } else {
+      logger.error("worker-runner-start-failure", { error: error.message });
+    }
     try {
       await pool.end();
     } catch (_err) {
-      logger.debug("Non-critical operation failed", { error: _err.message });
+      logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
     process.exit(1);
   }

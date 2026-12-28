@@ -19,12 +19,13 @@ function validateObservedRevocation(value) {
     if (!Array.isArray(array) || array.length > max || array.some((item) => typeof item !== "string" || !item.trim() || item.length > 2048)) throw new Error(`observedRevocation.${key} must be a bounded string array`);
     return [...new Set(array)];
   };
-  const allowedOrigins = list("allowedOrigins", 128);
-  for (const origin of allowedOrigins) {
+  const origins = new Set();
+  for (const origin of list("allowedOrigins", 128)) {
     let u; try { u = new URL(origin); } catch (_) { throw new Error("observedRevocation.allowedOrigins contains an invalid origin"); }
     if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash || u.pathname !== "/") throw new Error("observedRevocation.allowedOrigins must contain HTTP(S) origins without paths or credentials");
+    origins.add(u.origin);
   }
-  const result = { enabled: value.enabled === true, allowedOrigins, trustAnchorFiles: list("trustAnchorFiles", 32), intermediateFiles: list("intermediateFiles", 32) };
+  const result = { enabled: value.enabled === true, allowedOrigins: [...origins], trustAnchorFiles: list("trustAnchorFiles", 32), intermediateFiles: list("intermediateFiles", 32) };
   if (!result.enabled) result.explicitlyDisabled = true;
   return result;
 }
@@ -113,8 +114,19 @@ async function loadTrustMaterial(config, { io = fs, systemRoots = freshSystemRoo
   const uniqueSystemRoots = [...new Set(platformRoots)].filter((pem) => !roots.includes(pem));
   const uniqueIntermediates = [...new Set(intermediates)];
   const uniqueSystemIntermediates = [...new Set(platformIntermediates)].filter((pem) => !uniqueIntermediates.includes(pem));
-  if ((!roots.length && !uniqueSystemRoots.length) || roots.length + uniqueSystemRoots.length > 512 || uniqueIntermediates.length + uniqueSystemIntermediates.length > 256) throw new Error("observed revocation trust material unavailable or exceeds limits");
+  if (roots.length + uniqueSystemRoots.length > 512 || uniqueIntermediates.length + uniqueSystemIntermediates.length > 256) {
+    throw Object.assign(new Error("observed revocation trust material exceeds limits"), { code: "CERTOPS_TRUST_LIMITS_EXCEEDED" });
+  }
+  if (!roots.length && !uniqueSystemRoots.length) throw new Error("observed revocation trust material unavailable");
   return { roots, intermediates: uniqueIntermediates, systemRoots: uniqueSystemRoots, systemIntermediates: uniqueSystemIntermediates, deniedFingerprints: [...denied.keys()] };
 }
 
-module.exports = { validateObservedRevocation, readCertificateBundle, freshSystemRoots, freshWindowsIntermediates, loadTrustMaterial };
+// Configured issuers only help list their own addresses here, so an unreadable
+// file is skipped. loadTrustMaterial still fails closed before any check.
+function readConfiguredIntermediates(config, io = fs) {
+  return (config?.intermediateFiles || []).flatMap((file) => {
+    try { return readCertificateBundle(file, io); } catch (_) { return []; }
+  });
+}
+
+module.exports = { validateObservedRevocation, readCertificateBundle, readConfiguredIntermediates, freshSystemRoots, freshWindowsIntermediates, loadTrustMaterial };

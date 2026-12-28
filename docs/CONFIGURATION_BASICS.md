@@ -21,6 +21,25 @@ For a test server without encryption on a trusted network only, turn off **Requi
 
 [SMTP environment variables](CONFIGURATION.md#email-and-delivery) · [Invite a user](AUTHENTICATION.md#adding-users-invitation-flow) · [WhatsApp setup](configuration/whatsapp.md) · [PagerDuty setup](PAGERDUTY.md)
 
+<a id="unreachable-group"></a>
+
+## When a contact group cannot alert anybody
+
+If none of an asset's contact groups can receive an alert, the workspace's default group receives it instead. This happens when these groups have:
+
+- no contact or webhook that can receive alerts
+- only WhatsApp contacts, and the sender or the [required template](configuration/whatsapp.md) is missing
+- only contacts who have not confirmed or who declined alerts, with [recipient verification](recipient-verification.md) enforced
+- only email contacts, and email alerts are off for the workspace
+
+An alert goes to the default group once, at the default group's own thresholds. After you repair the group, it receives the next threshold. Except when you turned email alerts off, a notification names the group until you repair it. A mail server or webhook that fails for a while does not change the group: TokenTimer retries as usual. The weekly digest covers these assets if the default group receives it.
+
+If the default group cannot help, **Control center → Eligibility** shows **Blocked** at the threshold. If email alerts being off is the only cause, it shows **Suppressed**. Add a usable recipient to an assigned group or the default. Agents require email or a webhook. An undelivered blocked expiry alert can move to the default automatically once. For other blocked alerts, use **Queue → Requeue blocked/failed**.
+
+Before you remove a contact or webhook, the dashboard shows which groups would no longer reach anybody and how many assets, agents and certificate distributions depend on them.
+
+An empty group keeps its assignments until you delete the group. To repair it, open **Workspace preferences → Contact groups**, select the group marked **no recipients**, and add a contact or webhook. If the empty group is the default, repair it or choose a working default.
+
 <a id="restart"></a>
 
 ## Apply environment changes
@@ -31,7 +50,7 @@ After changing Compose `.env`, recreate the affected API and worker containers. 
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --no-build
 ```
 
-For Helm, update your values or Secret and run [`helm upgrade`](UPGRADE.md#kubernetes) with the same pinned chart version. Changing an external Secret or ConfigMap alone does not restart pods. Roll out the affected Deployments and check that the next worker Jobs use the new values.
+For Helm, update your values or Secret and run [`helm upgrade`](UPGRADE.md#kubernetes) with the same pinned chart version. Changing an external Secret or ConfigMap alone does not restart pods. [Restart the affected Deployments](../deploy/helm/README.md#rotate-an-existing-secret) and check that the next worker Jobs use the new values.
 
 ## Preserve recovery keys
 

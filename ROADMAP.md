@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-21 (main b37cf7bfd, Core 0.23.0 candidate).
+Last reviewed: 2026-12-21 (main c254860a, Core 0.24.0 scope).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -47,17 +47,15 @@ called stable while they are open.
   replace-compromised, decommission, and verify-revocation. Encrypted
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
-  The [proposed ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
-  covers Linux agents. CA-backed revocation, step-ca and webhook connectors
-  remain open.
+  The [accepted ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
+  covers Linux agents. The next increment binds a signed revocation request
+  to the original Certbot issuance, records the CA submission and confirms it
+  with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
+  Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
-  Correlate provider scan and import requests with the Run ID and show recovery
-  guidance for failed and partial runs. Extend correlation and recovery
-  guidance to additional worker paths.
-
-  Bulk alert requeue correlation is included in the 0.22.0 candidate
-  ([#913](https://github.com/tokentimerch/tokentimer-core/pull/913)).
+  Provider sync and bulk alert requeue diagnostics shipped in Core 0.22.0.
+  Confirm the alert, endpoint and digest log paths in the composed editions.
 
 ---
 

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "scenario": "login",
+      "rule": "pointer-only-control",
+      "signature": "div \"TokenTimer logo\"",
+      "count": 1,
+      "reason": "The logo opens the start page on click only. It leads back to this same page when signed out."
+    },
+    {
+      "scenario": "login",
+      "rule": "pointer-only-control",
+      "signature": "form > a \"Forgot your password?\"",
+      "count": 1,
+      "reason": "The password reset link has a click handler but no address, so Tab skips it and it cannot be opened with the keyboard."
+    },
+    {
+      "scenario": "login-rejected",
+      "rule": "pointer-only-control",
+      "signature": "div \"TokenTimer logo\"",
+      "count": 1,
+      "reason": "The logo opens the start page on click only. It leads back to this same page when signed out."
+    },
+    {
+      "scenario": "login-rejected",
+      "rule": "pointer-only-control",
+      "signature": "form > a \"Forgot your password?\"",
+      "count": 1,
+      "reason": "The password reset link has a click handler but no address, so Tab skips it and it cannot be opened with the keyboard."
+    }
+  ]
+}

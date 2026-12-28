@@ -16,7 +16,7 @@ import {
 afterEach(() => vi.useRealTimers());
 
 describe('Certificate badge semantics', () => {
-  it('keeps small badge text at accessible contrast in both themes', () => {
+  it('keeps small badge and solid action text at accessible contrast in both themes', () => {
     const resolveColor = token => {
       if (token === 'white') return '#ffffff';
       const [scheme, shade] = token.split('.');
@@ -46,9 +46,10 @@ describe('Certificate badge semantics', () => {
       'cyan',
       'pink',
     ]) {
-      for (const [variant, describeVariant] of Object.entries(
-        dashboardBadgeTheme.variants
-      )) {
+      for (const [variant, describeVariant] of Object.entries({
+        ...dashboardBadgeTheme.variants,
+        action: theme.components.Button.variants.solid,
+      })) {
         const style = describeVariant({ colorScheme: scheme });
         for (const mode of ['light', 'dark']) {
           const colors = mode === 'dark' ? { ...style, ...style._dark } : style;
@@ -71,6 +72,20 @@ describe('Certificate badge semantics', () => {
       }
     }
   });
+
+  it.each(['green', 'orange'])(
+    'uses the accessible solid action background on light %s notifications',
+    colorScheme => {
+      const { solid } = theme.components.Alert.variants;
+      const button = theme.components.Button.variants.solid({ colorScheme });
+      expect(solid({ colorScheme, colorMode: 'light' }).container.bg).toBe(
+        button.bg
+      );
+      expect(solid({ colorScheme, colorMode: 'dark' }).container.bg).not.toBe(
+        button.bg
+      );
+    }
+  );
 
   it('gives ordinary website badges and CertOps badges the same readable sizing', () => {
     render(

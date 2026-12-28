@@ -92,6 +92,7 @@ release reconciliation and the read-only consistency check.
 - Run contract tests: `pnpm run test:contracts`
 - Run integration tests: `pnpm run test:core` (requires Docker)
 - Run frontend tests: `pnpm --filter @tokentimer/dashboard test`
+- Check dashboard accessibility: `pnpm test:accessibility` (requires Docker). See the [accessibility gate](.github/maintainers/accessibility-gate.md)
 
 ## Reporting Issues
 

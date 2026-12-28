@@ -15,7 +15,7 @@ on:
         required: true
         options: [preview, submit, status]
       identity_id:
-        description: Identity ID for preview
+        description: Certificate identity UUID from Advanced certificate diagnostics
         type: string
       plan_id:
         description: Reviewed preview plan ID for submit
