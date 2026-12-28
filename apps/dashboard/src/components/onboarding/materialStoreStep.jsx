@@ -35,6 +35,7 @@ import {
   materialSetup,
   materialStoreSatisfied,
   materialProvider,
+  installedBefore,
   materialSetupPatch,
   materialCertificateInput,
   setupErrors,
@@ -207,7 +208,23 @@ function MaterialStoreForm({ ctx }) {
         setError(setupErrors(setup).join(' '));
         return;
       }
-      await saveCertops(ctx, materialSetupPatch(saved, setup));
+      // Servers that already use this publication do not finish the next step.
+      const another = setup.groupId !== materialSetup(saved).groupId;
+      await saveCertops(
+        ctx,
+        {
+          ...materialSetupPatch(saved, setup),
+          ...(another
+            ? {
+                materialInstalledBefore: installedBefore(
+                  ctx.summary,
+                  setup.groupId
+                ),
+              }
+            : {}),
+        },
+        { startsOver: () => another }
+      );
     });
   const publish = () =>
     run(async () => {

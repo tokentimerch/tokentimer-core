@@ -71,7 +71,7 @@ export function GoalStep({ ctx, returnTo = null }) {
     setSaving(true);
     setError('');
     try {
-      await ctx.controller.update(session => {
+      const choose = session => {
         const changed = (session.intent?.goal || '') !== choice;
         return {
           intent: {
@@ -87,7 +87,10 @@ export function GoalStep({ ctx, returnTo = null }) {
             : { ...session.progress, verified: false },
           plannerVersion: ctx.plannerVersion,
         };
-      });
+      };
+      // After a finished journey, the next one starts with nothing done.
+      if (ctx.journeyFinished) await ctx.controller.restart(choose);
+      else await ctx.controller.update(choose);
       await ctx.refresh();
       ctx.onDone?.();
     } catch (e) {

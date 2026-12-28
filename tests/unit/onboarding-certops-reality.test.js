@@ -450,6 +450,19 @@ describe("session certificates", () => {
     assert.match(sql, /mc\.token_id/);
   });
 
+  it("tells an order placed before the session from one placed during it", async () => {
+    const pool = {
+      query: async () => ({
+        rows: [{ id: JOB, status: "succeeded", created_at: new Date("2026-12-25T09:00:00.000Z") }],
+      }),
+    };
+    const existed = async (options) =>
+      (await loadJobStatus(pool, "w", JOB, options)).existedBeforeSession;
+    assert.equal(await existed({ since: "2026-12-25T09:00:00.001Z" }), true);
+    assert.equal(await existed({ since: "2026-12-25T09:00:00.000Z" }), false);
+    assert.equal(await existed(), false);
+  });
+
   it("reports no token while the certificate has none", async () => {
     const pool = {
       query: async () => ({

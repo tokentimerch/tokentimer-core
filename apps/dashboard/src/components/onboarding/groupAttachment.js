@@ -9,6 +9,7 @@ import {
   effectiveInfrastructure,
 } from './certopsMatrix.js';
 import { scopeCertops } from './certopsScope.js';
+import { GOALS } from './modules.js';
 import { scopeAdcs } from './adcsModel.js';
 
 // The step reads every item once and writes one by one, so it stays bounded.
@@ -192,6 +193,59 @@ export function planSessionItems({
   const blocked = websites.length + assets.length > MAX_ITEMS ? 'cap' : null;
   return { websites, assets, certificates: [], noToken, blocked };
 }
+// What a certificate setup is about. Another value here is another setup, whose
+// certificates and contact groups the operator has not looked at yet.
+const SETUP_KEYS = [
+  'infrastructure',
+  'windowsDestination',
+  'materialDestination',
+  'clusterId',
+  'chosenAgentId',
+  'chosenIssuerId',
+  'chosenDistributionId',
+  'names',
+  'dnsProvider',
+  'caEndpoint',
+  'caHost',
+  'caName',
+];
+
+function setupOf(goal, progress) {
+  const objective = GOALS[goal]?.certopsObjective;
+  if (!objective) return null;
+  const saved = scopeCertops(progress?.certops, objective);
+  return Object.fromEntries(
+    SETUP_KEYS.filter(key => saved[key]).map(key => [key, saved[key]])
+  );
+}
+
+/**
+ * The progress to store when the operator confirms who gets alerted: for this
+ * goal and, when it makes or finds certificates, for the setup it has now. The
+ * final check comes after this step, so one made before has to be done again.
+ */
+export function confirmRecipients(goal, progress) {
+  const setup = setupOf(goal, progress);
+  return {
+    ...progress,
+    recipientsConfirmedFor: goal,
+    ...(setup ? { recipientsConfirmedSetup: setup } : {}),
+    ...(progress?.verified ? { verified: false } : {}),
+  };
+}
+
+/**
+ * Whether the recipients were confirmed for this goal and for the setup it has
+ * now. Sessions saved before the setup was stored keep their confirmation.
+ */
+function recipientsConfirmed(goal, progress) {
+  if (progress?.recipientsConfirmedFor !== goal) return false;
+  const confirmed = progress.recipientsConfirmedSetup;
+  const now = setupOf(goal, progress);
+  if (!confirmed || !now) return true;
+  return SETUP_KEYS.every(key => confirmed[key] === now[key]);
+}
+
 /**
  * Whether the alerting that belongs to THIS goal is set up in this session.
  * A group existing in the workspace proves nothing about the items the guide
@@ -208,12 +262,13 @@ export function planSessionItems({
  *   confirms the workspace default group.
  * - everything else (imports, alerting, observe): the operator confirmed the
  *   recipients for this goal and the default group still reaches someone.
- * A group counts only if it exists and reaches a recipient. Skipping is
- * handled by the planner, not here.
+ * A confirmation belongs to one setup: another agent, platform, issuer or
+ * distribution needs its own. A group counts only if it exists and reaches a
+ * recipient. Skipping is handled by the planner, not here.
  */
 export function recipientsSatisfied({ goal, refs, progress, reality }) {
   if (!reality || !goal) return false;
-  const confirmed = progress?.recipientsConfirmedFor === goal;
+  const confirmed = recipientsConfirmed(goal, progress);
   if (canTickGoal(goal)) {
     const plan = planSessionItems({
       goal,

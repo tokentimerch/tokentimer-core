@@ -255,6 +255,40 @@ describe('issue step', () => {
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
   });
 
+  it('sends a request of its own for each Linux agent', async () => {
+    const keyFor = async id => {
+      createJob.mockClear();
+      const { unmount } = mount(
+        IssueStep,
+        makeCtx(
+          'certops_automate',
+          { ...automate, chosenAgentId: id },
+          {
+            certops: {
+              ...ready.certops,
+              agents: {
+                live: 1,
+                executionEnabled: true,
+                items: [{ ...agent, id }],
+              },
+            },
+          }
+        )
+      );
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Request a staging certificate' })
+      );
+      await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
+      unmount();
+      const [, body] = createJob.mock.calls[0];
+      expect(body.assignedAgentId).toBe(id);
+      return body.idempotencyKey;
+    };
+    // The same key would return the first agent's finished job.
+    expect(await keyFor('web-01')).not.toBe(await keyFor('web-02'));
+  });
+
   it('puts the warning before the button and still needs the other prerequisites', () => {
     mount(
       IssueStep,

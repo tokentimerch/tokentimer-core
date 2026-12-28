@@ -36,6 +36,7 @@ import { groupReaches, planGroupDelete } from './alertGroupUsage.js';
 import {
   canTickGoal,
   canContinueTicks,
+  confirmRecipients,
   confirmsDefault,
   defaultOnlyNote,
   describeItemsCovered,
@@ -343,11 +344,11 @@ export function RecipientsStep({ ctx, reviewing = false }) {
     WAIT_POLL_MS
   );
   const [confirming, setConfirming] = useState(false);
-  // Writes the operator's confirmation for this goal. Idempotent, so a retry
+  // Writes the operator's confirmation for this goal and setup. Idempotent, so a retry
   // or a second tab does no harm.
   const saveConfirmation = async () => {
     await ctx.controller.update(session => ({
-      progress: { ...session.progress, recipientsConfirmedFor: sessionGoal },
+      progress: confirmRecipients(sessionGoal, session.progress),
     }));
     await ctx.refresh();
   };
