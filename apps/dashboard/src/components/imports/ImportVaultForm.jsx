@@ -94,6 +94,9 @@ function getVaultItemDetails(item) {
       value: `${item.mount || ''}${item.path || ''}`,
     });
   }
+  if (typeof item.secret_key === 'string' && item.secret_key) {
+    details.push({ label: 'Field', value: item.secret_key, minWidth: '9rem' });
+  }
   if (item.issuer) {
     details.push({ label: 'Issuer', value: item.issuer });
   }
@@ -450,7 +453,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           'Vault metadata scan could not be confirmed. Check the server version or try again.'
         );
       }
-      const items = Array.isArray(res?.items) ? res.items : [];
+      const scanned = Array.isArray(res?.items) ? res.items : [];
+      const duplicates = new Set();
+      const unresolved = [];
+      const items = scanned.map(({ alreadyTracked, ...item }, index) => {
+        if (alreadyTracked === true) duplicates.add(index);
+        else if (alreadyTracked !== false) unresolved.push(index);
+        return item;
+      });
       setVaultItems(items);
       setSummary(Array.isArray(res?.summary) ? res.summary : []);
       setFilterSummary(res?.filterSummary || null);
@@ -460,9 +470,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         if (refreshIntegrationQuota) await refreshIntegrationQuota();
       }
 
-      const dups = await checkDuplicatesForItems(items, workspaceId);
+      // Name and location can match both a literal path and a certificate field.
+      const matches = await checkDuplicatesForItems(
+        unresolved.map(i => items[i]),
+        workspaceId
+      );
       if (!isScanCurrent(scanTicket)) return;
-      setVaultDuplicates(dups);
+      matches.forEach(i => duplicates.add(unresolved[i]));
+      setVaultDuplicates(duplicates);
       setPreviewReady(true);
       completeScanVerification(scanTicket);
     } catch (e) {

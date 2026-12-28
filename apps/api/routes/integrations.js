@@ -75,7 +75,15 @@ const {
   persistScan,
 } = require("../services/integrationScans");
 const { bindImportItemsToScan, hasNonStringImportIdentity } = require("../services/scanBinding");
-const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
+const {
+  vaultKvNeedsIdentity,
+  vaultImportBindingsAreValid,
+  vaultKvDeadlineDimensions,
+  isVaultKvMetadataDeadline,
+  annotateVaultRotationPreview,
+} = require("../services/vaultKvMetadata");
+
+const vaultIdentityRequired = "Vault KV paths and fields require a matching scan. Scan again before importing.";
 
 const router = require("express").Router();
 
@@ -399,15 +407,18 @@ router.post(
             })),
           });
           result.scan_id = scan.scanId;
-          if (result.kvMetadata && !req.isWorkerCall) {
+          if (!req.isWorkerCall && (result.kvMetadata || result.items.some(vaultKvNeedsIdentity))) {
             await annotateVaultRotationPreview(pool, workspaceId, scan, result.items, {
               allowUnattributedMatch: !req.automationToken,
             }).catch((error) => {
-              logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
+              logger.warn("Vault preview could not load existing inventory", { error: error.message });
             });
           }
         }
       } catch (scanPersistErr) {
+        if (result.items.some(vaultKvNeedsIdentity)) {
+          return res.status(409).json({ error: "Could not distinguish Vault KV paths and fields. Check for duplicate records and scan again." });
+        }
         logger.warn("Vault scan persistence failed (cleanup will be unavailable for this scan)", {
           error: scanPersistErr.message,
         });
@@ -724,8 +735,10 @@ router.post(
         provider: "vault",
         pairs: bindingPairs,
       });
-      if (!vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
-        return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+      if (scan?.vault_kv_rescan_required || !vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
+        const error = scan?.vault_kv_rescan_required || itemsToImport.some(vaultKvNeedsIdentity)
+          ? vaultIdentityRequired : "Vault metadata items require a matching completed scan";
+        return res.status(409).json({ error });
       }
       if (!enforceAutomationImportProvenance(req, res, {
         itemCount: itemsToImport.length,
@@ -2450,6 +2463,10 @@ router.post(
         return null;
       };
       const itemProviders = itemsToImport.map(deriveProvider);
+      if (itemsToImport.some((item, i) => !itemProviders[i] &&
+          String(item?.location || "").trim().startsWith("vault:") && vaultKvNeedsIdentity(item))) {
+        return res.status(409).json({ error: vaultIdentityRequired });
+      }
       const resolvers = new Array(itemsToImport.length).fill(null);
       const providersPresent = [...new Set(itemProviders.filter(Boolean))];
       for (const provider of providersPresent) {
@@ -2479,14 +2496,21 @@ router.post(
             provider,
             pairs,
           });
-          if (provider === "vault" &&
-              !vaultImportBindingsAreValid(scan, indices.map((i) => itemsToImport[i]), resolveForItem)) {
-            return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+          if (provider === "vault") {
+            const vaultItems = indices.map((i) => itemsToImport[i]);
+            if (scan?.vault_kv_rescan_required || !vaultImportBindingsAreValid(scan, vaultItems, resolveForItem)) {
+              const error = scan?.vault_kv_rescan_required || vaultItems.some(vaultKvNeedsIdentity)
+                ? vaultIdentityRequired : "Vault metadata items require a matching completed scan";
+              return res.status(409).json({ error });
+            }
           }
           indices.forEach((originalIdx, i) => {
             resolvers[originalIdx] = resolveForItem(i);
           });
         } catch (bindErr) {
+          if (provider === "vault" && indices.some((i) => vaultKvNeedsIdentity(itemsToImport[i]))) {
+            return res.status(409).json({ error: vaultIdentityRequired });
+          }
           if (provider === "vault" && indices.some((i) => isVaultKvMetadataDeadline(itemsToImport[i]?.kvDeadline))) {
             return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
           }

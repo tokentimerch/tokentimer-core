@@ -4397,6 +4397,12 @@ paths:
                 code: VAULT_PERMISSION_DENIED
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The scan could not safely distinguish Vault KV paths and certificate fields. Check the inventory for duplicates and scan again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "429":
           $ref: "#/components/responses/AutomationRateLimited"
         "500":
@@ -20623,6 +20629,13 @@ components:
       type: object
       additionalProperties: true
       properties:
+        sourceObjectId:
+          type: string
+          description: Opaque provider identity. Send it unchanged on import even if two items show the same location.
+        alreadyTracked:
+          type: boolean
+          readOnly: true
+          description: Whether an inventory record matched a Vault KV path or certificate field at scan time. Omitted when the match was not checked.
         kvDeadline:
           type: string
           enum: [needed, rotation_policy]
@@ -20704,6 +20717,10 @@ components:
               sourceObjectId:
                 type: string
                 nullable: true
+                description: >-
+                  For Vault KV locations containing a hash sign, provide the exact
+                  identity returned by the scan and include the matching scan ID.
+                  On HTTP 409, scan again before retrying.
         workspace_id:
           type: string
           format: uuid
