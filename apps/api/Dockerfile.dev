@@ -72,9 +72,11 @@ COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 # layer. node_modules stays root-owned (read-only).
 COPY --chown=nodejs:nodejs packages ./packages
 COPY --chown=nodejs:nodejs apps/api ./apps/api
+COPY --chown=nodejs:nodejs apps/worker/package.json ./apps/worker/
+COPY --chown=nodejs:nodejs apps/worker/src ./apps/worker/src
 
 # Install all dependencies (including dev) using frozen lockfile
-RUN pnpm install --frozen-lockfile --filter @tokentimer/api... && \
+RUN pnpm install --frozen-lockfile --filter @tokentimer/api... --filter @tokentimer/worker... && \
     (pnpm audit --audit-level=high || true)
 
 # Dev containers may write transient files into the app directory.

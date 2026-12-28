@@ -176,6 +176,9 @@ services:
 
       # Worker <-> API shared secret (falls back to SESSION_SECRET if unset)
       WORKER_API_KEY: ${WORKER_API_KEY:-}
+      AUTO_SYNC_MAX_ITEMS: ${AUTO_SYNC_MAX_ITEMS:-}
+      AUTO_SYNC_CRITICAL_THRESHOLD: ${AUTO_SYNC_CRITICAL_THRESHOLD:-}
+      OP_NOTIFICATION_EMAIL_DAILY_CAP: ${OP_NOTIFICATION_EMAIL_DAILY_CAP:-}
 
       # Alerting / delivery tuning (workspace DB > env vars here > code defaults)
       ALERT_THRESHOLDS: ${ALERT_THRESHOLDS:-}
@@ -543,8 +546,6 @@ services:
       dockerfile: deploy/compose/Dockerfile.worker
     container_name: tokentimer-worker-auto-sync
     restart: unless-stopped
-    # Leaves the worker its 30 seconds to finish active syncs.
-    stop_grace_period: 45s
     depends_on:
       postgres:
         condition: service_healthy

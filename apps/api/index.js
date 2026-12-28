@@ -1004,7 +1004,9 @@ async function main() {
   await startSso({ passport, pool });
   startupPhase = "HTTP listener";
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
+    const { createAutoSyncDispatcher } = require("./services/autoSyncDispatcher");
+    app.locals.dispatchAutoSync = createAutoSyncDispatcher(server.address(), pool);
     logger.info(`Backend server running on http://${HOST}:${PORT}`);
     logger.info(`Health check: http://${HOST}:${PORT}/`);
     logger.info(`Environment: ${process.env.NODE_ENV}`);

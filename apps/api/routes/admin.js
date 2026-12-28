@@ -911,6 +911,10 @@ router.post(
           : "Sync starting",
         ...requested,
       });
+      req.app.locals.dispatchAutoSync?.({
+        configId: requested.config.id,
+        workspaceId: req.workspace.id,
+      });
     } catch (e) {
       logger.error("Auto-sync run error", { error: e.message });
       res.status(500).json({ error: "Failed to trigger sync" });

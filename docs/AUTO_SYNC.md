@@ -44,21 +44,20 @@ Use **Manage auto-sync** to review or edit a saved connection. Disabled configur
 
 ### Run a sync now
 
-**Sync now** starts a run at once, without waiting for the worker's polling cadence. It uses the saved settings, so select **Save changes** first if you edited them. It uses the same scan, import, filters, cleanup and failure alerts as a scheduled run. The dashboard shows each step:
+**Sync now** asks the API to start a run in the background. It uses the saved settings, so select **Save changes** first if you edited them. It uses the same scan, import, filters, cleanup and failure alerts as a scheduled run.
 
 - **Starting sync**: the request is saved and no other run is active.
 - **Sync queued**: a run is already active. All requests made meanwhile share one run, which starts when it ends.
-- **Sync running**: the worker has started the run. Its **Run ID** also appears in **Recent runs**, followed by the result.
+- **Sync running**: the run has started. Its **Run ID** also appears in **Recent runs**, followed by the result.
 
 You can close the window. When you open it again, it shows the progress of your request.
 
-After 90 seconds without a start, the dashboard says that the sync has not started yet. The request stays saved and starts at the worker's next check, which takes up to 10 syncs. If the message remains after that check, an administrator should check the worker for the installation:
+After 90 seconds without a start, the dashboard shows that the request is still saved. The scheduled worker can pick it up at its next check, which takes up to 10 syncs. If it stays pending, an administrator can check the API logs for background dispatch errors and confirm that the scheduled worker is healthy.
 
-- **Compose**: `worker-auto-sync` must be running.
-- **Helm**: the `auto-sync-requests` Deployment must be ready. It is not ready while it cannot connect to PostgreSQL, and its logs give the reason. If only this Deployment is down, the next `auto-sync` CronJob run takes the request.
-- **Helm with `worker.autoSyncRequests.enabled: false`**: there is no such Deployment. Requests always wait for the next `auto-sync` CronJob run, every minute by default. With a longer schedule, this message is expected.
+- **Compose** uses the `worker-auto-sync` service for scheduled checks.
+- **Helm** uses the `auto-sync` CronJob, which runs every minute by default.
 
-If the worker stops during a run, the run stays protected for up to 5 minutes. The next scheduled check then replaces it with a new run.
+If the API or worker stops during a run, the run stays protected for up to five minutes. A scheduled check can replace it after its lease expires.
 
 From a script, `POST /api/v1/workspaces/{id}/auto-sync/{configId}/run` returns `state` and `run_generation`. Look for that `generation` in `GET .../runs` to read the status of exactly this run.
 
@@ -163,7 +162,7 @@ replica before selecting these labels so all replicas recognize the settings.
 
 For an installation upgrading to multiple configurations, migration leaves activation off. As a system administrator:
 
-1. Deploy the new API fleet, drain every old worker (including the `auto-sync-requests` Deployment in Helm), then deploy and verify the fencing-aware worker image.
+1. Deploy the new API fleet, drain every old worker, then deploy and verify the fencing-aware worker image.
 2. Activate from **System settings**, or `POST /api/v1/admin/auto-sync/activation` with `{"workers_drained":true,"worker_image_verified":true}`. These are operator attestations; the API cannot inspect your external fleet. The activation card disappears afterward.
 3. After activation, never return old API/worker versions to the installation. Roll forward or restore a pre-activation backup; changing image tags back is insufficient.
 

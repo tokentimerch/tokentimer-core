@@ -98,9 +98,9 @@ the Helm CronJob schedules.
 | Auto Sync | `*/1 * * * *` | `WORKER_AUTO_SYNC_CRON` | No |
 | CertOps Maintenance | `*/1 * * * *` | `WORKER_CERTOPS_CRON` | No |
 
-Auto Sync also starts runs requested with **Sync now** as soon as the API saves them.
-The `auto-sync` runner listens for these requests in Compose and local development.
-Helm runs `src/auto-sync-requests.js` in a separate Deployment.
+The API starts **Sync now** requests in the background through the same executor.
+The scheduled Auto Sync worker also handles saved requests that have yet to start
+and recovers runs with expired leases.
 
 The scheduler checks at the start of each hour by default. Each workspace chooses a delivery day
 in **Alert Preferences** (Monday by default). The weekday and weekly

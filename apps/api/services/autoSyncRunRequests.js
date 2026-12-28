@@ -1,13 +1,9 @@
 "use strict";
 
-// The worker's request listener (apps/worker/src/shared/autoSyncRuns.js)
-// subscribes to this channel. The notification carries no data.
-const AUTO_SYNC_REQUEST_CHANNEL = "auto_sync_manual_run";
-
 /**
- * Record a user's request to run a configuration now and wake the worker up.
+ * Record a user's request to run a configuration now.
  *
- * The flag and the notification commit together. Requests made before the
+ * The flag survives a failed background dispatch. Requests made before the
  * worker claims one share the same run. The next claim always increments the
  * generation by one and consumes the flag, so run_generation identifies the
  * run that will answer this request even before it exists.
@@ -25,8 +21,8 @@ async function requestAutoSyncRun(db, { configId, workspaceId }) {
                   run_generation + 1 AS expected_generation,
                   CASE WHEN lease_until > NOW() THEN active_run_id END AS live_run_id
      )
-     SELECT requested.*, NOW() AS requested_at, pg_notify($3, '') FROM requested`,
-    [configId, workspaceId, AUTO_SYNC_REQUEST_CHANNEL],
+     SELECT requested.*, NOW() AS requested_at FROM requested`,
+    [configId, workspaceId],
   );
   const row = rows[0];
   if (!row) return null;
@@ -46,4 +42,4 @@ async function requestAutoSyncRun(db, { configId, workspaceId }) {
   };
 }
 
-module.exports = { AUTO_SYNC_REQUEST_CHANNEL, requestAutoSyncRun };
+module.exports = { requestAutoSyncRun };

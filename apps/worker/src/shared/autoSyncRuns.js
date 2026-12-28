@@ -2,9 +2,6 @@ import crypto from "crypto";
 import { computeNextSync } from "./autoSyncSchedule.js";
 import { pool } from "../db.js";
 
-// The API notifies this channel when a user requests a run.
-export const AUTO_SYNC_REQUEST_CHANNEL = "auto_sync_manual_run";
-
 export function settingsSnapshot(config) {
   const params = config.scan_params || {};
   const snapshot = { cleanup_obsolete: config.cleanup_obsolete === true };
@@ -24,9 +21,8 @@ export function settingsSnapshot(config) {
   return snapshot;
 }
 
-// manualOnly restricts the claim to runs that a user requested.
-export async function claimDueAutoSyncRuns(limit = 10, { manualOnly = false } = {}) {
-  const client = await pool.connect();
+export async function claimDueAutoSyncRuns(limit = 10, { request, db = pool } = {}) {
+  const client = await db.connect();
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
@@ -35,9 +31,9 @@ export async function claimDueAutoSyncRuns(limit = 10, { manualOnly = false } = 
           AND (lease_until IS NULL OR lease_until <= NOW())
           AND (next_sync_at <= NOW()
             OR (active_run_id IS NOT NULL AND lease_until <= NOW()))
-          AND (pending_manual_run OR NOT $2::boolean)
-        ORDER BY next_sync_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`,
-      [limit, manualOnly],
+          ${request ? "AND pending_manual_run AND id = $2 AND workspace_id = $3" : ""}
+        ORDER BY next_sync_at, id LIMIT $1 FOR UPDATE ${request ? "" : "SKIP LOCKED"}`,
+      request ? [limit, request.configId, request.workspaceId] : [limit],
     );
     const claimed = [];
     // Claim batches retain their due-time selection, but acquire durable
@@ -89,8 +85,8 @@ export function runContext(config) {
     lease_owner: config.leaseOwner, provider: config.provider };
 }
 
-export async function renewAutoSyncLease(config) {
-  const result = await pool.query(
+export async function renewAutoSyncLease(config, db = pool) {
+  const result = await db.query(
     `UPDATE auto_sync_configs SET lease_until = NOW() + INTERVAL '300 seconds'
       WHERE id = $1 AND active_run_id = $2 AND run_generation = $3
         AND scan_version = $4 AND lease_owner = $5 AND enabled = TRUE
@@ -101,8 +97,8 @@ export async function renewAutoSyncLease(config) {
   return result.rowCount === 1;
 }
 
-export async function withCurrentRun(config, callback) {
-  const client = await pool.connect();
+export async function withCurrentRun(config, callback, db = pool) {
+  const client = await db.connect();
   try {
     await client.query("BEGIN");
     const lock = await client.query(
@@ -139,16 +135,11 @@ export async function finishAutoSyncRun(client, config, result) {
   const current = await client.query("SELECT frequency, schedule_time, schedule_tz FROM auto_sync_configs WHERE id = $1 FOR UPDATE", [config.id]);
   const schedule = current.rows[0];
   const nextSync = computeNextSync(schedule.frequency, schedule.schedule_time, schedule.schedule_tz);
-  const released = await client.query(
+  await client.query(
     `UPDATE auto_sync_configs SET active_run_id = NULL, lease_owner = NULL,
        lease_until = NULL, next_sync_at = CASE
          WHEN pending_manual_run OR pending_replacement_run THEN NOW()
-         ELSE $2 END, updated_at = NOW() WHERE id = $1
-     RETURNING pending_manual_run`,
+         ELSE $2 END, updated_at = NOW() WHERE id = $1`,
     [config.id, nextSync],
   );
-  // Delivered on commit, so a run requested during this one starts right away.
-  if (released.rows[0]?.pending_manual_run) {
-    await client.query("SELECT pg_notify($1, '')", [AUTO_SYNC_REQUEST_CHANNEL]);
-  }
 }

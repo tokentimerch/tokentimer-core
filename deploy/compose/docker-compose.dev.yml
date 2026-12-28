@@ -162,6 +162,9 @@ services:
       - TWILIO_WEBHOOK_RATE_LIMIT_WINDOW_MS=${TWILIO_WEBHOOK_RATE_LIMIT_WINDOW_MS:-}
       - TWILIO_WEBHOOK_RATE_LIMIT_MAX=${TWILIO_WEBHOOK_RATE_LIMIT_MAX:-}
       - WHATSAPP_DRY_RUN=${WHATSAPP_DRY_RUN:-}
+      - AUTO_SYNC_MAX_ITEMS=${AUTO_SYNC_MAX_ITEMS:-}
+      - AUTO_SYNC_CRITICAL_THRESHOLD=${AUTO_SYNC_CRITICAL_THRESHOLD:-}
+      - OP_NOTIFICATION_EMAIL_DAILY_CAP=${OP_NOTIFICATION_EMAIL_DAILY_CAP:-}
       # Metrics / diagnostics
       - ENABLE_METRICS=${ENABLE_METRICS:-false}
       # Optional System Settings override; leave empty to use saved settings.
@@ -183,6 +186,7 @@ services:
       - tokentimer-network
     volumes:
       - ../../apps/api:/app/apps/api
+      - ../../apps/worker/src:/app/apps/worker/src:ro
       - ../../packages/contracts/openapi:/contracts/openapi:ro
       # Everything apps/api requires by relative path from packages/contracts
       # (CertOps agent-protocol schema, canonical-json signing module, etc)

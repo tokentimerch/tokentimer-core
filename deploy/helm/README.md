@@ -13,7 +13,6 @@ Token, certificate, and secret expiration management for teams.
 | Weekly Digest | CronJob | Sends weekly token-expiry summaries |
 | Endpoint Check | CronJob | SSL certificate and health monitoring |
 | Auto Sync | CronJob | Scheduled integration scans |
-| Auto Sync Requests (`auto-sync-requests`) | Deployment | Starts **Sync now** requests at once |
 | CertOps Maintenance | CronJob | Lease reaper, stale-agent sweep, nonce/registration-replay sweeps, renewal scheduler |
 | PostgreSQL | CloudNativePG Cluster | Database (optional, can use external) |
 | CertOps Controller | Deployment | Optional cert-manager observation and safe `Certificate` provisioning |
@@ -125,16 +124,13 @@ worker:
 
 These values render the matching worker environment variables. A matching
 `worker.env` key is ignored in the delivery and auto-sync workers in favor of
-the first-class value; `worker.env` remains available for other worker settings.
-
-`worker.autoSyncRequests` controls the Deployment that starts **Sync now** requests
-at once. It is enabled by default, uses the worker image and needs
-`worker.cronjobs.autoSync.enabled`. When disabled, requests wait for the next
-auto-sync CronJob run.
+the first-class value. The API also receives the auto-sync threshold, email cap
+and `worker.env.AUTO_SYNC_MAX_ITEMS` for **Sync now**. The `auto-sync` CronJob
+can pick up any saved request the API could not start.
 
 Any env var not exposed as a dedicated values key can be passed through:
 - `api.env` / `api.envFrom` for the API deployment (`envFrom` ref names support Helm `tpl`)
-- `worker.env` / `worker.envFrom` for all workers, that is the CronJobs and the `auto-sync-requests` Deployment (same `tpl` behavior)
+- `worker.env` / `worker.envFrom` for all worker CronJobs (same `tpl` behavior)
 - `api.extraVolumes` / `api.extraVolumeMounts` for the API
 - `worker.extraVolumes` / `worker.extraVolumeMounts` for all workers
 
@@ -227,18 +223,16 @@ When `existingSecret` is set for a group, the chart renders **no credential keys
 
 #### Rotate an existing Secret
 
-Changing the data inside an existing Secret does not restart any pod. The API and the `auto-sync-requests` listener read these Secrets only when they start, so restart both Deployments after you update one. These names assume the `tokentimer` release and namespace:
+Changing the data inside an existing Secret does not restart any pod. Restart the API after updating a Secret it reads. This example uses the `tokentimer` release and namespace.
 
 ```bash
 kubectl rollout restart deployment/tokentimer-api -n tokentimer
-kubectl rollout restart deployment/tokentimer-auto-sync-requests -n tokentimer
 ```
 
-- **Other release names.** A release called `acme` uses `acme-tokentimer-api` and `acme-tokentimer-auto-sync-requests`.
-- **No listener.** Skip the second command if `worker.autoSyncRequests.enabled` or `worker.cronjobs.autoSync.enabled` is `false`. The chart then does not create this Deployment.
+- **Other release names.** A release called `acme` uses `acme-tokentimer-api`.
 - **Worker CronJobs** need no restart. Each scheduled run starts a new pod, which reads the current data.
 
-A `helm upgrade` also restarts both Deployments, even if no value changed. So does a Secret reloader, such as Stakater Reloader, if it watches the Secret for both.
+A `helm upgrade` also rolls the API Deployment. A Secret reloader can restart it when a watched Secret changes.
 
 ### Corporate Proxy
 
@@ -273,10 +267,10 @@ like any other Helm value change, since that's a change to the rendered
 manifest. Updating the data inside an existing, externally-managed Secret
 (e.g. rotating the proxy password) does not: `checksum/secret` only hashes
 the Secret's name, not its contents. To pick up rotated credentials,
-[restart the API and the `auto-sync-requests` listener](#rotate-an-existing-secret).
+[restart the API](#rotate-an-existing-secret).
 
-Proxy env vars are injected into the API Deployment, all worker CronJobs and
-the `auto-sync-requests` Deployment. The optional CertOps controller and the dashboard are deliberately
+Proxy env vars are injected into the API Deployment and all worker CronJobs.
+The optional CertOps controller and the dashboard are deliberately
 excluded: the dashboard serves static assets with no outbound calls, and the
 controller talks only to the Kubernetes API and the TokenTimer API
 (`certops.controller.api.url`), which are normally in-cluster. If you point
@@ -668,7 +662,7 @@ helm upgrade tokentimer oci://ghcr.io/tokentimerch/charts/tokentimer -f my-value
 
 CronJob spec changes apply on the next scheduled run (job pod template carries the same checksum annotations).
 
-The API, dashboard and `auto-sync-requests` Deployments roll automatically when you `helm upgrade`:
+The API and dashboard Deployments roll automatically when you `helm upgrade`:
 - `checksum/config` and `checksum/secret` change when `tokentimer.config`, SMTP, Twilio, or DB-related values change
 - `checksum/helm-release-revision` changes on every upgrade (picks up parent-chart-only ConfigMaps in umbrella charts such as enterprise SSO env)
 

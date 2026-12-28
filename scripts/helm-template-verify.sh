@@ -855,40 +855,6 @@ for setting in OP_NOTIFICATION_EMAIL_DAILY_CAP AUTO_SYNC_CRITICAL_THRESHOLD ALER
   assert_not_contains "${discovery_defaults}" "${setting}" "discovery excludes operational tuning"
 done
 
-echo "==> assert the auto-sync request listener"
-render_auto_sync_requests() {
-  helm template "${RELEASE_NAME}" "${CHART}" \
-    --set config.adminEmail=ci@example.com \
-    --show-only templates/auto-sync-requests-deployment.yaml "$@"
-}
-requests_custom="$(render_auto_sync_requests \
-  --set worker.operationalNotifications.autoSyncCriticalThreshold=4 \
-  --set worker.env.AUTO_SYNC_CRITICAL_THRESHOLD=99 \
-  --set-string worker.env.AUTO_SYNC_MAX_ITEMS=500)"
-assert_contains "${requests_custom}" 'command: ["node", "apps/worker/src/auto-sync-requests.js"]' "listener command"
-assert_contains "${requests_custom}" 'command: ["test", "-f", "/tmp/auto-sync-requests-ready"]' "listener readiness"
-assert_contains "${requests_custom}" $'- name: AUTO_SYNC_CRITICAL_THRESHOLD\n              value: "4"' "listener shares the auto-sync threshold"
-assert_contains "${requests_custom}" $'- name: AUTO_SYNC_MAX_ITEMS\n              value: "500"' "listener shares the scan limit"
-[[ "$(grep -c 'name: AUTO_SYNC_CRITICAL_THRESHOLD' <<< "${requests_custom}")" -eq 1 ]] || fail "listener threshold env duplicated"
-for disabled in worker.autoSyncRequests.enabled worker.cronjobs.autoSync.enabled; do
-  if render_auto_sync_requests --set "${disabled}=false" >/dev/null 2>&1; then
-    fail "listener rendered with ${disabled}=false"
-  fi
-done
-# "helm upgrade --reuse-values" keeps the values of an older chart, which lack this setting.
-requests_reused="$(helm template "${RELEASE_NAME}" "${CHART}" \
-  --set config.adminEmail=ci@example.com --set worker.autoSyncRequests=null)" \
-  || fail "chart does not render with the values of an older version"
-assert_not_contains "${requests_reused}" 'auto-sync-requests.js' "older values do not enable the listener"
-# With these values, "--set worker.autoSyncRequests.enabled=true" gives no resources.
-requests_enabled="$(render_auto_sync_requests --set worker.autoSyncRequests.resources=null)"
-for resource in 'cpu: 50m' 'memory: 128Mi' 'memory: 512Mi'; do
-  assert_contains "${requests_enabled}" "${resource}" "listener default ${resource}"
-done
-requests_policy="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com \
-  --set networkPolicy.enabled=true --show-only templates/networkpolicy.yaml)"
-[[ "$(grep -c 'auto-sync-requests' <<< "${requests_policy}")" -eq 2 ]] || fail "listener needs worker egress and API ingress rules"
-
 delivery_custom="$(render_worker_job delivery \
   --set worker.operationalNotifications.emailDailyCap=20 \
   --set worker.operationalNotifications.degradedAttemptsThreshold=7 \
@@ -914,6 +880,15 @@ assert_contains "${discovery_custom}" $'- name: UNRELATED_WORKER_SETTING\n      
 assert_not_contains "${discovery_custom}" 'OP_NOTIFICATION_EMAIL_DAILY_CAP' "discovery excludes generic operational tuning"
 [[ "$(grep -c 'name: OP_NOTIFICATION_EMAIL_DAILY_CAP' <<< "${delivery_custom}")" -eq 1 ]] || fail "delivery cap env duplicated"
 [[ "$(grep -c 'name: AUTO_SYNC_CRITICAL_THRESHOLD' <<< "${auto_sync_custom}")" -eq 1 ]] || fail "auto-sync threshold env duplicated"
+
+auto_sync_release="$(helm template "${RELEASE_NAME}" "${CHART}" \
+  --set config.adminEmail=ci@example.com --set worker.operationalNotifications.emailDailyCap=20 \
+  --set worker.operationalNotifications.autoSyncCriticalThreshold=4 \
+  --set-string worker.env.AUTO_SYNC_MAX_ITEMS=500)"
+assert_contains "${auto_sync_release}" 'AUTO_SYNC_CRITICAL_THRESHOLD: "4"' "API shares the auto-sync threshold"
+assert_contains "${auto_sync_release}" 'OP_NOTIFICATION_EMAIL_DAILY_CAP: "20"' "API shares the auto-sync email cap"
+assert_contains "${auto_sync_release}" 'AUTO_SYNC_MAX_ITEMS: "500"' "API shares the scan limit"
+assert_not_contains "${auto_sync_release}" 'auto-sync-requests' "no dedicated auto-sync request workload"
 for setting in emailDailyCap degradedAttemptsThreshold autoSyncCriticalThreshold; do
   for invalid in 0 -1 garbage; do
     if render_worker_job delivery --set-string "worker.operationalNotifications.${setting}=${invalid}" >/dev/null 2>&1; then

@@ -24,13 +24,9 @@ const WORKER_IMAGE_ENTRYPOINTS = [
   "apps/worker/src/delivery-worker.js",
   "apps/worker/src/weekly-digest-runner.js",
   "apps/worker/src/auto-sync-worker.js",
-  "apps/worker/src/auto-sync-requests.js",
   "apps/worker/src/endpoint-check-worker.js",
   "apps/worker/src/certops-worker.js",
 ];
-// This entrypoint waits for PostgreSQL instead of exiting. The probe stops it
-// after 10 seconds; a clean shutdown then proves that it started.
-const LISTENER_ENTRYPOINT = "apps/worker/src/auto-sync-requests.js";
 
 const ROLES = ["api", "dashboard", "worker", "controller"];
 
@@ -99,12 +95,12 @@ function bootWorker(image) {
   assertImageRef(image);
   for (const entry of WORKER_IMAGE_ENTRYPOINTS) {
     console.log(`boot-published-images: worker ${image} ${entry}`);
-    const { result, output } = runContainer(
+    const { result, output } = runContainer(image, [
+      "--entrypoint",
+      "node",
       image,
-      entry === LISTENER_ENTRYPOINT
-        ? ["--entrypoint", "timeout", image, "10", "node", entry]
-        : ["--entrypoint", "node", image, entry],
-    );
+      entry,
+    ]);
     rejectMissingModule(output, `entrypoint ${entry}`, image);
     if (result.error && result.error.code === "ETIMEDOUT") {
       fail(
@@ -126,6 +122,13 @@ function bootWorker(image) {
 
 function bootApi(image) {
   assertImageRef(image);
+  const executor = runContainer(image, [
+    "--entrypoint", "node", image, "--input-type=module", "-e",
+    "import assert from 'node:assert/strict'; import { runRequestedAutoSync } from './apps/worker/src/auto-sync-worker.js'; assert.equal(typeof runRequestedAutoSync, 'function');",
+  ]);
+  if (executor.result.status !== 0 || executor.result.error) {
+    fail(`API image cannot load the auto-sync executor in ${image}`);
+  }
   console.log(`boot-published-images: api ${image} apps/api/index.js`);
   const { result, output } = runContainer(
     image,

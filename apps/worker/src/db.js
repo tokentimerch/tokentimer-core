@@ -64,8 +64,8 @@ pool.on("connect", (client) => client.on("error", reportLostConnection));
 // The pool repeats the event for idle connections, already reported above.
 pool.on("error", () => {});
 
-export async function withClient(fn) {
-  const client = await pool.connect();
+export async function withClient(fn, db = pool) {
+  const client = await db.connect();
   try {
     return await fn(client);
   } finally {

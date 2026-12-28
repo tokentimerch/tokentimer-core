@@ -65,10 +65,6 @@ spec:
             matchLabels:
               {{- include "tokentimer.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: auto-sync
-        - podSelector:
-            matchLabels:
-              {{- include "tokentimer.selectorLabels" . | nindent 14 }}
-              app.kubernetes.io/component: auto-sync-requests
       ports:
         - protocol: TCP
           port: 4000
@@ -189,7 +185,7 @@ spec:
 {{- end }}
 
 ---
-# ── Workers (CronJobs and the auto-sync request listener) ─────────────────────
+# ── Workers (all CronJob components) ──────────────────────────────────────────
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -209,7 +205,6 @@ spec:
           - weekly-digest
           - endpoint-check
           - auto-sync
-          - auto-sync-requests
           - certops
   policyTypes:
     - Egress

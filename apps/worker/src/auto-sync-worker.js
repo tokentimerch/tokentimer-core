@@ -4,7 +4,7 @@
  * Processes scheduled integration scans from auto_sync_configs.
  * Picks up configs where next_sync_at <= NOW() and enabled = TRUE,
  * runs the corresponding scan, imports results, and updates status.
- * auto-sync-requests.js runs user-requested syncs through the same executor.
+ * The API uses the same executor for on-demand syncs.
  *
  * Core supports github and gitlab only. Downstream compositions may replace
  * this worker to schedule additional supported integration providers.
@@ -219,7 +219,7 @@ async function runAutoSync() {
     return;
   }
   logger.info(`Processing ${configs.length} auto-sync configs`);
-  const results = await executeAutoSyncRuns(configs);
+  const results = await executeAutoSyncRuns(configs, { followUp: true });
 
   await pushMetrics("auto-sync").catch((e) =>
     logger.warn("Failed to push metrics", { errorCode: workerErrorCode(e) }),
@@ -245,15 +245,37 @@ async function runAutoSync() {
   logger.info("Auto-sync worker finished");
 }
 
+async function runRequestedAutoSync(target, options) {
+  const [config] = await claimDueAutoSyncRuns(1, { request: target, db: options?.db });
+  if (!config) return false;
+  const [result] = await executeAutoSyncRuns([config], options);
+  if (result.status === "rejected") throw result.reason;
+  return true;
+}
+
 // Executes configurations that are already claimed, whatever triggered them.
-function executeAutoSyncRuns(configs) {
+function executeAutoSyncRuns(configs, {
+  db = pool,
+  apiUrl = process.env.API_URL || "http://api:4000",
+  http = axios,
+  followUp = false,
+} = {}) {
   return Promise.allSettled(configs.map(async (config) => {
+    await executeAutoSyncRun(config, { db, apiUrl, http });
+    if (followUp) {
+      // Take one request queued during this run before the scheduled job exits.
+      await runRequestedAutoSync({ configId: config.id, workspaceId: config.workspace_id });
+    }
+  }));
+}
+
+async function executeAutoSyncRun(config, { db, apiUrl, http }) {
     const pendingIncidentEmails = [];
     const deferIncidentEmail = (incident) =>
       pendingIncidentEmails.push(incident);
     let leaseLost = false;
     const leaseTimer = setInterval(() => {
-      void renewAutoSyncLease(config).then((renewed) => {
+      void renewAutoSyncLease(config, db).then((renewed) => {
         if (!renewed) leaseLost = true;
       }).catch(() => { leaseLost = true; });
     }, 60000);
@@ -298,7 +320,7 @@ function executeAutoSyncRuns(configs) {
             await finishAutoSyncRun(client, config, {
               status: "failed", error: message, errors: 1, nextSync,
             });
-          });
+          }, db);
           logger.warn(message, runLogContext);
           cAutoSync.inc({ provider, status: "failure" });
           gAutoSyncLastRun.set(
@@ -337,7 +359,6 @@ function executeAutoSyncRuns(configs) {
           }
 
           // Call the API's scan endpoint via HTTP
-          const apiUrl = process.env.API_URL || "http://api:4000";
           const workerKey =
             process.env.WORKER_API_KEY || process.env.SESSION_SECRET;
           const authHeaders = workerKey
@@ -389,7 +410,7 @@ function executeAutoSyncRuns(configs) {
 
           // 1. Scan: discover items from the provider
           const scanResponse = await requestAutoSyncApi(config.runId, "scan", () =>
-            axios.post(scanUrl, { ...scanBody, auto_sync_run: runContext(config) }, {
+            http.post(scanUrl, { ...scanBody, auto_sync_run: runContext(config) }, {
               timeout: 120000,
               headers: authHeaders,
             }),
@@ -443,7 +464,7 @@ function executeAutoSyncRuns(configs) {
               );
             }
             const importResponse = await requestAutoSyncApi(config.runId, "import", () =>
-              axios.post(
+              http.post(
                 importUrl,
                 buildAutoSyncImportBody({
                   items: scanResult.items,
@@ -548,7 +569,7 @@ function executeAutoSyncRuns(configs) {
             updated: updatedCount, detached: detachedCount, deleted: deletedCount,
             errors: importErrorCount, error: syncError, nextSync,
           });
-          });
+          }, db);
 
           cAutoSync.inc({ provider, status: syncStatus });
           cAutoSyncItems.inc({ provider }, importedCount);
@@ -593,7 +614,7 @@ function executeAutoSyncRuns(configs) {
               status: "failed", errors: 1,
               error: formatAutoSyncError(syncErr), nextSync,
             });
-          });
+          }, db);
         }
     } finally {
       clearInterval(leaseTimer);
@@ -601,9 +622,8 @@ function executeAutoSyncRuns(configs) {
     // The incident rows and sent timestamps must be visible to other workers
     // before the workspace-scoped email cap is checked.
     for (const incident of pendingIncidentEmails) {
-      await withClient((client) => sendOperationalIncidentEmail(client, incident));
+      await withClient((client) => sendOperationalIncidentEmail(client, incident), db);
     }
-  }));
 }
 
 // Entry point
@@ -629,4 +649,4 @@ if (isNodeEntrypoint(import.meta.url)) {
   })();
 }
 
-export { runAutoSync, executeAutoSyncRuns, buildAutoSyncImportBody };
+export { runAutoSync, runRequestedAutoSync, executeAutoSyncRuns, buildAutoSyncImportBody };

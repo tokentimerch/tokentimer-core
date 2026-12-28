@@ -2,8 +2,7 @@
 
 // Runs the real API routes, a separate worker process and a synthetic GitLab
 // server against a migrated, disposable database (name ending in _issue71_test).
-// The worker's schedule is at least 30 minutes away, so every run seen here was
-// started by a request and not by a scheduled pass.
+// Scheduled passes start only where a test explicitly invokes one.
 const { before, beforeEach, after, afterEach, describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -15,6 +14,7 @@ const express = require("../../apps/api/node_modules/express");
 process.env.SESSION_SECRET = "auto-sync-requests-session-secret";
 process.env.WORKER_API_KEY = "auto-sync-requests-worker-key";
 const { pool } = require("../../apps/api/db/database");
+const { createAutoSyncDispatcher } = require("../../apps/api/services/autoSyncDispatcher");
 const systemSettings = require("../../apps/api/services/systemSettings");
 
 const PROVIDER_TOKEN = "synthetic-provider-credential";
@@ -24,7 +24,8 @@ const listen = (server) => new Promise((resolve) => {
   server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}`));
 });
 
-let api, apiUrl, provider, users, workspaceId;
+let api, app, apiUrl, dispatchAutoSync, provider, users, workspaceId;
+let scanResponses;
 const workers = new Set();
 
 // Synthetic GitLab. `gate` holds scans open so tests can act during a run.
@@ -59,13 +60,11 @@ function hold() {
   return () => { provider.state.gate = null; release(); };
 }
 
-function startWorker(args = ["src/runner.js", "auto-sync"]) {
-  const later = new Date(Date.now() + 45 * 60_000);
-  const child = spawn(process.execPath, args, {
+function startWorker() {
+  const child = spawn(process.execPath, ["src/auto-sync-worker.js"], {
     cwd: workerDir,
     env: { ...process.env, API_URL: apiUrl, NO_PROXY: "127.0.0.1", ENABLE_METRICS: "false",
-      PGAPPNAME: WORKER_APPLICATION_NAME,
-      WORKER_AUTO_SYNC_CRON: `${later.getMinutes()} ${later.getHours()} * * *` },
+      PGAPPNAME: WORKER_APPLICATION_NAME },
   });
   const worker = { child, output: "" };
   for (const stream of [child.stdout, child.stderr]) {
@@ -73,8 +72,6 @@ function startWorker(args = ["src/runner.js", "auto-sync"]) {
   }
   worker.exited = new Promise((resolve) => child.once("exit", resolve));
   workers.add(worker);
-  worker.ready = (times = 1) => until(`the listener to connect (${times})`, () =>
-    worker.output.split("Auto-sync request listener ready").length > times);
   worker.kill = async () => {
     child.kill("SIGKILL");
     await worker.exited;
@@ -93,7 +90,7 @@ const waitingWorker = async () => (await pool.query(
   `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
     AND application_name = $1 AND wait_event_type = 'Lock'`,
   [WORKER_APPLICATION_NAME])).rowCount > 0;
-const runScheduledPass = () => startWorker(["src/auto-sync-worker.js"]).exited;
+const runScheduledPass = () => startWorker().exited;
 
 async function until(what, check, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
@@ -157,22 +154,28 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
       [`requests-${crypto.randomUUID()}@example.test`])).rows[0].id;
     }
     await pool.query("UPDATE auto_sync_feature_state SET multi_config_enabled = TRUE WHERE id = TRUE");
-    const app = express();
+    app = express();
     app.use(express.json({ limit: "5mb" }));
     app.use((req, _res, next) => {
       const worker = req.get("Authorization") === `Bearer ${process.env.WORKER_API_KEY}`;
       req.user = worker ? null : { id: users[req.get("x-test-user")], email_verified: true };
       req.isAuthenticated = () => !worker;
+      if (worker && req.path.endsWith("/scan")) {
+        _res.once("finish", () => { scanResponses += 1; });
+      }
       next();
     });
     app.use(require("../../apps/api/routes/admin"));
     app.use(require("../../apps/api/routes/integrations"));
     api = http.createServer(app);
     apiUrl = await listen(api);
+    dispatchAutoSync = createAutoSyncDispatcher(api.address(), pool);
     provider = createProvider();
     provider.url = await listen(provider.server);
   });
   beforeEach(async () => {
+    scanResponses = 0;
+    app.locals.dispatchAutoSync = dispatchAutoSync;
     Object.assign(provider.state, { status: 200, gate: null, activeScans: 0, maxActiveScans: 0, scans: 0 });
     workspaceId = await createWorkspace();
   });
@@ -191,7 +194,6 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
   it("starts long before the next scheduled pass and leaves scheduled work to it", async () => {
     const config = await configuration();
     const scheduled = await configuration({ due: true });
-    await startWorker().ready();
 
     const reply = await requestRun(config);
     assert.equal(reply.status, 200);
@@ -211,7 +213,6 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
 
   it("queues requests made during a run into one run that starts when it ends", async () => {
     const config = await configuration();
-    await startWorker().ready();
     const release = hold();
     await requestRun(config);
     const first = await runOf(config, 1, "running");
@@ -233,7 +234,6 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
 
   it("never runs a request and a scheduled pass for one configuration at the same time", async () => {
     const config = await configuration({ due: true });
-    await startWorker().ready();
     const [, ...replies] = await Promise.all([
       runScheduledPass(), requestRun(config), requestRun(config), runScheduledPass(),
     ]);
@@ -251,11 +251,10 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     provider.state.status = 401;
     const requested = await configuration();
     const scheduled = await configuration({ due: true });
-    const worker = startWorker();
-    await worker.ready();
     await requestRun(requested);
     const failed = await runOf(requested, 1, "failed");
-    assert.equal(await runScheduledPass(), 0);
+    const worker = startWorker();
+    assert.equal(await worker.exited, 0);
     const expected = await runOf(scheduled, 1, "failed");
     assert.ok(failed.error_text);
     assert.equal(failed.error_text, expected.error_text);
@@ -283,14 +282,12 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
   ]) {
     it(`discards the result of a requested run after ${change}`, async () => {
       const config = await configuration();
-      const worker = startWorker();
-      await worker.ready();
       const release = hold();
       await requestRun(config);
       await runOf(config, 1, "running");
       assert.equal((await apply(config)).status, 200);
       release();
-      await until("the stale run to stop", () => worker.output.includes("Auto-sync gitlab failed"));
+      await until("the stale scan to respond", () => scanResponses === 1);
       assert.equal((await history(config))[0].status, "superseded");
       assert.deepEqual(await tokens(), []);
       const { rows } = await pool.query("SELECT last_sync_at FROM auto_sync_configs WHERE id = $1", [config.id]);
@@ -298,42 +295,70 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     });
   }
 
-  it("keeps a request made while no worker runs, and recovers a run whose worker died", async () => {
-    const config = await configuration();
-    assert.equal((await requestRun(config)).body.state, "starting");
-    assert.deepEqual(await history(config), [], "nothing is reported as running before a worker claims it");
+  it("starts a request queued behind a scheduled run when that run finishes", async () => {
+    const config = await configuration({ due: true });
+    const release = hold();
+    const job = startWorker();
+    await runOf(config, 1, "running");
+    const { body } = await requestRun(config);
+    assert.equal(body.state, "queued");
+    assert.equal(body.run_generation, "2");
+    release();
 
+    assert.equal(await job.exited, 0);
+    const runs = await history(config);
+    assert.deepEqual(runs.map(({ trigger, status }) => [trigger, status]), [
+      ["schedule", "success"], ["manual", "success"],
+    ]);
+    assert.equal(provider.state.maxActiveScans, 1);
+  });
+
+  it("lets the scheduled pass take a request saved before background dispatch", async () => {
+    const config = await configuration();
+    delete app.locals.dispatchAutoSync;
+    const { body } = await requestRun(config);
+    assert.equal(body.state, "starting");
+    assert.deepEqual(await history(config), []);
+
+    assert.equal(await runScheduledPass(), 0);
+    assert.equal((await runOf(config, body.run_generation, "success")).trigger, "manual");
+    assert.equal((await tokens()).length, 1);
+  });
+
+  it("recovers a manual run whose scheduled fallback process died", async () => {
+    const config = await configuration();
+    delete app.locals.dispatchAutoSync;
+    await requestRun(config);
     const release = hold();
     const worker = startWorker();
     const interrupted = await runOf(config, 1, "running");
     await worker.kill();
     release();
-    await startWorker().ready();
+
     const reply = await requestRun(config);
     assert.equal(reply.body.state, "queued", "the lease still protects the interrupted run");
     await pool.query("UPDATE auto_sync_configs SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1", [config.id]);
-    // No notification announces an expired lease; the listener's sweep finds it.
-    const recovered = await runOf(config, 2, "success");
+    assert.equal(await runScheduledPass(), 0);
+    const recovered = await runOf(config, reply.body.run_generation, "success");
     assert.equal(recovered.trigger, "manual");
     assert.equal((await history(config)).find((run) => run.run_id === interrupted.run_id).status, "superseded");
     assert.equal((await tokens()).length, 1);
   });
 
-  it("keeps the worker and its active run when PostgreSQL closes every connection", async () => {
-    const active = await configuration();
-    const next = await configuration();
-    const worker = startWorker();
-    await worker.ready();
+  it("limits simultaneous background scans and starts waiting requests as capacity frees", async () => {
+    const configs = await Promise.all(Array.from({ length: 7 }, () => configuration()));
     const release = hold();
-    await requestRun(active);
-    await runOf(active, 1, "running");
-    assert.ok(await closeWorkerConnections() >= 2, "the listener and an idle pool connection");
-    await worker.ready(2);
-    release();
-    assert.equal((await runOf(active, 1, "success")).trigger, "manual");
-    const reply = await requestRun(next);
-    assert.ok(delayMs(reply, await runOf(next, 1, "success")) < 5_000);
-    assert.equal(worker.child.exitCode, null);
+    try {
+      await Promise.all(configs.map((config) => requestRun(config)));
+      await until("five concurrent provider scans", () => provider.state.activeScans === 5);
+      assert.equal(provider.state.scans, 5);
+    } finally {
+      release();
+    }
+
+    await Promise.all(configs.map((config) => runOf(config, 1, "success")));
+    assert.equal(provider.state.scans, 7);
+    assert.equal(provider.state.maxActiveScans, 5);
   });
 
   // Locking the row makes the worker wait inside the transaction that records the result.
@@ -355,7 +380,7 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     provider.state.status = 401;
     const config = await configuration({ due: true });
     const release = hold();
-    const job = startWorker(["src/auto-sync-worker.js"]);
+    const job = startWorker();
     const { run_id: runId } = await runOf(config, 1, "running");
     await closeConnectionWhileRecording(config, release);
     assert.equal(await job.exited, 1);
@@ -373,7 +398,7 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     it(`ends the scheduled job normally when ${end}`, async () => {
       const config = await configuration({ due: true });
       const release = hold();
-      const job = startWorker(["src/auto-sync-worker.js"]);
+      const job = startWorker();
       await runOf(config, 1, "running");
       await setUp(config);
       release();
@@ -383,24 +408,6 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
       assert.doesNotMatch(job.output, /stopped unexpectedly/);
     });
   }
-
-  it("keeps the worker when PostgreSQL closes a connection inside a transaction", async () => {
-    provider.state.status = 401;
-    const config = await configuration();
-    const worker = startWorker();
-    await worker.ready();
-    const release = hold();
-    await requestRun(config);
-    await runOf(config, 1, "running");
-    await closeConnectionWhileRecording(config, release);
-    await worker.ready(2);
-    provider.state.status = 200;
-    assert.equal((await requestRun(config)).body.state, "queued", "the lease still protects the interrupted run");
-    await pool.query("UPDATE auto_sync_configs SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1", [config.id]);
-    await runOf(config, 2, "success");
-    assert.equal(worker.child.exitCode, null);
-    assert.equal((await tokens()).length, 1);
-  });
 
   it("applies roles and workspace boundaries before saving a request", async () => {
     const config = await configuration();
@@ -417,7 +424,6 @@ describe("Requested auto-sync runs", { concurrency: false }, () => {
     assert.equal(await pending(), false);
     await pool.query("UPDATE auto_sync_configs SET enabled = TRUE WHERE id = $1", [config.id]);
 
-    await startWorker().ready();
     const replies = await Promise.all([requestRun(config, { as: "workspace_manager" }), requestRun(otherConfig)]);
     assert.deepEqual(replies.map((reply) => reply.status), [200, 200]);
     await Promise.all([runOf(config, 1, "success"), runOf(otherConfig, 1, "success")]);

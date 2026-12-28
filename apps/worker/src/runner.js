@@ -3,7 +3,6 @@ import { isNodeEntrypoint } from "./is-node-entrypoint.js";
 import { pool } from "./db.js";
 import { logger } from "./logger.js";
 import { warnIfNodeUseEnvProxyUnsupported } from "./proxy-compat-check.js";
-import { workerErrorCode } from "./worker-error-code.js";
 import recipientVerification from "../../../packages/recipient-verification/index.js";
 
 const POSITIVE_INTEGER_PATTERN = /^\d+$/;
@@ -101,13 +100,6 @@ export const workerDefinitions = {
       () => import("./auto-sync-worker.js"),
       ({ runAutoSync }) => runAutoSync,
     ),
-    // Starts runs requested with "Sync now" without waiting for the schedule.
-    startListener: async () => {
-      const { startAutoSyncRequestListener } = await import(
-        "./auto-sync-requests.js"
-      );
-      return startAutoSyncRequestListener();
-    },
   },
   "endpoint-check": {
     name: "endpoint-check",
@@ -571,7 +563,6 @@ export function startRunner(
   const timerClearers = new Map();
   const states = new Map();
   const activeRuns = new Set();
-  const listeners = [];
   let stopping = false;
 
   const addTimer = (timer, clearFn) => {
@@ -664,13 +655,7 @@ export function startRunner(
       clearTimer(timer);
       removeTimer(timer);
     }
-    await Promise.all([
-      waitForActiveRuns(activeRuns, log, SHUTDOWN_TIMEOUT_MS),
-      ...listeners.map(async (starting) => {
-        const listener = await starting;
-        await listener?.stop({ timeoutMs: SHUTDOWN_TIMEOUT_MS });
-      }),
-    ]);
+    await waitForActiveRuns(activeRuns, log, SHUTDOWN_TIMEOUT_MS);
 
     try {
       await closePool();
@@ -698,17 +683,6 @@ export function startRunner(
       runOnStart: config.runOnStart,
       exitOnError,
     });
-
-    if (worker.startListener) {
-      listeners.push(
-        worker.startListener().catch((error) => {
-          log.error("worker-runner-listener-failure", {
-            worker: worker.name,
-            errorCode: workerErrorCode(error),
-          });
-        }),
-      );
-    }
 
     if (config.mode === "cron") {
       if (config.runOnStart) {
