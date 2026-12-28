@@ -250,7 +250,7 @@ jobs:
             "unsigned-build-sha256=$env:STORE_UNSIGNED_SHA256" >> $env:GITHUB_OUTPUT
             "iis-build-attempt=$env:IIS_BUILD_ATTEMPT" >> $env:GITHUB_OUTPUT
           }
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
