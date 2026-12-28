@@ -83,6 +83,22 @@ const DOMAIN_CHECKER_LOOKUP_TIMEOUT_MS = 300_000;
 const DOMAIN_CHECKER_IMPORT_CHUNK_SIZE = 25;
 const DOMAIN_CHECKER_IMPORT_CHUNK_TIMEOUT_MS = 300_000;
 
+function ManualCheckResult({ result }) {
+  if (!result) return null;
+  return (
+    <Text role='status' fontSize='xs' mt={1}>
+      Manual check
+      {result.checkedAt
+        ? ` at ${new Date(result.checkedAt).toLocaleTimeString()}`
+        : ''}{' '}
+      · {result.status}
+      {result.statusCode ? ` · HTTP ${result.statusCode}` : ''}
+      {result.responseMs != null ? ` · ${result.responseMs}ms` : ''}. Alerts
+      follow scheduled checks.
+    </Text>
+  );
+}
+
 function isManualCheckBlocked(monitor) {
   return Boolean(
     monitor.outbound_policy_blocked || monitor.outbound_manual_check_blocked
@@ -238,6 +254,11 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const [domains, setDomains] = useState([]);
   const [domainsLoading, setDomainsLoading] = useState(false);
   const [checkingDomain, setCheckingDomain] = useState(null);
+  const [manualChecks, setManualChecks] = useState({});
+
+  useEffect(() => {
+    setManualChecks({});
+  }, [isOpen, ctxWorkspaceId]);
   const [domainListSort, setDomainListSort] = useState({
     key: 'az',
     direction: 'asc',
@@ -483,10 +504,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
     const previousScrollTop = modalBody?.scrollTop;
     try {
       setCheckingDomain(domainId);
+      setManualChecks(current => ({ ...current, [domainId]: null }));
       const res = await apiClient.post(
         `/api/v1/workspaces/${ctxWorkspaceId}/domains/${domainId}/check`
       );
       const { data } = res;
+      setManualChecks(current => ({ ...current, [domainId]: data }));
       const reference = getRequestReference(res.headers);
       if (data.status === 'healthy') {
         showSuccessMessage(`Healthy (${data.responseMs}ms)`);
@@ -1148,6 +1171,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                       aria-label='Open'
                                     />
                                   </HStack>
+                                  <ManualCheckResult
+                                    result={manualChecks[d.id]}
+                                  />
                                   {d.ssl_issuer && (
                                     <Text fontSize='xs' color={muted}>
                                       Issuer: {d.ssl_issuer}
@@ -1321,6 +1347,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                       />
                                     </Tooltip>
                                   </HStack>
+                                  <ManualCheckResult
+                                    result={manualChecks[d.id]}
+                                  />
                                   {d.ssl_issuer && (
                                     <Text fontSize='2xs' color={muted}>
                                       Issuer: {d.ssl_issuer}

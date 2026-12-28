@@ -762,7 +762,10 @@ describe("Vault KV scan behavior", () => {
       });
       expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
       expect(result.items.map(item => item.sourceObjectId)).to.deep.equal([
-        "secret/release#2", "secret/notes?", "secret/label ", "secret/team#2/service",
+        "secret/release%232", "secret/notes?", "secret/label ", "secret/team%232/service",
+      ]);
+      expect(result.items.map(item => item.location)).to.deep.equal([
+        "vault:secret/release#2", "vault:secret/notes?", "vault:secret/label ", "vault:secret/team#2/service",
       ]);
     });
 

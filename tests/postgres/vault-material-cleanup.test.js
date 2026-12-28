@@ -189,11 +189,11 @@ describe(
           };
         } else if (
           pathname.startsWith("/v1/secret/data/") &&
-          keys.includes(pathname.slice("/v1/secret/data/".length))
+          keys.includes(decodeURIComponent(pathname.slice("/v1/secret/data/".length)))
         ) {
           body = {
             data: {
-              data: vaultContent,
+              data: typeof vaultContent === "function" ? vaultContent(pathname) : vaultContent,
               metadata: { version: 1 },
             },
           };
@@ -317,6 +317,99 @@ describe(
       assert.equal(result.rows[0].expiration, "2032-01-31");
       assert.equal(result.rows[0].source_dimensions.kvDeadline, "manual");
       assert.equal((await inventory()).length, 2);
+    });
+
+    for (const reverse of [false, true]) {
+      it("keeps a manual certificate when two Vault objects share its name and location, reverse=" + reverse, async () => {
+        const fixture = name => readFileSync(
+          path.join(__dirname, "../../packages/agent/src/verify/fixtures", name), "utf8",
+        );
+        const shared = fixture("future.crt.pem");
+        keys = ["bundles/app", "bundles/app#edge"];
+        vaultContent = pathname => pathname.endsWith("/app")
+          ? { edge: shared, root: fixture("leaf.crt.pem") } : { certificate: shared };
+        const matching = scan => scan.items.filter(item => item.location === "vault:secret/bundles/app#edge");
+        const [sample] = matching(await scan());
+        const { rows: [manual] } = await pool.query(
+          `INSERT INTO tokens (workspace_id,user_id,created_by,name,type,category,expiration,location,description)
+           VALUES ($1,$2,$2,$3,$4,$5,'2035-01-01',$6,'operator note') RETURNING *`,
+          [workspaceId, userId, sample.name, sample.type, sample.category, sample.location],
+        );
+        const current = await scan();
+        const items = matching(current);
+        assert.deepEqual(items.map(item => item.name), [sample.name, sample.name]);
+        assert.deepEqual(items.map(item => item.alreadyTracked), [false, false]);
+        const saved = await importScan({ ...current, items: reverse ? items.reverse() : items });
+        assert.equal(saved.created_count, 2);
+        assert.equal(saved.updated_count, 0);
+        const { rows } = await pool.query("SELECT * FROM tokens WHERE id=$1", [manual.id]);
+        assert.deepEqual(rows, [manual]);
+      });
+    }
+
+    it("keeps a literal Vault path and certificate field separate across imports, replays and cleanup", async () => {
+      const fixture = (name) => readFileSync(
+        path.join(__dirname, "../../packages/agent/src/verify/fixtures", name), "utf8",
+      );
+      const literalPath = "bundles/app#edge";
+      keys = [literalPath];
+      const literal = await importScan(await scan());
+      const id = literal.created[0].id;
+      // Simulate an existing record whose old ID was also a certificate field.
+      await pool.query("UPDATE tokens SET source_object_id=$1, description='operator note' WHERE id=$2",
+        ["secret/" + literalPath, id]);
+      vaultContent = pathname => pathname.endsWith("/app")
+        ? { edge: fixture("future.crt.pem"), root: fixture("leaf.crt.pem") }
+        : { expires_at: "2035-01-01" };
+      keys = ["bundles/app", literalPath];
+      const result = await scan();
+      assert.equal(new Set(result.items.map(item => item.sourceObjectId)).size, 3);
+      const aliased = result.items.find(item => item.path === literalPath);
+      assert.equal(aliased.location, "vault:secret/" + literalPath);
+      assert.equal(aliased.alreadyTracked, true);
+      assert.equal(result.items.find(item => item.secret_key === "edge").alreadyTracked, false);
+      for (const endpoint of ["vault/import", "import"]) {
+        for (const [scanId, item] of [
+          [result.scan_id, { ...aliased, sourceObjectId: undefined }],
+          [result.scan_id, { ...aliased, sourceObjectId: "secret/bundles/app#edge" }],
+          [undefined, aliased],
+        ]) {
+          await request(app).post("/api/v1/integrations/" + endpoint)
+            .send({ workspace_id: workspaceId, scan_id: scanId, items: [item] })
+            .expect(409);
+        }
+      }
+      assert.deepEqual((await inventory()).map(row => row.id), [id]);
+      const first = await importScan(result, { cleanup: true });
+      assert.equal(first.created_count, 2);
+      assert.equal(first.updated_count, 1);
+      assert.equal(first.deleted_count, 0);
+      const next = await scan();
+      assert.ok(next.items.every(item => item.alreadyTracked === true));
+      next.items.reverse();
+      assert.equal((await importScan(next)).updated_count, 3);
+      const rows = await inventory();
+      assert.equal(rows.length, 3);
+      assert.equal(rows.find(row => row.id === id).source_object_id, "secret/bundles/app%23edge");
+      const saved = await pool.query("SELECT expiration::text, description FROM tokens WHERE id=$1", [id]);
+      assert.deepEqual(saved.rows[0], { expiration: "2035-01-01", description: "operator note" });
+      const old = await scan();
+      await pool.query(
+        "UPDATE integration_scan_items SET source_dimensions=source_dimensions - 'kvField' WHERE scan_id=$1",
+        [old.scan_id],
+      );
+      await request(app).post("/api/v1/integrations/vault/import")
+        .send({ workspace_id: workspaceId, scan_id: old.scan_id, items: old.items })
+        .expect(409);
+      const cleanup = await cleanupObsoleteTokens({
+        workspaceId, actorUserId: userId,
+        cleanup: { enabled: true, provider: "vault", scanId: old.scan_id },
+      });
+      assert.equal(cleanup.status, "skipped_unavailable");
+      keys = [literalPath];
+      const final = await importScan(await scan(), { cleanup: true });
+      assert.equal(final.deleted_count, 2);
+      assert.deepEqual((await inventory()).map(row => row.id), [id]);
     });
 
     it("rejects an older certificate preview without changing the current certificate or its reminder", async () => {

@@ -392,3 +392,25 @@ it.each([
     }
   }
 );
+
+it.each([true, false])(
+  'shows a manual result separately from scheduled health (mobile %s)',
+  async mobile => {
+    breakpoint.mockReturnValue(mobile);
+    renderMonitor();
+    postRequest.mockResolvedValueOnce({
+      data: {
+        status: 'unhealthy',
+        statusCode: 503,
+        responseMs: 12,
+        checkedAt: '2026-11-19T08:03:00Z',
+      },
+      headers: {},
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    expect(
+      await screen.findByText(/Manual check .*unhealthy .*HTTP 503 .*12ms/)
+    ).toBeVisible();
+    expectHealthVisible(true);
+  }
+);
