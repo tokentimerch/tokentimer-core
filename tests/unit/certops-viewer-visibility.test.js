@@ -50,6 +50,40 @@ describe("CertOps viewer visibility", () => {
     }
   });
 
+  it("uses the current public name when the matching observation is outside the returned locations", () => {
+    const fp = "a".repeat(64);
+    const historical = {
+      commonName: "Earlier discovery label", fingerprintSha256: fp,
+      subject: String.raw`O=Acme\, Incorporated`, subjectAltNames: [],
+    };
+    const identity = {
+      commonName: "Acme, Incorporated", fingerprintSha256: fp, sources: [],
+      locations: Array.from({ length: 20 }, (_, index) => ({
+        source: "agent_filesystem", targetHostname: "fixture-" + index + ".example.test",
+      })),
+      certificateSnapshot: historical,
+    };
+    const visible = viewer.identityForViewer(identity);
+    assert.equal(visible.certificateSnapshot.commonName, identity.commonName);
+    assert.equal(historical.commonName, "Earlier discovery label");
+    const manager = viewer.forRole({ authz: { workspaceRole: "workspace_manager" } }, identity, viewer.identityForViewer);
+    assert.equal(manager.certificateSnapshot, historical);
+    for (const override of [
+      { fingerprintSha256: "b".repeat(64) },
+      { fingerprintSha256: null },
+      { subjectAltNames: ["present.example.test"] },
+    ]) {
+      const snapshot = { ...historical, ...override };
+      assert.deepEqual(viewer.identityForViewer({ ...identity, certificateSnapshot: snapshot }).certificateSnapshot, snapshot);
+    }
+  });
+
+  it("shows the deployment stages reported in the agent's file workflow", () => {
+    for (const step of ["backup", "permissions", "read-existing", "read-key", "realpath", "realpath-policy"]) {
+      assert.deepEqual(viewer.jobLogEntryForViewer({ metadata: { step } }).metadata, { step });
+    }
+  });
+
   it("keeps a certificate's own historic name when it also matches a host", () => {
     const identity = {
       commonName: "New label", fingerprintSha256: "b".repeat(64), sources: [],
