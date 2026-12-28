@@ -133,6 +133,14 @@ describe("CertOps job projection approval attribution", () => {
     assert.equal(approved.approvedByDisplayName, "Alice Admin");
   });
 
+  it("reports the job mode and its runner on job summaries and details", () => {
+    const job = claimedJob({ mode: "dry_run", executorKind: "controller" });
+    for (const view of [jobSummary(job), jobDetail(job)]) {
+      assert.equal(view.mode, "dry_run");
+      assert.equal(view.executorKind, "controller");
+    }
+  });
+
   it("reports server-derived solo eligibility on job summaries and details", () => {
     const pending = { status: "pending_approval" };
     for (const [origin, eligible] of [

@@ -895,6 +895,7 @@ done
 
 lifecycle_defaults="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com --show-only templates/configmap.yaml)"
 assert_contains "${lifecycle_defaults}" 'CERTOPS_MATERIAL_CLEANUP_ENABLED: "false"' "cleanup remains opt-in"
+assert_contains "${lifecycle_defaults}" 'CERTOPS_TRANSFERABLE_KEY_BINDINGS: "[]"' "transferable keys remain opt-in"
 for sweep in SCHEDULER MONITORING; do
   assert_contains "${lifecycle_defaults}" "CERTOPS_SWEEP_DISTRIBUTION_${sweep}_ENABLED: \"true\"" "default distribution sweep enabled"
   assert_contains "${lifecycle_defaults}" "CERTOPS_SWEEP_DISTRIBUTION_${sweep}_TIMEOUT_MS: \"120000\"" "default distribution timeout"
@@ -917,6 +918,12 @@ for setting in certopsDistributionSchedulerTimeoutMs certopsDistributionMonitori
 done
 if helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com --set-string config.certopsMaterialCleanupEnabled=invalid >/dev/null 2>&1; then
   fail "accepted invalid cleanup boolean"
+fi
+transferable_keys="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com --show-only templates/configmap.yaml \
+  --set-json 'config.certopsTransferableKeyBindings=[{"workspaceId":"11111111-1111-4111-8111-111111111111","agentId":"22222222-2222-4222-8222-222222222222","hostname":"vpn.example.com"}]')"
+assert_contains "${transferable_keys}" 'hostname\":\"vpn.example.com' "transferable key binding rendered as JSON"
+if helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com --set-json 'config.certopsTransferableKeyBindings=[{"hostname":"vpn.example.com"}]' >/dev/null 2>&1; then
+  fail "accepted an incomplete transferable key binding"
 fi
 echo "==> verify explicit owner and expiration label permission and selection"
 metric_label_defaults="$(helm template "${RELEASE_NAME}" "${CHART}" --set config.adminEmail=ci@example.com --show-only templates/configmap.yaml)"

@@ -126,6 +126,9 @@
         "validationClaimId",
         "receipt"
       ],
+      "dependencies": {
+        "renewalPredecessorOperationId": ["handoffObservationJobId"]
+      },
       "properties": {
         "version": {
           "const": 1
@@ -135,6 +138,9 @@
         },
         "validationClaimId": {
           "$ref": "https://tokentimer.io/contracts/certops/signed-dispatch-payload.schema.json#/properties/claimId"
+        },
+        "renewalPredecessorOperationId": {
+          "$ref": "#/definitions/sha256"
         },
         "handoffObservationJobId": {
           "type": "string",

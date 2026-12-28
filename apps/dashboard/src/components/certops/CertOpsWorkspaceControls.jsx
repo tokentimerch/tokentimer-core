@@ -57,7 +57,8 @@ function JobApprovalPolicyRow({ controller }) {
           Exact-version cleanup, reconciliation, retained-version rollouts,
           disruptive or approval-required deployments, and enabling automatic
           distribution still need approval when off. Diagnostic smoke checks run
-          without approval.
+          without approval. Appliance deployments follow this setting: when off,
+          a renewed certificate is deployed without another approver.
           {!isAdmin && (
             <> Only workspace admins can enable or disable job approval.</>
           )}

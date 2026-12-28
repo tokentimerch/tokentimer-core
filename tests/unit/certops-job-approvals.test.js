@@ -15,6 +15,7 @@ const {
   CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN,
   CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE,
   approveJob,
+  authorizeNewDestinationJob,
   confirmNewJob,
   computeJobPayloadApprovalHash,
   computeCanonicalIntentHash,
@@ -28,7 +29,7 @@ const {
 const { claimJobs: claimJobsImpl } = require(
   path.resolve(__dirname, "../../apps/api/services/certops/agentDispatch.js"),
 );
-const { getJobApprovalMode, assertReviewedDistributionBindings } = require("../../apps/api/services/certops/jobApprovalAuthority");
+const { getJobApprovalMode, assertReviewedDistributionBindings, hasDestinationExecutionAuthority } = require("../../apps/api/services/certops/jobApprovalAuthority");
 const claimJobs = options => claimJobsImpl({ ...options, deps: { assertCurrentAgentCredential: async () => {}, ...options.deps } });
 const {
   canonicalizeJobPayload,
@@ -172,6 +173,47 @@ describe("self-hosted solo confirmation", () => {
     assert.equal(logCalls[0].metadata.approvalAuthority, "solo_confirmation");
     const event = client.state.queries.find(q => q.text.includes("INSERT INTO audit_events"));
     assert.ok(event.params.includes("CERTOPS_JOB_SOLO_CONFIRMED"));
+  });
+
+  it("authorizes a new appliance deployment by workspace policy only while Job approval is off", async () => {
+    const execute = { operation: "execute-deployment-destination" };
+    const fresh = fixture => ({ client: fixture.client, actorUserId: 7, requireApprovalAlways: false, job: {
+      id: JOB_ID, workspaceId: WORKSPACE_A, status: "pending_approval", requestedByUserId: 7, operation: fixture.row.operation } });
+    const wrote = fixture => fixture.client.state.queries.some(q => q.text.includes("UPDATE certificate_jobs"));
+
+    for (const [fixture, change] of [
+      [approvalFixture({ jobFields: execute }), { requireApprovalAlways: true }],
+      [approvalFixture({ jobFields: execute }), { requireApprovalAlways: undefined }],
+      [approvalFixture({ jobFields: execute }), { actorUserId: 8 }],
+      [approvalFixture({ jobFields: execute, authorized: false }), {}],
+      [approvalFixture({ jobFields: { operation: "cleanup-from-store" } }), {}],
+      [approvalFixture(), {}],
+    ]) {
+      const options = { ...fresh(fixture), ...change };
+      assert.equal(await authorizeNewDestinationJob(options), options.job);
+      assert.equal(wrote(fixture), false);
+    }
+
+    // The switch was turned on after the caller read it: the locked read wins.
+    const raced = approvalFixture({ jobFields: execute });
+    raced.workspace.approvalRequired = true;
+    await assert.rejects(authorizeNewDestinationJob(fresh(raced)), { code: CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN });
+    assert.equal(wrote(raced), false);
+
+    // An operator can never ask for this authority through the approval request.
+    const direct = approvalFixture({ jobFields: execute });
+    await assert.rejects(approveJob({ ...direct.params, soloConfirm: false, workspacePolicy: true }),
+      { code: CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN });
+  });
+
+  it("needs two people, or one person and the recorded workspace policy, to change an appliance", () => {
+    const job = (approver, authority) => ({ requested_by_user_id: 7, approved_by_user_id: approver, approval_authority: authority });
+    assert.equal(hasDestinationExecutionAuthority(job(8, null)), true);
+    assert.equal(hasDestinationExecutionAuthority(job(7, "workspace_policy")), true);
+    for (const refused of [job(7, null), job("7", null), job(7, "solo_confirmation"), job(8, "workspace_policy"),
+      job(null, "workspace_policy"), { approved_by_user_id: 7, approval_authority: "workspace_policy" }]) {
+      assert.equal(hasDestinationExecutionAuthority(refused), false);
+    }
   });
 
   it("preserves the independent rule for machine and assistant jobs and inactive operators", async () => {

@@ -22,3 +22,15 @@ ALTER TABLE certops_deployment_destination_operations
 CREATE UNIQUE INDEX certops_destination_active_mutation_domain_unique
   ON certops_deployment_destination_operations (mutation_domain_sha256)
   WHERE superseded_by_operation_id IS NULL;
+
+-- With workspace Job approval off, an appliance deployment is authorized by
+-- the workspace policy instead of a second person.
+ALTER TABLE certificate_jobs
+  DROP CONSTRAINT certificate_jobs_approval_authority_check,
+  ADD CONSTRAINT certificate_jobs_approval_authority_check CHECK (approval_authority = 'solo_confirmation'
+    OR (approval_authority = 'workspace_policy' AND operation = 'execute-deployment-destination'));
+
+ALTER TABLE certops_job_approvals
+  DROP CONSTRAINT certops_job_approvals_approval_authority_check,
+  ADD CONSTRAINT certops_job_approvals_approval_authority_check
+    CHECK (approval_authority IN ('solo_confirmation', 'workspace_policy'));

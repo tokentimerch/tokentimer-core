@@ -25,6 +25,7 @@ const {
   createWindowsApplianceLedger,
   hasProtectedDeploymentDestinationState,
   holdDestinationOwnership,
+  rememberOwnerObservation,
   hasDestinationOwnership,
   persistDestinationExecutionIntent,
   readDestinationExecutionIntent,
@@ -318,11 +319,11 @@ async function executeOwnedDestination({
   function unknownResult() {
     const recorded = readDestinationExecutionIntent(stateDir, intent, windowsLedger);
     const receipt = recorded && bindDeploymentDestinationExecutionReceipt(job, recorded, { state: "unknown" });
-    return {
-      status: "orphaned_unknown_effect",
-      errorMessage: "destination_execution_unknown_effect",
-      ...(receipt ? { deploymentDestinationExecutionReceipt: receipt } : {}),
-    };
+    // The protocol refuses an error message next to an execution receipt. The
+    // receipt already states that the outcome is unknown.
+    return receipt
+      ? { status: "orphaned_unknown_effect", errorMessage: null, deploymentDestinationExecutionReceipt: receipt }
+      : { status: "orphaned_unknown_effect", errorMessage: "destination_execution_unknown_effect" };
   }
 
   try {
@@ -373,6 +374,7 @@ async function preflightDeploymentDestinationExecution({
   if (!executionSignal) return blockedExecution("destination_execution_expired");
 
   const lease = createReadLeaseChecks(executionSignal, checkLease, clockOffsetMs);
+  let ownershipAttempted = false;
   try {
     const preflightSignal = adapter.execute ? destinationLifetime(job, executionSignal, clockOffsetMs) : executionSignal;
     if (!preflightSignal) return blockedExecution("destination_execution_expired");
@@ -387,8 +389,9 @@ async function preflightDeploymentDestinationExecution({
     preflightLease.assertCurrent();
     if (adapter.execute) await waitForDestinationWork(() => lease.refresh(), executionSignal);
     let held;
+    ownershipAttempted = true;
     try {
-      held = holdDestinationOwnership({ stateDir, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
+      held = holdDestinationOwnership({ stateDir, job, windowsLedger: registry.windowsLedger, workspaceId: job.workspaceId, jobId, operation });
     } catch {
       return blockedExecution("destination_execution_ownership_unavailable");
     }
@@ -407,7 +410,13 @@ async function preflightDeploymentDestinationExecution({
       operation, intent: Object.freeze(intent), lease, markMutation, clockOffsetMs,
     });
   } catch {
-    return blockedExecution(executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_preflight_failed");
+    // The control plane may cancel its reservation only when this agent never
+    // tried to take the local hold. Keep that case distinguishable.
+    if (!ownershipAttempted) {
+      return blockedExecution(executionSignal.aborted
+        ? "destination_execution_preflight_aborted" : "destination_execution_preflight_failed");
+    }
+    return blockedExecution(executionSignal.aborted ? "destination_execution_aborted" : "destination_execution_failed");
   }
 }
 
@@ -454,6 +463,8 @@ async function observeDeploymentDestination({
       await lease.refresh();
       if (!hasDestinationOwnership(ownership)) return blockedOwnership;
 
+      rememberOwnerObservation(stateDir, job, observation, registry.windowsLedger);
+      if (!hasDestinationOwnership(ownership)) return blockedOwnership;
       return {
         status: "succeeded",
         deploymentDestinationObservationReceipt: {

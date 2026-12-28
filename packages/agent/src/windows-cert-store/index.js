@@ -463,8 +463,9 @@ function buildEnrollmentContainerName(enrollmentId) {
 }
 
 /**
- * Builds the certreq INF request descriptor for a CNG-native, non-exportable
- * machine-context key. Every value that ends up inside the INF text is
+ * Builds the certreq INF request descriptor for a CNG-native machine-context
+ * key. It is non-exportable unless `transferableKey` is true, which only an
+ * enrollment authorized on both the controller and this host may set. Every value that ends up inside the INF text is
  * validated against a closed alphabet BEFORE this function runs (hostname
  * pattern for subject/SANs, container-name pattern for KeyContainer), so no
  * caller-controlled string can inject an extra INF section or directive.
@@ -474,9 +475,10 @@ function buildEnrollmentContainerName(enrollmentId) {
  * @param {string[]} input.altNames
  * @param {string} input.containerName
  * @param {"rsa-2048"|"rsa-3072"|"rsa-4096"|"ec-p256"|"ec-p384"} input.algorithm
+ * @param {boolean} [input.transferableKey]
  * @returns {string} INF file text
  */
-function buildCertreqInf({ commonName, altNames, containerName, algorithm }) {
+function buildCertreqInf({ commonName, altNames, containerName, algorithm, transferableKey = false }) {
   assertHostname(commonName, "commonName");
   altNames.forEach((name, index) => assertHostname(name, `altNames[${index}]`));
   if (!CONTAINER_NAME_PATTERN.test(containerName)) {
@@ -509,8 +511,8 @@ function buildCertreqInf({ commonName, altNames, containerName, algorithm }) {
     `KeyLength = ${spec.keyLength}`,
     `KeyAlgorithm = ${spec.keyAlgorithm}`,
     `KeyUsage = ${spec.keyUsage}`,
-    "Exportable = FALSE",
-    "ExportableEncrypted = FALSE",
+    `Exportable = ${transferableKey ? "TRUE" : "FALSE"}`,
+    ...(transferableKey ? [] : ["ExportableEncrypted = FALSE"]),
     "SMIME = FALSE",
     "PrivateKeyArchive = FALSE",
     "UserProtected = FALSE",
@@ -827,6 +829,7 @@ async function generateCsrViaCng({
   altNames = [],
   jobId,
   enrollmentId,
+  transferableKey = false,
   algorithm = "rsa-2048",
   workDir,
   execFileImpl = childProcess.execFile,
@@ -835,6 +838,10 @@ async function generateCsrViaCng({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal = undefined,
 } = {}) {
+  if (transferableKey !== false && (transferableKey !== true || enrollmentId === undefined ||
+      !/^rsa-(2048|3072|4096)$/.test(algorithm || ""))) {
+    throw buildError("transferable keys require a new RSA enrollment");
+  }
   if (!isNonEmptyString(workDir)) {
     throw buildError("generateCsrViaCng requires a non-empty workDir string");
   }
@@ -899,7 +906,7 @@ async function generateCsrViaCng({
     }
   }
 
-  const infText = buildCertreqInf({ commonName, altNames, containerName, algorithm });
+  const infText = buildCertreqInf({ commonName, altNames, containerName, algorithm, transferableKey });
 
   ensureWorkDir(workDir);
   const nonce = crypto.randomBytes(4).toString("hex");

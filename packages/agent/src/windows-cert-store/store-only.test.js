@@ -40,6 +40,16 @@ test("native store proof requires the exact certificate and protected machine ke
   }
 });
 
+test("a transferable enrollment needs native proof of a transferable key in its own container", async () => {
+  const observed = { ...facts(), nonExportable: false, plaintextExportAllowed: true };
+  const inspectTransfer = response =>
+    inspectStoreOnlyCertificate({ certificatePem, containerName, now, transferableKey: true, execFileImpl: exec(response) });
+  assert.equal((await inspectTransfer(observed)).status, "complete");
+  assert.equal((await inspectTransfer({ ...observed, containerMatches: false })).status, "error");
+  assert.equal((await inspectTransfer({ ...observed, plaintextExportAllowed: false })).status, "error");
+  assert.equal((await inspect(observed)).status, "error");
+});
+
 test("absent is distinct from unreadable or malformed store state", async () => {
   assert.equal((await inspect({ present: false })).status, "absent");
   assert.equal((await inspect("not-json")).status, "error");

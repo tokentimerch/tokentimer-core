@@ -40,13 +40,18 @@ async function main() {
   const checkpointAfter = Buffer.from(JSON.stringify({ stage: "verified" }));
   const exclusion = { destinationKind: deploymentDestination.destinationKind,
     applianceSha256: "7".repeat(64), originSha256: "8".repeat(64) };
+  const authorizedExecutions = new Set(["fixture-execute"]);
+  let servedFingerprint = null;
   const adapter = {
     version: 1,
     destinationKind: deploymentDestination.destinationKind,
     validate: () => approved,
-    authorizeExecution: ({ validation, jobId }) => validation.mutationDomainSha256 === domain && jobId === "fixture-execute",
+    authorizeExecution: ({ validation, jobId }) => validation.mutationDomainSha256 === domain && authorizedExecutions.has(jobId),
     prepareExecution: () => ({ validation: approved, mutationDomainSha256: domain }),
-    async execute({ runEffect, intent, operation, jobId }) {
+    authorizeObservation: () => domain,
+    observe: () => ({ state: "observed", observedStateSha256: approved.observedStateSha256,
+      verifiedFingerprintSha256: servedFingerprint, affectedServiceRefs: approved.affectedServiceRefs }),
+    async execute({ scope, runEffect, intent, operation, jobId }) {
       assert.equal(windowsLedger.acquireVendorExclusion(stateDir, intent, exclusion), true);
       windowsLedger.appendCheckpoint(stateDir, intent, { sequence: 1, previousSha256: "", bytes: checkpointBefore });
       await runEffect("bind-certificate", () => {
@@ -56,10 +61,11 @@ async function main() {
         assert.equal(hasUnresolvedJournalForJob(stateDir, jobId), true);
         assert.deepEqual(windowsLedger.readCheckpoints(stateDir, intent), [checkpointBefore]);
         dispatched.push(intent.operationId);
+        servedFingerprint = scope.fingerprintSha256;
       }, () => assert.equal(windowsLedger.assertVendorExclusion(stateDir, intent, exclusion), true));
       windowsLedger.appendCheckpoint(stateDir, intent, { sequence: 2, bytes: checkpointAfter,
         previousSha256: createHash("sha256").update(checkpointBefore).digest("hex") });
-      return { state: "confirmed", verifiedFingerprintSha256: materialFingerprint,
+      return { state: "confirmed", verifiedFingerprintSha256: servedFingerprint,
         verificationSha256: "1".repeat(64), verifiedServiceRefs: ["portal-https"] };
     },
   };
@@ -102,6 +108,57 @@ async function main() {
   assert.deepEqual(windowsLedger.readCheckpoints(stateDir, intent), [checkpointBefore, checkpointAfter]);
   assert.equal((await run(executionClaim)).status, "rejected");
   assert.deepEqual(dispatched, [intent.operationId]);
+
+  // The same Windows agent deploys two successive renewals of its certificate.
+  const succeeds = async (job) => {
+    assert.equal((await run(signClaim(job))).status, "succeeded");
+    return resultReports.at(-1);
+  };
+  const owns = (job) => hasDestinationOwnership({ stateDir, windowsLedger, workspaceId,
+    observation: { ...job.deploymentDestinationOperation, ownerJobId: job.jobId } });
+  const observe = (owner, observationId) => {
+    const { deploymentDestination: _scope, ...observationBase } = signedBase;
+    const { zoneRef, destinationKind, destinationRef } = deploymentDestination;
+    return succeeds({ ...observationBase, jobId: observationId, action: "observe-deployment-destination",
+      claimId: observationId, attemptId: observationId, nonce: "observation-nonce-" + observationId,
+      deploymentDestinationObservation: { ...owner.deploymentDestinationOperation, ownerJobId: owner.jobId,
+        validationJobId: owner.deploymentDestinationExecution.validationJobId, zoneRef, destinationKind, destinationRef } });
+  };
+  const renewal = async (name, predecessor, observationId, fingerprintSha256) => {
+    const renewed = { ...signedBase, deploymentDestination: { ...deploymentDestination, materialRevision: name, fingerprintSha256 } };
+    const ids = (suffix) => ({ jobId: name + suffix, claimId: name + suffix + "-claim", attemptId: name + suffix + "-claim",
+      nonce: "fixture-nonce-" + name + suffix });
+    const validation = { ...renewed, ...ids("-validate"), action: "validate-deployment-destination" };
+    const report = await succeeds(validation);
+    const job = { ...renewed, ...ids("-execute"), action: "execute-deployment-destination",
+      deploymentDestinationApproval: execute.deploymentDestinationApproval,
+      deploymentDestinationExecution: { version: 1, validationJobId: validation.jobId, validationClaimId: validation.claimId,
+        receipt: report.deploymentDestinationValidation, handoffObservationJobId: observationId,
+        renewalPredecessorOperationId: predecessor.deploymentDestinationOperation.operationId } };
+    job.deploymentDestinationOperation = createDeploymentDestinationOperation(job, domain);
+    authorizedExecutions.add(job.jobId);
+    return job;
+  };
+  const firstObservation = "00000000-0000-4000-8000-000000000001";
+  const secondObservation = "00000000-0000-4000-8000-000000000002";
+  const unobserved = await renewal("unobserved", execute, firstObservation, "b".repeat(64));
+  assert.notEqual((await run(signClaim(unobserved))).status, "succeeded");
+  assert.equal(dispatched.length, 1);
+  assert.equal(owns(execute), true);
+  await observe(execute, firstObservation);
+  const unchanged = await renewal("unchanged", execute, firstObservation, materialFingerprint);
+  assert.notEqual((await run(signClaim(unchanged))).status, "succeeded");
+  assert.equal(dispatched.length, 1);
+  const second = await renewal("second", execute, firstObservation, "b".repeat(64));
+  await succeeds(second);
+  assert.deepEqual([owns(execute), owns(second), servedFingerprint], [false, true, "b".repeat(64)]);
+  const competitor = await renewal("competitor", execute, firstObservation, "c".repeat(64));
+  assert.notEqual((await run(signClaim(competitor))).status, "succeeded");
+  await observe(second, secondObservation);
+  const third = await renewal("third", second, secondObservation, "c".repeat(64));
+  await succeeds(third);
+  assert.deepEqual([owns(execute), owns(second), owns(third)], [false, false, true]);
+  assert.deepEqual(dispatched, [execute, second, third].map((job) => job.deploymentDestinationOperation.operationId));
 }
 
 main().catch((error) => {

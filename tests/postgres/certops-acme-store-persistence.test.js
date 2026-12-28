@@ -398,6 +398,64 @@ test("internal ACME store first issue atomically binds owner, enrollment and rep
 });
 
 
+test("a transferable key keeps its policy through manual and scheduled renewals and never converts an ordinary certificate", { timeout: 120000 }, async () => {
+  const { agentId, workspaceId, user, first: ordinary, tx } = await createRecoveryFixture();
+  const { createAcmeStoreIssueTx, createAcmeStoreRenewalTx } = require("../../apps/api/services/certops/acmeStoreIssuance");
+  const { ensureDerivedRenewalProfile } = require("../../apps/api/services/certops/renewalProfileDerivation");
+  const { runRenewalSchedulerSweep } = require("../../apps/api/services/certops/renewalScheduler");
+  const hostname = "app.example.com";
+  const allowed = { ...process.env, CERTOPS_TRANSFERABLE_KEY_BINDINGS: JSON.stringify([{ workspaceId, agentId, hostname }]) };
+  const denied = { ...process.env, CERTOPS_TRANSFERABLE_KEY_BINDINGS: "" };
+  const payload = { target: { type: "windows-cert-store", reference: hostname, store: "My" }, caEndpoint: "https://acme.example.com/directory",
+    commandRef: "acme-windows-transferable", acmeKind: "acme.sh", dnsProvider: "provider", dnsZone: "example.com", keyAlgorithm: "rsa", keySize: 2048 };
+  const base = { workspaceId, assignedAgentId: agentId, source: "api", mode: "real", requestedByUserId: user, transactionOwned: true };
+  const issue = env => tx(client => createAcmeStoreIssueTx({ ...base, client, env, idempotencyKey: randomUUID(), operation: "issue", payload }));
+  const renew = (certificateId, env, idempotencyKey = randomUUID()) => tx(client => createAcmeStoreRenewalTx({ ...base, client, env,
+    idempotencyKey, operation: "renew", subjectId: certificateId, payload: {} }));
+  const policyOf = async jobId => JSON.parse((await pool.query("SELECT request_bytes FROM certops_acme_store_enrollments WHERE original_job_id=$1",
+    [jobId])).rows[0].request_bytes.toString("utf8")).keyPolicy;
+  // Synthetic installation: only the server admission is under test here.
+  const install = async (job, jobPayload, derive) => {
+    const fingerprint = randomBytes(32).toString("hex"), certificateId = job.subjectId;
+    await pool.query("UPDATE certificate_jobs SET status='succeeded' WHERE id=$1", [job.id]);
+    await pool.query("UPDATE certops_acme_store_enrollments SET state='installed',fingerprint_sha256=$2 WHERE original_job_id=$1", [job.id, fingerprint]);
+    await pool.query("UPDATE managed_certificates SET status='active',fingerprint_sha256=$2,not_after=NOW()+interval '3 days' WHERE id=$1", [certificateId, fingerprint]);
+    if (!derive) return null;
+    const derived = await ensureDerivedRenewalProfile({ client: pool, workspaceId, certificateId, jobId: job.id, payload: jobPayload,
+      certificate: { commonName: hostname, subjectAltNames: [hostname] }, operation: "issue" });
+    assert.ok(derived.profileId, derived.reason);
+    return derived.profileId;
+  };
+
+  await assert.rejects(issue(denied), /not enabled for this agent and hostname/);
+  const issued = await issue(allowed);
+  assert.equal(await policyOf(issued.job.id), "transferable-v1");
+  await install(issued.job, issued.job.payload, true);
+  const certificateId = issued.job.subjectId;
+  await assert.rejects(renew(certificateId, denied), /not enabled for this agent and hostname/);
+  const manual = await renew(certificateId, allowed);
+  assert.equal(await policyOf(manual.job.id), "transferable-v1");
+  await install(manual.job, null, false);
+
+  await pool.query("UPDATE certops_management_periods SET automation_enabled=TRUE WHERE managed_certificate_id=$1 AND ended_at IS NULL", [certificateId]);
+  const sweep = env => runRenewalSchedulerSweep({ dbPool: pool, env, mode: "real", logger: {} });
+  const refused = await sweep(denied);
+  assert.equal(refused.created, 0);
+  assert.match(refused.errors.find(item => item.certificateId === certificateId).error, /not enabled for this agent and hostname/);
+  const scheduled = await sweep(allowed);
+  assert.equal(scheduled.created, 1, JSON.stringify(scheduled));
+  const scheduledJob = (await pool.query("SELECT id FROM certificate_jobs WHERE subject_id=$1 AND source='automation'", [certificateId])).rows[0];
+  assert.equal(await policyOf(scheduledJob.id), "transferable-v1");
+
+  // A profile edit cannot turn a protected key into a transferable one, or back.
+  const setProfile = (profileId, commandRef, acmeKind) => pool.query(`UPDATE certificate_profiles SET public_metadata=
+    jsonb_set(jsonb_set(public_metadata,'{renewalProfile,acme,commandRef}',to_jsonb($2::text)),'{renewalProfile,acme,kind}',to_jsonb($3::text)) WHERE id=$1`,
+  [profileId, commandRef, acmeKind]);
+  const profileId = await install(ordinary.job, ordinary.job.payload, true);
+  await setProfile(profileId, payload.commandRef, payload.acmeKind);
+  await assert.rejects(renew(ordinary.job.subjectId, allowed), /cannot change the predecessor key policy/);
+});
+
 async function createRecoveryFixture() {
   const user = (await pool.query("INSERT INTO users(email,email_original,display_name,password_hash,auth_method,email_verified) VALUES($1::text,$1::text,'ACME','x','local',true) RETURNING id", [randomUUID() + "@example.test"])).rows[0].id;
   const workspaceId = randomUUID(), agentId = randomUUID(), otherAgentId = randomUUID();

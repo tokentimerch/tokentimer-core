@@ -31,6 +31,23 @@ test("frozen identity is deterministic and changes with owner, destination, CA o
     assert.throws(() => freezeAcmeStoreRequest({ ...request(), ...patch }));
   }
 });
+test("the reserved profile signs a transferable key policy for one hostname", () => {
+  const transferable = { ...request(), commandRef: "acme-windows-transferable", acmeKind: "acme.sh",
+    dnsNames: [request().target.reference], keyPolicy: "transferable-v1" };
+  assert.equal(freezeAcmeStoreRequest(transferable).request.keyPolicy, "transferable-v1");
+  for (const change of [{ keyPolicy: undefined }, { commandRef: "acme-windows" },
+    { keyAlgorithm: "ec-p256" }, { dnsNames: request().dnsNames }, { acmeKind: "certbot" }, { iisConsumers: [] }]) {
+    assert.throws(() => freezeAcmeStoreRequest({ ...transferable, ...change }), /transferable key policy/);
+  }
+  const { record, apply } = setup();
+  const pinned = { ...record, state: "installing", csrSha256: "a".repeat(64),
+    csrSpkiSha256: "b".repeat(64), fingerprintSha256: "c".repeat(64) };
+  const proof = { state: "installed", fingerprintSha256: pinned.fingerprintSha256, csrSpkiSha256: pinned.csrSpkiSha256,
+    store: "LocalMachine\\My", keyPossessionVerified: true, machineKey: true };
+  assert.throws(() => apply(pinned, { ...proof, nonExportable: false }), /native store proof/);
+  assert.equal(apply({ ...pinned, keyPolicy: transferable.keyPolicy }, { ...proof, nonExportable: false }).state, "installed");
+  assert.throws(() => apply({ ...pinned, keyPolicy: transferable.keyPolicy }, { ...proof, nonExportable: true }), /native store proof/);
+});
 test("store proof promotes only the recorded CSR and leaf on the bound agent and current claim", () => {
   const { record, evidence, apply } = setup(), csr = "a".repeat(64), spki = "b".repeat(64), leaf = "c".repeat(64);
   const prepared = apply(record, { state: "prepared", csrSha256: csr, csrSpkiSha256: spki });
@@ -62,7 +79,7 @@ test("an uncertain order cannot automatically create a replacement or promote wi
   assert.equal(apply(withExpectedLeaf, { state: "issued", csrSpkiSha256: "b".repeat(64), leafSpkiSha256: "b".repeat(64), fingerprintSha256: "c".repeat(64) }).state, "issued");
 });
 
-test("agent binds the signed snapshot bytes to the original job, public owner, destination and issuer", () => {
+test("agent binds the signed snapshot bytes to the original job, public owner, destination and issuer", async () => {
   const { decodeAcmeStoreDispatch } = require("../../packages/agent/src/issuers/acme-store-journal");
   const frozen = freezeAcmeStoreRequest(request());
   const job = { workspaceId: ids.workspaceId, certificateId: ids.certificateId, jobId: ids.jobId, agentId: "agent-public-one", action: "renew",
@@ -76,4 +93,33 @@ test("agent binds the signed snapshot bytes to the original job, public owner, d
     { acmeStoreEnrollment: { ...job.acmeStoreEnrollment, requestSha256: "0".repeat(64) } }]) {
     assert.throws(() => decodeAcmeStoreDispatch({ ...job, ...patch }));
   }
+  // The agent repeats the key-policy checks on the signed bytes.
+  const sign = change => {
+    const snapshot = { ...JSON.parse(frozen.requestBytes.toString("utf8")), commandRef: "acme-windows-transferable",
+      acmeKind: "acme.sh", dnsNames: [request().target.reference], keyPolicy: "transferable-v1", ...change };
+    const bytes = Buffer.from(JSON.stringify(snapshot));
+    return { ...job, commandRef: snapshot.commandRef, acmeKind: snapshot.acmeKind, sans: snapshot.dnsNames,
+      acmeStoreEnrollment: { ...job.acmeStoreEnrollment, requestB64: bytes.toString("base64"),
+        requestSha256: require("node:crypto").createHash("sha256").update(bytes).digest("hex") } };
+  };
+  assert.equal(decodeAcmeStoreDispatch(sign({})).snapshot.keyPolicy, "transferable-v1");
+  for (const change of [{ keyPolicy: undefined }, { keyPolicy: "other" }, { commandRef: "acme-windows" },
+    { acmeKind: "certbot" }, { dnsNames: [...request().dnsNames].sort() }, { iisConsumers: [] }]) {
+    assert.throws(() => decodeAcmeStoreDispatch(sign(change)), /transferable key policy/);
+  }
+  // A signed policy alone never authorizes the host: its own list decides.
+  const { executeWindowsIisRenewJob } = require("../../packages/agent/src/index");
+  const { createPolicyEngine, loadPolicyConfig } = require("../../packages/agent/src/policy");
+  const policyEngine = createPolicyEngine(loadPolicyConfig({ allowedCommands: { "acme-windows-transferable": { argv: ["acme.sh"] } },
+    allowedCaEndpoints: [request().caEndpoint], allowedDnsZones: [request().dnsZone], allowedDnsProviders: [request().dnsProvider] }));
+  const stateDir = require("node:path").resolve("unused-agent-state");
+  const run = transferableKeyHosts => executeWindowsIisRenewJob({ job: sign({}), jobId: ids.jobId, policyEngine, client: {}, log() {},
+    executionContext: { outboxDir: require("node:path").join(stateDir, "outbox"),
+      execution: { keysDir: require("node:path").join(stateDir, "keys"), transferableKeyHosts } } });
+  for (const hosts of [undefined, [], ["other.example.com"]]) {
+    const refused = await run(hosts);
+    assert.equal(refused.status, "blocked");
+    assert.match(refused.errorMessage, /execution\.transferableKeyHosts/);
+  }
+  assert.match((await run([request().target.reference])).errorMessage, /durable claim journal/);
 });

@@ -210,6 +210,7 @@ ALERT_THRESHOLDS: {{ .Values.config.alertThresholds | quote }}
 CERTOPS_ENABLED: {{ ternary "true" "false" (not (eq .Values.config.certopsEnabled false)) | quote }}
 CERTOPS_DISABLE_JOB_APPROVALS: {{ .Values.config.certopsDisableJobApprovals | default false | quote }}
 CERTOPS_MATERIAL_CLEANUP_ENABLED: {{ .Values.config.certopsMaterialCleanupEnabled | default false | quote }}
+CERTOPS_TRANSFERABLE_KEY_BINDINGS: {{ .Values.config.certopsTransferableKeyBindings | default list | toJson | quote }}
 CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED: {{ ternary "true" "false" (not (eq .Values.config.certopsDistributionSchedulerEnabled false)) | quote }}
 CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_TIMEOUT_MS: {{ .Values.config.certopsDistributionSchedulerTimeoutMs | default 120000 | quote }}
 CERTOPS_SWEEP_DISTRIBUTION_MONITORING_ENABLED: {{ ternary "true" "false" (not (eq .Values.config.certopsDistributionMonitoringEnabled false)) | quote }}

@@ -6,6 +6,9 @@ const { installedVariant, normalizeMode } = require("../../config/runtime-labels
 
 const INDEPENDENT = "independent";
 const SOLO_CONFIRMATION = "solo_confirmation";
+// Workspace Job approval is off, so the requester's authority is enough for an
+// appliance deployment. The switch is read again when an agent claims the job.
+const WORKSPACE_POLICY = "workspace_policy";
 const SELF_HOSTED_MODES = new Set(["oss", "core", "enterprise"]);
 const SELF_HOSTED_DEPLOYMENTS = new Set(["", "self-hosted", "self_hosted", "selfhosted"]);
 
@@ -79,11 +82,19 @@ async function isLatestSoloRollout(client, job) {
   return result.rowCount > 0;
 }
 
+// An appliance deployment needs a second person, or the workspace policy.
+function hasDestinationExecutionAuthority(job) {
+  if (!job.approved_by_user_id || !job.requested_by_user_id) return false;
+  const samePerson = String(job.approved_by_user_id) === String(job.requested_by_user_id);
+  return job.approval_authority === WORKSPACE_POLICY ? samePerson : !samePerson;
+}
+
 function isRecordedApprovalAuthorityCurrent(job, env) {
   if (job.approval_authority == null) {
     return job.requested_by_user_id == null ||
       String(job.requested_by_user_id) !== String(job.approved_by_user_id);
   }
+  if (job.approval_authority === WORKSPACE_POLICY) return job.approved_by_user_id != null;
   return job.approval_authority === SOLO_CONFIRMATION && job.approved_by_user_id != null &&
     isSoloConfirmationEnabled(env);
 }
@@ -118,6 +129,8 @@ async function hasActiveJobApprover(client, workspaceId, userId, { lock = false 
 module.exports = {
   INDEPENDENT,
   SOLO_CONFIRMATION,
+  WORKSPACE_POLICY,
+  hasDestinationExecutionAuthority,
   assertReviewedDistributionBindings,
   getJobApprovalMode,
   hasActiveJobApprover,

@@ -236,6 +236,20 @@ test("a foreign or truncated durable intent prevents external effects and stays 
   assert.equal(hasHold(stateDir, job), true);
 });
 
+// A refused result would be sent again until the outbox gives up on it.
+function assertProtocolAccepts(job, result) {
+  assert.equal(result.errorMessage, null);
+  const { FIXTURES } = require("../../../contracts/certops/agent-protocol-parity-fixtures.cjs");
+  const { validateAgentProtocolMessage } = require("../protocol/schemaValidation");
+  const message = structuredClone(FIXTURES.find(({ id }) => id === "result-orphaned_unknown_effect-valid").message);
+  message.body = { jobId: job.jobId, attemptId: job.attemptId, claimId: job.claimId, nonce: job.nonce ?? "destination-result-nonce-0001",
+    rejectionReason: null, keyRotated: null, ...result };
+  const accepted = validateAgentProtocolMessage(message);
+  assert.equal(accepted.valid, true, JSON.stringify(accepted.errors));
+  message.body.errorMessage = "destination_execution_unknown_effect";
+  assert.equal(validateAgentProtocolMessage(message).valid, false);
+}
+
 test("uncertain errors after dispatch retain ownership and only report an exact sealed unknown receipt", linuxOnly, async (t) => {
   const stateDir = stateDirectory(t);
   const job = executionClaim();
@@ -248,7 +262,7 @@ test("uncertain errors after dispatch retain ownership and only report an exact 
   });
   const result = await execute(stateDir, { job, adapter });
   assert.equal(result.status, "orphaned_unknown_effect");
-  assert.equal(result.errorMessage, "destination_execution_unknown_effect");
+  assertProtocolAccepts(job, result);
   assert.deepEqual(result.deploymentDestinationExecutionReceipt.outcome, { state: "unknown" });
   assert.equal(hasMatchingDeploymentDestinationExecutionReceipt(
     job, createDeploymentDestinationExecutionIntent(job), result.deploymentDestinationExecutionReceipt,
@@ -287,7 +301,7 @@ test("aborting after the dispatch starts preserves a bound unknown outcome", lin
   });
   const result = await execute(stateDir, { job, adapter, signal: controller.signal });
   assert.equal(result.status, "orphaned_unknown_effect");
-  assert.equal(result.errorMessage, "destination_execution_unknown_effect");
+  assertProtocolAccepts(job, result);
   assert.deepEqual(result.deploymentDestinationExecutionReceipt.outcome, { state: "unknown" });
   assert.equal(hasHold(stateDir, job), true);
 });

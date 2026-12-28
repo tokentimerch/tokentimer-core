@@ -173,6 +173,20 @@
         "certopsMaterialCleanupEnabled": {
           "type": "boolean"
         },
+        "certopsTransferableKeyBindings": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["workspaceId", "agentId", "hostname"],
+            "additionalProperties": false,
+            "properties": {
+              "workspaceId": { "type": "string", "format": "uuid" },
+              "agentId": { "type": "string", "format": "uuid" },
+              "hostname": { "type": "string", "minLength": 1, "maxLength": 253 }
+            }
+          }
+        },
         "certopsDistributionSchedulerEnabled": {
           "type": "boolean"
         },

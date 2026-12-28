@@ -7,6 +7,10 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HEX = /^[a-f0-9]{64}$/;
 const DNS = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const REFERENCE = /^[A-Za-z0-9_.:-]{1,128}$/;
+// Reserved profile: the agent creates a key that may leave the Windows store.
+// Every other store enrollment keeps its key non-exportable.
+const TRANSFERABLE_KEY_PROFILE = "acme-windows-transferable";
+const TRANSFERABLE_KEY_POLICY = "transferable-v1";
 const STATES = Object.freeze({
   keygen_intent: ["prepared", "uncertain"],
   prepared: ["submitting", "uncertain"],
@@ -32,7 +36,7 @@ function containerForJob(jobId) {
 function freezeAcmeStoreRequest(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) invalid("missing request");
   const allowed = ["workspaceId", "certificateId", "agentId", "agentPublicId", "jobId", "target", "dnsNames", "caEndpoint", "commandRef", "dnsProvider", "dnsZone", "keyAlgorithm", "acmeKind", "preferredChain", "eabAccountRef", "issuanceMode", "predecessorFingerprintSha256"];
-  allowed.push("iisConsumers");
+  allowed.push("iisConsumers", "keyPolicy");
   if (Object.keys(input).some(key => !allowed.includes(key))) invalid("unsupported request field");
   const workspaceId = uuid(input.workspaceId, "workspace"), certificateId = uuid(input.certificateId, "certificate"),
     agentId = uuid(input.agentId, "agent"), jobId = uuid(input.jobId, "job");
@@ -43,6 +47,13 @@ function freezeAcmeStoreRequest(input) {
   if (!Array.isArray(input.dnsNames) || !input.dnsNames.length || input.dnsNames.length > 100) invalid("invalid DNS names");
   const dnsNames = [...new Set(input.dnsNames.map(name => dns(name, true)))].sort();
   if (!dnsNames.includes(reference)) invalid("target name is not authorized");
+  const transferableKey = input.keyPolicy === TRANSFERABLE_KEY_POLICY;
+  if ((input.keyPolicy !== undefined && !transferableKey) ||
+      (input.commandRef === TRANSFERABLE_KEY_PROFILE) !== transferableKey ||
+      (transferableKey && (dnsNames.length !== 1 || input.iisConsumers !== undefined ||
+        input.acmeKind !== "acme.sh" || !/^rsa-(2048|3072|4096)$/.test(input.keyAlgorithm || "")))) {
+    invalid("invalid transferable key policy");
+  }
   let ca;
   try { ca = new URL(input.caEndpoint); } catch { invalid("invalid ACME endpoint"); }
   if (ca.protocol !== "https:" || ca.username || ca.password || ca.search || ca.hash) invalid("invalid ACME endpoint");
@@ -60,7 +71,8 @@ function freezeAcmeStoreRequest(input) {
     caEndpoint: ca.href, commandRef: ref(input.commandRef, "command reference"),
     dnsProvider: ref(input.dnsProvider, "DNS provider"), dnsZone: dns(input.dnsZone), keyAlgorithm,
     acmeKind: input.acmeKind, preferredChain, eabAccountRef,
-    issuanceMode: input.issuanceMode, predecessorFingerprintSha256: input.predecessorFingerprintSha256 };
+    issuanceMode: input.issuanceMode, predecessorFingerprintSha256: input.predecessorFingerprintSha256,
+    ...(transferableKey ? { keyPolicy: TRANSFERABLE_KEY_POLICY } : {}) };
   if (input.iisConsumers !== undefined) {
     if (input.issuanceMode !== "renew" || !Array.isArray(input.iisConsumers) || input.iisConsumers.length > 32) invalid("invalid IIS consumers");
     const ids = new Set(), selectors = new Set();
@@ -120,9 +132,11 @@ function applyAcmeStoreEvidence({ record, evidence, agentId, claimId }) {
     hash(record.fingerprintSha256, "recorded leaf fingerprint");
     if (evidence.fingerprintSha256 !== record.fingerprintSha256) invalid("installed leaf identity changed");
   }
+  if (record.keyPolicy !== undefined && record.keyPolicy !== TRANSFERABLE_KEY_POLICY) invalid("invalid store key policy");
   if (evidence.state === "installed" && (evidence.store !== "LocalMachine\\My" ||
-      evidence.keyPossessionVerified !== true || evidence.machineKey !== true || evidence.nonExportable !== true)) invalid("native store proof is incomplete");
+      evidence.keyPossessionVerified !== true || evidence.machineKey !== true ||
+      evidence.nonExportable !== (record.keyPolicy !== TRANSFERABLE_KEY_POLICY))) invalid("native store proof is incomplete");
   return next;
 }
 
-module.exports = { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob };
+module.exports = { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob, TRANSFERABLE_KEY_PROFILE, TRANSFERABLE_KEY_POLICY };

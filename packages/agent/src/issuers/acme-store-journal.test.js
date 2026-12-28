@@ -106,12 +106,36 @@ test("orchestration recovers a saved issued leaf after a lost upload without key
     generateCsr: async ({ containerName }) => { keygens++; return { ok: true, containerName, csrPem }; },
     submit: async () => { orders++; return { outcome: "issued", certificatePem }; },
     reportReceipt: async () => {}, reportIssuance: async () => { reports++; if (reports === 1) throw new Error("upload failed"); },
-    install: async () => { installs++; return { status: "succeeded", storeProof: { status: "complete", fingerprintSha256: new (require("node:crypto").X509Certificate)(certificatePem).fingerprint256.replace(/:/g, "").toLowerCase() } }; } };
+    install: async () => { installs++; return { status: "succeeded", storeProof: { status: "complete", nonExportable: true, fingerprintSha256: new (require("node:crypto").X509Certificate)(certificatePem).fingerprint256.replace(/:/g, "").toLowerCase() } }; } };
   await assert.rejects(runAcmeStoreOperation(args), /upload failed/);
   assert.equal(state.state, "issued");
   assert.equal((await runAcmeStoreOperation(args)).status, "succeeded");
   assert.equal(state.state, "installed");
   assert.deepEqual({ keygens, orders, installs, reports }, { keygens: 1, orders: 1, installs: 1, reports: 2 });
+});
+
+test("a transferable key needs export proof and any other key needs protection proof", async () => {
+  const fingerprintSha256 = new (require("node:crypto").X509Certificate)(certificatePem).fingerprint256.replace(/:/g, "").toLowerCase();
+  const run = async (keyPolicy, proof) => {
+    let state = null, installed;
+    const result = await runAcmeStoreOperation({ stateDir: "unused", jobId: "key-policy", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      agentId: "agent-one", domains: ["valid.example.com"], requestSha256: "a".repeat(64), keyPolicy,
+      storage: { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } },
+      acquireLock: () => ({ assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} }),
+      recordContainer: async () => {}, generateCsr: async ({ containerName }) => ({ ok: true, containerName, csrPem }),
+      submit: async () => ({ outcome: "issued", certificatePem }), reportIssuance: async () => {},
+      reportReceipt: async receipt => { if (receipt.state === "installed") installed = receipt; },
+      install: async () => ({ status: "succeeded", storeProof: { status: "complete", fingerprintSha256, ...proof } }) });
+    return { status: result.status, nonExportable: installed?.nonExportable };
+  };
+  const exportable = { nonExportable: false, plaintextExportAllowed: true };
+  assert.deepEqual(await run("transferable-v1", exportable), { status: "succeeded", nonExportable: false });
+  assert.deepEqual(await run(undefined, { nonExportable: true }), { status: "succeeded", nonExportable: true });
+  for (const [policy, proof] of [["transferable-v1", { nonExportable: true }],
+    ["transferable-v1", { ...exportable, plaintextExportAllowed: false }], [undefined, exportable]]) {
+    assert.deepEqual(await run(policy, proof), { status: "failed", nonExportable: undefined });
+  }
+  await assert.rejects(run("other", exportable), /key policy/);
 });
 
 test("failed submission acknowledgement never calls the CA and recovery never opens a replacement order", async () => {
@@ -243,7 +267,7 @@ test("installed receipt acknowledgement loss replays proof without another key, 
     reportReceipt: async receipt => { if (receipt.state === "installed" && reports++ === 0) throw new Error("ack lost"); },
     reportIssuance: async () => {}, install: async ({ recovery }) => {
       if (!recovery) accepts++;
-      return { status: "succeeded", storeProof: { status: "complete", fingerprintSha256: fingerprint } };
+      return { status: "succeeded", storeProof: { status: "complete", nonExportable: true, fingerprintSha256: fingerprint } };
     } };
   assert.equal((await runAcmeStoreOperationForJob(args)).status, "orphaned_unknown_effect");
   assert.equal(state.state, "installed");

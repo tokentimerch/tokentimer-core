@@ -27,6 +27,7 @@ import {
 } from '../../src/components/onboarding/journeyPlanner.js';
 import { GoalStep } from '../../src/components/onboarding/steps.jsx';
 import {
+  canSuggestSetupGoal,
   STEP_COMPONENTS,
   nextSteps,
 } from '../../src/components/onboarding/OnboardingPage.jsx';
@@ -61,6 +62,24 @@ const caps = (viewer = { isSystemAdmin: true }, items = []) => ({
 });
 
 afterEach(() => resetEditionModules());
+
+it('suggests only accessible edition goals in the requested area without starting them', () => {
+  registerEditionModule(exampleModule());
+  expect(canSuggestSetupGoal('example_goal', 'example_area', caps())).toBe(
+    true
+  );
+  expect(canSuggestSetupGoal('example_goal', 'certops', caps())).toBe(false);
+  expect(
+    canSuggestSetupGoal(
+      'example_goal',
+      'example_area',
+      caps({ isSystemAdmin: false })
+    )
+  ).toBe(false);
+  expect(canSuggestSetupGoal('example_goal', 'example_area', null)).toBe(false);
+  expect(canSuggestSetupGoal('unknown', 'example_area', caps())).toBe(false);
+  expect(canSuggestSetupGoal('certops_vault', 'certops', caps())).toBe(true);
+});
 
 describe('edition module registry: nothing registered', () => {
   it('returns the core tables themselves', () => {

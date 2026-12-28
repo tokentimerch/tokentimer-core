@@ -2109,19 +2109,29 @@ describe("agentDispatch.claimJobs", () => {
     assert.deepEqual(dbPool.state.transaction, ["BEGIN", "COMMIT"]);
   });
 
-  it("claims initial issuance, including Vault publication, using the signed 'renew' wire action", async (t) => {
-    for (const publish of [false, true])
+  it("claims eligible initial issuance and publication using the signed 'renew' wire action", async (t) => {
+    const cases = [
+      { name: "host-local issuance", platform: "linux" },
+      { name: "Vault publication", platform: "linux", provider: "vault-kv2" },
+      { name: "qualified Windows OpenBao publication", platform: "win32", provider: "openbao-kv2", windowsQualified: true },
+      { name: "unqualified Windows OpenBao publication", platform: "win32", provider: "openbao-kv2", eligible: false },
+      { name: "Windows publication with unsupported ACME runner", platform: "win32", provider: "openbao-kv2",
+        windowsQualified: true, acmeKind: "certbot", eligible: false },
+    ];
+    for (const { name, platform, provider, windowsQualified, acmeKind = "acme.sh", eligible = true } of cases)
       await t.test(
-        publish ? "Vault publication" : "host-local issuance",
+        name,
         async (t) => {
           const publication = {
+            type: provider,
             groupId: "22222222-2222-4222-8222-222222222222",
             materialVersionId: "33333333-3333-4333-8333-333333333333",
             materialStoreRef: "customer",
           };
           const payload = {
             certificateId: "mc-issue-1",
-            ...(publish ? { publication } : {}),
+            ...(provider ? { publication, keyMode: "vault-managed", acmeKind,
+              target: { type: "domain", reference: "issue.example.test" } } : {}),
           };
           let checkedPublication = 0;
           t.mock.method(
@@ -2148,14 +2158,16 @@ describe("agentDispatch.claimJobs", () => {
               return {
                 rows: [
                   {
+                    platform,
                     declared_target_selectors: [],
                     declared_command_profile_names: [],
                     supported_dns_providers: [],
                     declared_capabilities: [
                       "evidence-claim-binding-v1",
                       "signed-payload-b64-v1",
-                      "material-store-vault-kv2-v1",
                       "certificate-publication-v1",
+                      ...(provider ? [`material-store-${provider}-v1`] : []),
+                      ...(windowsQualified ? ["windows-openbao-publication-v1"] : []),
                     ],
                     capabilities_updated_at: new Date().toISOString(),
                   },
@@ -2214,14 +2226,15 @@ describe("agentDispatch.claimJobs", () => {
             deps: CLAIM_DEPS_BASE,
           });
 
-          assert.equal(result.jobs.length, 1);
+          assert.equal(result.jobs.length, eligible ? 1 : 0);
+          assert.equal(checkedPublication, provider && eligible ? 1 : 0);
+          if (!eligible) return;
           assert.equal(
             result.jobs[0].action,
             "renew",
             "issue jobs must dispatch to the agent as the 'renew' wire action",
           );
-          assert.equal(checkedPublication, publish ? 1 : 0);
-          if (publish)
+          if (provider)
             assert.deepEqual(result.jobs[0].publication, publication);
         },
       );

@@ -577,6 +577,10 @@ config:
   certopsDisableJobApprovals: false
   # Cleanup also requires qualified agents and group/local opt-in.
   certopsMaterialCleanupEnabled: false
+  # Agent and hostname pairs allowed to create transferable Windows ACME keys.
+  # Each entry needs workspaceId, agentId and hostname. Empty keeps every key
+  # non-exportable. The agent must also list the hostname.
+  certopsTransferableKeyBindings: []
   certopsDistributionSchedulerEnabled: true
   certopsDistributionSchedulerTimeoutMs: 120000
   certopsDistributionMonitoringEnabled: true

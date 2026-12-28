@@ -11,6 +11,8 @@ const { certificateMatchesCsr } = require("./csr-certificate-key");
 const { extractSpkiFromCsr } = require("./der-extensions");
 const { isAgentOwnedContainerName, buildEnrollmentContainerName } = require("../windows-cert-store");
 const { buildEvidenceItem } = require("../evidence");
+const TRANSFERABLE_KEY_PROFILE = "acme-windows-transferable";
+const TRANSFERABLE_KEY_POLICY = "transferable-v1";
 
 function digest(value) { return createHash("sha256").update(value, "utf8").digest("hex"); }
 function spkiDigest(csrPem) { return createHash("sha256").update(extractSpkiFromCsr(csrPem)).digest("hex"); }
@@ -31,7 +33,7 @@ function decodeAcmeStoreDispatch(job) {
   let normalizedEndpoint;
   try { normalizedEndpoint = new URL(job.caEndpoint).href; } catch { throw new Error("invalid signed ACME endpoint"); }
   const allowed = ["version", "workspaceId", "certificateId", "agentId", "agentPublicId", "jobId", "target", "dnsNames", "caEndpoint", "commandRef", "dnsProvider", "dnsZone", "keyAlgorithm", "acmeKind", "preferredChain", "eabAccountRef", "issuanceMode", "predecessorFingerprintSha256"];
-  allowed.push("iisConsumers");
+  allowed.push("iisConsumers", "keyPolicy");
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) || Object.keys(snapshot).some(key => !allowed.includes(key)) ||
       snapshot.version !== 1 || snapshot.workspaceId !== job.workspaceId || snapshot.certificateId !== job.certificateId ||
       snapshot.agentPublicId !== job.agentId || snapshot.jobId !== binding.originalJobId ||
@@ -47,6 +49,13 @@ function decodeAcmeStoreDispatch(job) {
       snapshot.dnsZone !== job.dnsZone || snapshot.acmeKind !== (job.acmeKind || "certbot") ||
       snapshot.preferredChain !== (job.preferredChain || null) || snapshot.eabAccountRef !== (job.eabRef || job.accountRef || null) ||
       job.keyRotation === false) throw new Error("ACME store snapshot does not match signed job");
+  const transferableKey = snapshot.keyPolicy === TRANSFERABLE_KEY_POLICY;
+  if ((snapshot.keyPolicy !== undefined && !transferableKey) ||
+      (snapshot.commandRef === TRANSFERABLE_KEY_PROFILE) !== transferableKey ||
+      (transferableKey && (snapshot.iisConsumers !== undefined || snapshot.dnsNames.length !== 1 ||
+        snapshot.acmeKind !== "acme.sh" || !/^rsa-(2048|3072|4096)$/.test(snapshot.keyAlgorithm || "")))) {
+    throw new Error("invalid transferable key policy");
+  }
   const algorithm = job.keyAlgorithm === "rsa" ? `rsa-${job.keySize}` : job.keyAlgorithm === "ecdsa" ? `ec-p${job.keySize}` : null;
   if (algorithm !== snapshot.keyAlgorithm || !["issue", "renew"].includes(snapshot.issuanceMode) ||
       (snapshot.issuanceMode === "issue" ? snapshot.predecessorFingerprintSha256 !== null : !/^[a-f0-9]{64}$/.test(snapshot.predecessorFingerprintSha256 || "")) ||
@@ -147,7 +156,10 @@ function markStoreInstallation({ stateDir, jobId, agentId, assertLock, storage =
 }
 
 async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, domains, requestSha256, acquireLock, recordContainer,
-  generateCsr, submit, reportReceipt, reportIssuance, install, recoveryOnly = false, storage = diskStorage(stateDir, jobId) }) {
+  generateCsr, submit, reportReceipt, reportIssuance, install, recoveryOnly = false,
+  keyPolicy, storage = diskStorage(stateDir, jobId) }) {
+  if (keyPolicy !== undefined && keyPolicy !== TRANSFERABLE_KEY_POLICY) throw new Error("invalid ACME store key policy");
+  const transferableKey = keyPolicy === TRANSFERABLE_KEY_POLICY;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(enrollmentId || "") ||
       [acquireLock, recordContainer, generateCsr, submit, reportReceipt, reportIssuance, install].some(fn => typeof fn !== "function")) throw new Error("ACME store operation callbacks are incomplete");
   const lockId = storeEnrollmentLockId(jobId);
@@ -205,11 +217,13 @@ async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, d
       const result = await install({ certificatePem: issuance.certificatePem, containerName: record.containerName, recovery, signal });
       assertLock();
       if (result?.status === "succeeded") {
-        if (result.storeProof?.status !== "complete" || result.storeProof.fingerprintSha256 !== fingerprintSha256) {
+        if (result.storeProof?.status !== "complete" || result.storeProof.fingerprintSha256 !== fingerprintSha256 ||
+            (transferableKey && (result.storeProof.nonExportable !== false || result.storeProof.plaintextExportAllowed !== true)) ||
+            (!transferableKey && result.storeProof.nonExportable !== true)) {
           return { status: "failed", retryableInterrupt: true, errorMessage: "native machine-store proof is missing or mismatched" };
         }
         if (latest.state !== "installed") markStoreInstallation({ ...common, completed: true });
-        await receipt("installed", { fingerprintSha256, store: "LocalMachine\\My", keyPossessionVerified: true, machineKey: true, nonExportable: true });
+        await receipt("installed", { fingerprintSha256, store: "LocalMachine\\My", keyPossessionVerified: true, machineKey: true, nonExportable: !transferableKey });
       }
       return result;
     });
@@ -282,4 +296,5 @@ async function runAcmeStoreOperationForJob(options) {
     errorMessage: `${detail} (needsOperatorReconciliation=true; reconciliationReason=acme_store_outcome_uncertain)` };
 }
 
-module.exports = { decodeAcmeStoreDispatch, buildAcmeStoreReceiptEvidence, issueStoreCertificateOnce, readStoreEnrollment, prepareStoreEnrollment, saveStoreCsr, markStoreInstallation, runAcmeStoreOperation, runAcmeStoreOperationForJob, storeEnrollmentLockId, isAcmeStoreContainerProtected, diskStorage };
+module.exports = { decodeAcmeStoreDispatch, buildAcmeStoreReceiptEvidence, issueStoreCertificateOnce, readStoreEnrollment, prepareStoreEnrollment, saveStoreCsr, markStoreInstallation, runAcmeStoreOperation, runAcmeStoreOperationForJob, storeEnrollmentLockId, isAcmeStoreContainerProtected, diskStorage,
+  TRANSFERABLE_KEY_POLICY };

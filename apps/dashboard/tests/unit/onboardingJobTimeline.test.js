@@ -241,3 +241,41 @@ describe('formatClock', () => {
     expect(formatClock('not a date')).toBe('');
   });
 });
+
+describe('Windows certificate store checkpoints', () => {
+  const row = metadata =>
+    buildJobTimeline({
+      job,
+      evidence: [
+        {
+          id: 'e1',
+          evidenceType: 'validation.passed',
+          observedAt: '2026-10-21T21:39:07.000Z',
+          metadata,
+        },
+      ],
+    }).find(event => event.id === 'evidence-e1');
+
+  it('names each checkpoint by its recorded state', () => {
+    expect(
+      row({ step: 'acme-store-receipt', state: 'installed', summary: 'x' })
+    ).toMatchObject({
+      label: 'Certificate installed in the store',
+      detail: '',
+      status: 'done',
+    });
+  });
+
+  it('keeps the evidence label for an unknown state or another step', () => {
+    for (const metadata of [
+      { step: 'acme-store-receipt', state: 'uncertain', summary: 'x' },
+      { step: 'acme', state: 'installed', summary: 'x' },
+    ]) {
+      expect(row(metadata)).toMatchObject({
+        label: 'Validation passed',
+        detail: 'x',
+        status: 'info',
+      });
+    }
+  });
+});

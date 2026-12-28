@@ -45,6 +45,7 @@ try {
     hasPrivateKey = [bool]$cert.HasPrivateKey
     machineKey = [bool]($cng -and $cng.IsMachineKey)
     nonExportable = [bool]($cng -and [int]$cng.ExportPolicy -eq 0)
+    plaintextExportAllowed = [bool]($cng -and ($cng.ExportPolicy -band [Security.Cryptography.CngExportPolicies]::AllowPlaintextExport))
     containerMatches = [bool]($cng -and $cng.KeyName -ceq $Container)
     keyPossessionVerified = [bool]$possession
     notBefore = $cert.NotBefore.ToUniversalTime().ToString('o')

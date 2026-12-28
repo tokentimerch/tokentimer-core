@@ -213,11 +213,17 @@ function TimelineItem({
     !isEvidence &&
     type === 'approval.granted' &&
     entry.metadata?.approvalAuthority === 'solo_confirmation';
+  const policyAuthorized =
+    !isEvidence &&
+    type === 'approval.granted' &&
+    entry.metadata?.approvalAuthority === 'workspace_policy';
   const title = isEvidence
     ? evidenceTypeLabel(type)
-    : soloConfirmation
-      ? 'Execution confirmed'
-      : eventTypeLabel(type);
+    : policyAuthorized
+      ? 'Authorized: Job approval is off'
+      : soloConfirmation
+        ? 'Execution confirmed'
+        : eventTypeLabel(type);
   const timestamp = formatDateTime(
     isEvidence ? entry.observedAt || entry.createdAt : entry.createdAt
   );
@@ -329,9 +335,11 @@ function TimelineItem({
           <Text fontSize='xs' color={muted}>
             {type === 'job.cancelled'
               ? 'Cancelled by'
-              : soloConfirmation
-                ? 'Confirmed by'
-                : 'Decided by'}{' '}
+              : policyAuthorized
+                ? 'Requested by'
+                : soloConfirmation
+                  ? 'Confirmed by'
+                  : 'Decided by'}{' '}
             {decidedByName}
           </Text>
         ) : null}
