@@ -1234,14 +1234,6 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 </HStack>
               )}
 
-              <Text fontSize='sm' color={muted} mb={3}>
-                Workspace roles are viewer or manager. System admins manage the
-                whole installation (System Settings) and automatically become
-                Manager of every workspace. When you remove that role below, the
-                person loses the automatic access given since version 0.24.0.
-                Older access may stay. People they invited keep theirs.
-              </Text>
-
               {remainingAccess.map((access, index) => (
                 <RemainingAccessAlert
                   key={access.id}
