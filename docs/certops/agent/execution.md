@@ -219,9 +219,12 @@ For `renew` (`executeRenewJob`):
    The Linux agent requests the first name the certificate covers, preferring
    `verifyHost` over the target (SNI). For a wildcard target it tries a name
    under that wildcard. Otherwise it uses the first exact DNS name in the
-   certificate, or a name under its first wildcard. Only a mismatch on a
-   guessed name allows one check of the default site without SNI. A server
-   that rejects unknown names requires the exact hostname. For manual deploy
+   certificate, or a name under its first wildcard. If the certificate has no
+   usable DNS name for SNI, the check uses the default TLS site. For a shared
+   endpoint, use a certificate with an exact DNS SAN or a wildcard below a
+   multi-label suffix, such as `*.example.test`, and set `verifyHost` to the
+   exact hostname. A mismatch on a guessed name also allows one check of the
+   default site. For manual deploy
    or renewal jobs, put `verifyHost` and, if needed, `verifyPort` in the JSON
    payload under **Create manual job**. For automatic renewals, a workspace
    admin can check the profile's `editableFields` for `verification`, then send
