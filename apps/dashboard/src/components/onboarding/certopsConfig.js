@@ -1195,12 +1195,14 @@ export function buildVaultConfigs({
   consumerAuthorizationRevision = 1,
   consumerDeliveryMode = 'service',
   consumerReloadService = 'nginx',
+  issuerPlatform,
   deployPath = consumerDeliveryMode === 'files'
     ? '/etc/tokentimer/certificates'
     : CONSUMER_DEPLOY_PATH,
   caFile = '',
   probeTrustCaFile = '',
 }) {
+  const windowsIssuer = issuerPlatform === 'win32';
   const problems = [];
   // Grouped by field so the Vault form can show each message next to its input.
   const fieldErrors = {};
@@ -1229,8 +1231,18 @@ export function buildVaultConfigs({
     );
   if (!/^https:\/\//.test(vaultAddress || ''))
     problem('vaultAddress', 'The Vault address must use https.');
-  if (caFile && !String(caFile).startsWith('/'))
-    problem('caFile', 'The Vault CA file must be an absolute path.');
+  if (windowsIssuer && provider !== 'openbao-kv2')
+    problem('provider', 'Choose OpenBao KV v2 for a Windows issuer.');
+  if (
+    caFile &&
+    (windowsIssuer
+      ? !WINDOWS_PATH.test(caFile)
+      : !String(caFile).startsWith('/'))
+  )
+    problem(
+      'caFile',
+      'The store CA file must be an absolute path on the issuing agent.'
+    );
   if (reload && probeTrustCaFile && !String(probeTrustCaFile).startsWith('/'))
     problem(
       'probeCa',
@@ -1293,7 +1305,9 @@ export function buildVaultConfigs({
       [materialStoreRef]: {
         ...store,
         ...(provider !== 'vault-kv2' ? { provider } : {}),
-        tokenFile: '/run/tokentimer-vault/issuer-token',
+        tokenFile: windowsIssuer
+          ? 'C:\\ProgramData\\TokenTimerAgent\\state\\openbao-issuer-token'
+          : '/run/tokentimer-vault/issuer-token',
         groups: {
           [groupId]: {
             ...group,
@@ -1372,7 +1386,13 @@ export function buildVaultConfigs({
       },
     },
   };
-  return { ok: true, issuer, consumer };
+  // The Windows agent already has a tested local ACME command and DNS policy.
+  // The group-specific merge must preserve its existing configuration.
+  return {
+    ok: true,
+    issuer: windowsIssuer ? { materialStores: issuer.materialStores } : issuer,
+    consumer,
+  };
 }
 
 /**
@@ -1384,6 +1404,7 @@ export function buildVaultConfigs({
  */
 export function buildVaultPublishJob({
   provider = 'vault-kv2',
+  issuerPlatform,
   names,
   zone,
   dnsProvider,
@@ -1395,6 +1416,7 @@ export function buildVaultPublishJob({
   profileRevision = 1,
 }) {
   const list = (names || []).map(n => String(n).trim()).filter(Boolean);
+  const windowsIssuer = issuerPlatform === 'win32';
   return {
     operation: 'issue',
     // No per-job approval flag: the workspace Job approval policy decides.
@@ -1403,7 +1425,9 @@ export function buildVaultPublishJob({
     payload: {
       target: { type: 'domain', reference: list[0] },
       sans: list,
-      commandRef: 'certbot',
+      ...(windowsIssuer
+        ? { commandRef: WINDOWS_ACME_PROFILE, acmeKind: 'acme.sh' }
+        : { commandRef: 'certbot' }),
       caEndpoint,
       dnsZone: zone,
       dnsProvider,

@@ -5520,6 +5520,36 @@ migrations.push({
 });
 
 migrations.push({
+  version: 143,
+  name: "certops_deployment_destination_operations",
+  sql: fs.readFileSync(require("path").join(__dirname, "143-certops-deployment-destination-operations.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 144,
+  name: "certops_deployment_destination_ownership",
+  sql: fs.readFileSync(require("path").join(__dirname, "144-certops-deployment-destination-ownership.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 145,
+  name: "certops_deployment_destination_observation",
+  sql: fs.readFileSync(require("path").join(__dirname, "145-certops-deployment-destination-observation.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 146,
+  name: "certops_controller_destination_domain_fence",
+  sql: fs.readFileSync(require("path").join(__dirname, "146-certops-controller-destination-domain-fence.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 147,
+  name: "certops_destination_ownership_transition",
+  sql: fs.readFileSync(require("path").join(__dirname, "147-certops-destination-ownership-transition.sql"), "utf8"),
+});
+
+migrations.push({
   version: 148,
   name: "system_admin_membership_origin",
   sql: fs.readFileSync(require("path").join(__dirname, "148-system-admin-membership-origin.sql"), "utf8"),

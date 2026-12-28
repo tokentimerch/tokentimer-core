@@ -501,6 +501,9 @@ describe("CertOps agent protocol contracts", () => {
       "revoke-from-issuer",
       "verify-issuer-revocation",
       "adcs-preflight",
+      "validate-deployment-destination",
+      "execute-deployment-destination",
+      "observe-deployment-destination",
     ];
     assert.deepEqual(
       supportedActionsEnum.filter((action) => !ownSchemaActions.includes(action)),

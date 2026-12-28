@@ -729,11 +729,12 @@ export async function reapExpiredLeases({
       const attemptCount = row.attempt_count ?? 0;
       const maxAttempts = row.max_attempts ?? 3;
       // An issuer status check only reads public evidence.
-      const sideEffectsPossible = row.operation !== "verify-issuer-revocation" &&
+      const sideEffectsPossible = !["validate-deployment-destination", "observe-deployment-destination", "verify-issuer-revocation"].includes(row.operation) &&
         (row.status === "running" || row.lease_renewed_at != null);
       const hasRetryBudget =
         !sideEffectsPossible &&
         row.status === "claimed" &&
+        row.operation !== "execute-deployment-destination" &&
         attemptCount < maxAttempts;
 
       if (row.agent_alive && !row.past_hard_grace) {

@@ -611,6 +611,48 @@ describe('vault distribution', () => {
     expect(JSON.stringify(job)).not.toMatch(SENSITIVE_PATTERN);
   });
 
+  it('keeps Windows OpenBao setup customer-local and uses the registered command in the issue request', () => {
+    const issuerPlatform = 'win32';
+    const provider = 'openbao-kv2';
+    const caFile = 'C:\\ProgramData\\TokenTimerAgent\\state\\store-ca.pem';
+    const config = buildVaultConfigs({
+      ...base,
+      issuerPlatform,
+      provider,
+      caFile,
+    });
+    expect(config.ok).toBe(true);
+    expect(Object.keys(config.issuer)).toEqual(['materialStores']);
+    expect(config.issuer.materialStores.customer).toMatchObject({
+      provider,
+      caFile,
+      tokenFile:
+        'C:\\ProgramData\\TokenTimerAgent\\state\\openbao-issuer-token',
+    });
+    expect(
+      buildVaultConfigs({ ...base, issuerPlatform, provider: 'vault-kv2' }).ok
+    ).toBe(false);
+    expect(
+      buildVaultConfigs({
+        ...base,
+        issuerPlatform,
+        provider,
+        caFile: '/linux/store-ca.pem',
+      }).ok
+    ).toBe(false);
+    const { payload } = buildVaultPublishJob({
+      ...base,
+      issuerPlatform,
+      provider,
+    });
+    expect(payload).toMatchObject({
+      commandRef: 'acme-windows',
+      acmeKind: 'acme.sh',
+      publicationDestination: { type: 'openbao-kv2' },
+    });
+    expect(JSON.stringify(payload)).not.toContain(caFile);
+  });
+
   it('builds the consumer assignment and rollout bodies', () => {
     expect(buildVaultConsumerAssignment({ agentRowId: 'row' })).toMatchObject({
       agentId: 'row',

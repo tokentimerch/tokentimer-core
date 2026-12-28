@@ -67,7 +67,11 @@ are reservations, not no-op migrations. They do not install another feature.
 | 140 | certops_acme_file_issuance_receipts | Preserve claim-bound file issuance receipts, including upgrades from version 142 |
 | 141 | workspace_automation_tokens | Store workspace automation tokens and link optional inventory records |
 | 142 | automation_renewal_requests | Bind renewal plans and requests to workspace automation tokens |
-| 143–147 | Reserved | |
+| 143 | certops_deployment_destination_operations | Validate, execute and observe deployment destinations |
+| 144 | certops_deployment_destination_ownership | Record which destination owns an appliance object |
+| 145 | certops_deployment_destination_observation | Store destination observations |
+| 146 | certops_controller_destination_domain_fence | Fence controller work by destination domain |
+| 147 | certops_destination_ownership_transition | Record reviewed ownership transitions |
 | 148 | system_admin_membership_origin | Record workspace access created by the system admin role |
 | 149 | Reserved | |
 | 150 | workspace_automatic_owner_contact | Record automatic contact provenance for account deletion |

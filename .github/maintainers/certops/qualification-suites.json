@@ -2115,6 +2115,7 @@
         "real Vault ACL separates issuer, consumer, scanner and customer prefixes",
         "checkpoint without validated material exposes uncertainty and never permits a new order",
         "local binding lock excludes concurrent deployment and releases after failure",
+        "a publication contender acquires the group lock before reading custody",
         "vault-kv2 recovers exact committed material once and preserves custom issuer custody",
         "openbao-kv2 recovers exact committed material once and preserves custom issuer custody",
         "bounded transport times out a stalled Vault body without exposing contents"

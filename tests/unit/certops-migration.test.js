@@ -15,7 +15,7 @@ const soloApproval = migrations.some(({ version, name }) =>
 const soloVersions = soloApproval ? [134] : [];
 // Unapplied companion reservations do not create migration rows.
 const companionVersions = [130, 131, 132, 133, 134, 135].filter((version) => !soloVersions.includes(version));
-const unappliedVersions = [...companionVersions, 143, 144, 145, 146, 147, 149];
+const unappliedVersions = [...companionVersions, 149];
 
 it("adds migrations 143 to 147 before or after 148 and 149", () => {
   const { composeMigrations } = require("../../apps/api/migrations/compose-migrations");
@@ -32,6 +32,19 @@ it("adds migrations 143 to 147 before or after 148 and 149", () => {
   for (const recorded of [without([...reserved, 149]), without(reserved), without([148, 149]), without([149])]) {
     assert.deepEqual(identities(composeMigrations(registry, recorded)), complete);
   }
+});
+
+it("keeps every job operation that an earlier migration allows", () => {
+  // A shorter list stops the upgrade of a database that already has such a job. 119 restored the last shortened list.
+  let allowed = [];
+  for (const { version, sql } of migrations.filter((migration) => migration.version >= 119)) {
+    for (const [, list] of sql.matchAll(/ADD CONSTRAINT certificate_jobs_operation_check\s+CHECK\s*\(\s*operation IN\s*\(([^)]+)\)/g)) {
+      const operations = list.split(",").map((value) => value.trim().replace(/^'|'$/g, ""));
+      assert.deepEqual(allowed.filter((operation) => !operations.includes(operation)), [], `migration ${version} removes a job operation`);
+      allowed = operations;
+    }
+  }
+  for (const operation of ["verify-issuer-revocation", "observe-deployment-destination"]) assert.ok(allowed.includes(operation));
 });
 
 it("registers every reserved migration and every SQL file after 129", () => {
@@ -72,7 +85,7 @@ it("preserves the Store-only provider preview through its receipt deadline", () 
     94, 95, 96, 97, 98, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 126];
   const preview = previewVersions.map((version, index) => ({ version: 78 + index, name: names.get(version) }));
   const recorded = [...base, ...preview];
-  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148, 150]
+  const added = [118, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 150]
     .map((version, index) => ({ version: 119 + index, name: names.get(version) }));
   const expected = [...recorded, ...added];
   validateMigrationHistory(recorded);
@@ -169,7 +182,7 @@ describe("operational notifications migration", () => {
     assert.match(migrations.find(entry => entry.version === 72).sql, /fk_certificate_profiles_issuer/);
     assert.deepEqual(
       migrations.map((entry) => entry.version),
-      [...Array.from({ length: 129 }, (_, index) => index + 1), ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 148, 150],
+      [...Array.from({ length: 129 }, (_, index) => index + 1), ...soloVersions, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 150],
     );
     assert.equal(migrations.find(entry => entry.version === 73).name, "certops_job_alert_context");
     assert.match(migrations.find(entry => entry.version === 72).sql, /ON DELETE SET NULL \(issuer_id\)/);
@@ -266,6 +279,12 @@ describe("operational notifications migration", () => {
 const { JOB_OPERATIONS, SUBJECT_TYPES } = require(
   path.resolve(__dirname, "../../apps/api/services/certops/jobs.js"),
 );
+const ISSUER_REVOCATION_OPERATIONS = ["revoke-from-issuer", "verify-issuer-revocation"];
+const HISTORICAL_JOB_OPERATIONS = JOB_OPERATIONS.filter((operation) => ![
+  "validate-deployment-destination",
+  "execute-deployment-destination",
+  "observe-deployment-destination",
+].includes(operation));
 const baselineMinimumSchema = JSON.parse(
   fs.readFileSync(
     path.resolve(
@@ -1602,7 +1621,7 @@ describe("migration 68 AD CS awaiting_issuer and continue-enrollment", () => {
     const operationValues = operationDeclared[1]
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual([...operationValues].sort(), JOB_OPERATIONS.filter(operation => !["deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
+    assert.deepEqual([...operationValues].sort(), HISTORICAL_JOB_OPERATIONS.filter(operation => !ISSUER_REVOCATION_OPERATIONS.includes(operation)).filter(operation => !["deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof"].includes(operation)).sort());
   });
 });
 
@@ -1612,14 +1631,14 @@ describe("migration 74 distribution operation compatibility", () => {
     const declared = migration.sql.match(/operation IN\s*\(([^)]+)\)/);
     assert.ok(declared);
     const values = declared[1].split(",").map(value => value.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual(values.sort(), JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "cleanup-from-store", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
+    assert.deepEqual(values.sort(), HISTORICAL_JOB_OPERATIONS.filter(operation => !ISSUER_REVOCATION_OPERATIONS.includes(operation)).filter(operation=>!["reconcile-from-store", "cleanup-from-store", "adcs-installation-proof"].includes(operation)).sort());
   });
 });
 describe("exact-version cleanup migration compatibility",()=>{
   it("adds cleanup without changing historical operation constraints or permitting fence release",()=>{
     const migration=migrations.find(entry=>entry.name==="certops_material_cleanup"),declared=migration.sql.match(/operation IN\s*\(([^)]+)\)/);
     const values=declared[1].split(",").map(value=>value.trim().replace(/^'|'$/g,""));
-    assert.deepEqual(values.sort(),JOB_OPERATIONS.filter(operation=>!["reconcile-from-store", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
+    assert.deepEqual(values.sort(),HISTORICAL_JOB_OPERATIONS.filter(operation => !ISSUER_REVOCATION_OPERATIONS.includes(operation)).filter(operation=>!["reconcile-from-store", "adcs-installation-proof"].includes(operation)).sort());
     assert.match(migration.sql,/material cleanup fence is immutable/);assert.match(migration.sql,/trg_certops_cleanup_consumer_reference/);
     assert.match(migration.sql,/FOR UPDATE/);
   });
@@ -1738,7 +1757,7 @@ describe("migration 44 trust-anchor job operation and subject type", () => {
     const operationValues = operationDeclared[1]
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
-    assert.deepEqual([...operationValues].sort(), [...JOB_OPERATIONS].filter((operation)=>!["reconcile-from-store", "deploy-from-store", "cleanup-from-store", "adcs-preflight", "continue-enrollment", "adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
+    assert.deepEqual([...operationValues].sort(), HISTORICAL_JOB_OPERATIONS.filter(operation => !ISSUER_REVOCATION_OPERATIONS.includes(operation)).filter((operation)=>!["reconcile-from-store", "deploy-from-store", "cleanup-from-store", "adcs-preflight", "continue-enrollment", "adcs-installation-proof"].includes(operation)).sort());
 
     const subjectTypeDeclared = migration.sql.match(
       /subject_type IS NULL OR subject_type IN \(([^)]+)\)/,
@@ -2292,9 +2311,19 @@ describe("original material reconciliation migration", () => {
   it("adds the supported read-only action and one live inspection per original job", () => {
     const migration = migrations.find(entry=>entry.name==="certops_material_reconciliation");
     const declared = migration.sql.match(/operation IN\s*\(([^)]+)\)/);
-    assert.deepEqual(declared[1].split(",").map(value=>value.trim().replace(/^'|'$/g,"")).sort(), JOB_OPERATIONS.filter(operation=>!["adcs-installation-proof", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation)).sort());
+    const declaredOperations = declared[1].split(",").map((value) => value.trim().replace(/^'|'$/g, "")).sort();
+    assert.deepEqual(declaredOperations, HISTORICAL_JOB_OPERATIONS.filter(operation => !ISSUER_REVOCATION_OPERATIONS.includes(operation)).filter((operation) => operation !== "adcs-installation-proof").sort());
     assert.match(migration.sql,/CREATE UNIQUE INDEX certops_one_live_material_reconciliation/);
     assert.match(migration.sql,/originalJobId/);
     assert.match(migration.sql,/status IN \('pending_approval',\s*'pending',\s*'claimed',\s*'running'\)/);
+  });
+});
+
+describe("deployment destination observation migration", () => {
+  it("keeps the current database job operations aligned with the runtime", () => {
+    const migration = migrations.find((entry) => entry.name === "certops_deployment_destination_observation");
+    const declared = migration.sql.match(/operation IN\s*\(([^)]+)\)/);
+    const declaredOperations = declared[1].split(",").map((value) => value.trim().replace(/^'|'$/g, "")).sort();
+    assert.deepEqual(declaredOperations, [...JOB_OPERATIONS].sort());
   });
 });

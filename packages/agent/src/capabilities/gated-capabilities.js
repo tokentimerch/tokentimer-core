@@ -48,6 +48,7 @@ const GATED_CAPABILITIES = Object.freeze([
   "adcs-store-proof-only-v1",
   "material-store-vault-kv2-v1",
   "certificate-publication-v1",
+  "windows-openbao-publication-v1",
   "deploy-from-store-v1",
   "material-store-openbao-kv2-v1",
   "material-store-azure-key-vault-v1",

@@ -1,4 +1,8 @@
-import { buildVaultConfigs, SENSITIVE_PATTERN } from './certopsConfig.js';
+import {
+  buildVaultConfigs,
+  SENSITIVE_PATTERN,
+  WINDOWS_ACME_PROFILE,
+} from './certopsConfig.js';
 
 export const MATERIAL_PROVIDERS = {
   'vault-kv2': {
@@ -126,11 +130,13 @@ export function agentRequirements(
   } = {}
 ) {
   if (!agent) return ['Register and select an agent in this workspace.'];
+  const windowsIssuer = role === 'issuer' && agent.platform === 'win32';
   const required = [
     `material-store-${provider}-v1`,
     'evidence-claim-binding-v1',
     role === 'issuer' ? 'certificate-publication-v1' : 'deploy-from-store-v1',
   ];
+  if (windowsIssuer) required.push('windows-openbao-publication-v1');
   if (role === 'consumer' && agent.platform === 'win32') {
     if (windowsStoreOnly)
       required.push('windows-material-store-only-v1', 'windows-cert-store-v1');
@@ -155,7 +161,14 @@ export function agentRequirements(
     errors.push(
       'Refresh the agent capability declaration; signed claim evidence is missing or stale.'
     );
-  if (
+  if (windowsIssuer) {
+    if (provider !== 'openbao-kv2')
+      errors.push('Choose OpenBao KV v2 for a Windows issuer.');
+    if (!agent.commandProfiles?.includes(WINDOWS_ACME_PROFILE))
+      errors.push(
+        `Register the ${WINDOWS_ACME_PROFILE} acme.sh command profile on the Windows issuer.`
+      );
+  } else if (
     role === 'issuer' &&
     (agent.platform !== 'linux' || !agent.commandProfiles?.includes('certbot'))
   )

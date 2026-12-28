@@ -9,7 +9,7 @@ const crypto = require("node:crypto");
 const { createVaultStore, writeProtectedJson, protectDirectory, validateBundle } = require("./index");
 const { applyRestrictivePermissions } = require("../platform");
 const { computeCertificateFingerprint, parseDnsSans } = require("../verify");
-const { publicationSession, withMaterialLock } = require("./lifecycle");
+const { publicationSession, withPublicationSession, withMaterialLock } = require("./lifecycle");
 const {executeMaterialCleanup}=require("./cleanup");
 
 function cleanupOptions(f,tokenFile=f.stores.customer.tokenFile){
@@ -249,6 +249,23 @@ test("local binding lock excludes concurrent deployment and releases after failu
   assert.equal(await withMaterialLock(locks,"binding",async()=>"released"),"released");
 });
 
+test("a publication contender acquires the group lock before reading custody", async (t) => {
+  const f = fixture(t, "https://vault.test");
+  const { workspaceId, groupId } = f.intent;
+  const options = {
+    job: { workspaceId, publication: { groupId } },
+    stateDir: f.directory,
+    // Deliberately invalid: a contender that opens a session early returns
+    // this path error before ever seeing the active publication lock.
+    keysDir: "not-absolute",
+  };
+  const enter = () => withPublicationSession(options, () => assert.fail("unexpected session"));
+  await withMaterialLock(path.join(f.directory, "material-locks"), `issuer:${workspaceId}:${groupId}`, async () => {
+    await assert.rejects(enter, { code: "material_binding_locked" });
+  });
+  await assert.rejects(enter, { code: "material_local_path_invalid" });
+});
+
 async function verifyIssuerRecovery(t, provider) {
   let stored, loseReadback = true, missingVersion = false, posts = 0;
   const server=http.createServer((req,res)=>{
@@ -277,17 +294,38 @@ async function verifyIssuerRecovery(t, provider) {
     keyAlgorithm:f.scope.keyAlgorithm,caEndpoint:f.scope.caEndpoint,dnsProvider:f.scope.dnsProvider,dnsZone:f.scope.dnsZone};
   const keysDir=path.join(f.directory,"issuer-custody-custom");
   const canonical=path.join(keysDir,`${job.certificateId}.key.pem`);
+  const originalRotation = path.join(keysDir, `.${job.certificateId}.key.pem.staging-1234-000000000001`);
+  const otherRotation = path.join(keysDir, `.${job.certificateId}.key.pem.staging-1234-000000000002`);
   const {writeProtectedFile,readProtectedFile}=require("./index");
   const {generateCsr}=require("../keys");
   const oldKey=crypto.generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({type:"pkcs8",format:"pem"});
   writeProtectedFile(canonical,oldKey);
+  writeProtectedFile(originalRotation, f.bundle.privateKeyPem);
+  writeProtectedFile(otherRotation, f.bundle.privateKeyPem);
   // A control-plane-looking path is never consulted for local custody.
   job.keysDir=path.join(f.directory,"unauthorized");
   const session=()=>publicationSession({job,stores:f.stores,stateDir:f.directory,keysDir,fixtureLoopbackHttp:true});
-  session().stage(f.bundle.certificatePem,f.bundle.privateKeyPem,f.bundle.fingerprintSha256,true);
+  session().stage(f.bundle.certificatePem,f.bundle.privateKeyPem,f.bundle.fingerprintSha256,true,originalRotation);
+  const bundleFile = path.join(session().directory, "bundle.json");
+  if (provider === "openbao-kv2") {
+    // Recovery cannot discard a sole key copy if the crash preceded durable
+    // bundle staging and no exact bundle can be read from the provider.
+    const savedBundle = `${bundleFile}.fixture`;
+    fs.renameSync(bundleFile, savedBundle);
+    await assert.rejects(session().recover(async () => {}), { code: "material_issuance_uncertain" });
+    assert.equal(readProtectedFile(originalRotation), f.bundle.privateKeyPem);
+    fs.renameSync(savedBundle, bundleFile);
+    writeProtectedFile(originalRotation, oldKey);
+    await assert.rejects(session().recover(async () => {}), { code: "material_staging_invalid" });
+    assert.equal(posts, 0);
+    assert.equal(readProtectedFile(originalRotation), oldKey);
+    writeProtectedFile(originalRotation, f.bundle.privateKeyPem);
+  }
   await assert.rejects(session().recover(async()=>{}),{code:"material_publication_uncertain"});
   assert.equal(posts, 1);
   assert.equal(readProtectedFile(canonical),oldKey);
+  assert.equal(fs.existsSync(originalRotation), false, "the durable bundle owns the exact rotation key after restart");
+  assert.equal(readProtectedFile(otherRotation), f.bundle.privateKeyPem, "unrelated rotation files are preserved");
   missingVersion = true;
   await assert.rejects(session().recover(async()=>{}), { code: "material_publication_uncertain" });
   assert.equal(posts, 1, "a missing exact version must not repeat an ambiguous provider write");
@@ -313,7 +351,6 @@ async function verifyIssuerRecovery(t, provider) {
   assert.equal(readProtectedFile(canonical),oldKey,"lease loss after Vault reconciliation prevents promotion");
 
   const checkpoint = path.join(session().directory, "checkpoint.json");
-  const bundleFile = path.join(session().directory, "bundle.json");
   const legacy = JSON.parse(readProtectedFile(checkpoint));
   delete legacy.writeAttemptTracked;
   legacy.writeAttempted = false;

@@ -47,6 +47,11 @@ test("retirement preview upgrades through PagerDuty recovery and survives restar
       "certops_acme_file_issuance_receipts",
       "workspace_automation_tokens",
       "automation_renewal_requests",
+      "certops_deployment_destination_operations",
+      "certops_deployment_destination_ownership",
+      "certops_deployment_destination_observation",
+      "certops_controller_destination_domain_fence",
+      "certops_destination_ownership_transition",
       "system_admin_membership_origin",
       "workspace_automatic_owner_contact",
     ]);

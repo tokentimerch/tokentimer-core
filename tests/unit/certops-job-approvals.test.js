@@ -182,6 +182,7 @@ describe("self-hosted solo confirmation", () => {
       approvalFixture({ jobFields: { source: "agent" } }),
       approvalFixture({ jobFields: { operation: "cleanup-from-store" } }),
       approvalFixture({ jobFields: { operation: "reconcile-from-store" } }),
+      approvalFixture({ jobFields: { operation: "execute-deployment-destination" } }),
       approvalFixture({ jobFields: { payload: { distributionPolicyApproval: {} } } }),
       approvalFixture({ jobFields: { payload: { distributionRollout: {
         bindings: [{ activationPolicy: { disruptive: true } }],

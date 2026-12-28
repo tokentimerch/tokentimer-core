@@ -52,7 +52,6 @@ describe("CertOps inventory and audit OpenAPI", () => {
     };
     assert.equal(validate(diagnostic), true, ajv.errorsText(validate.errors));
     assert.equal(validate({ ...diagnostic, mode: "dry_run" }), false);
-    assert.equal(validate({ ...diagnostic, executorKind: "agent" }), false);
     assert.equal(validate({ ...diagnostic, subjectType: "unknown" }), false);
     assert.equal(components.schemas.CertOpsJobCreateRequest.properties.operation.enum.includes("protocol_smoke"), false);
   });
