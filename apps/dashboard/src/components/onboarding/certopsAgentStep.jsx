@@ -719,8 +719,7 @@ export function AgentStep({ ctx }) {
                 This goal needs different installer options. Run the command
                 below again on the server. The installer asks for a bootstrap
                 token again: create another one with the token button in step{' '}
-                {os === 'windows' ? 5 : 3}
-                of this card.
+                {os === 'windows' ? 5 : 3} of this card.
               </Text>
               <DashboardActionButton wrapLabel size='sm' onClick={confirmRerun}>
                 I ran the command again
