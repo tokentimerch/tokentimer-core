@@ -79,7 +79,7 @@ Top level:
 | `allowedDnsZones` | string[] | Suffix match with dot boundary (`sub.example.com` covered by `example.com`, `evilexample.com` is not). |
 | `allowedDnsProviders` | string[] | Exact match. |
 | `allowedWebroots` | string[] | Names from `acmeWebroots` that jobs may use. Exact match. A webroot must not overlap `allowedPaths` or the agent state directory. |
-| `allowedVerifyHosts` | string[] | Allow a live TLS check on loopback or a destination different from the job target. List IP addresses exactly. A hostname also allows its subdomains. Link-local, unspecified and multicast addresses remain blocked. |
+| `allowedVerifyHosts` | string[] | Allow a live TLS check on loopback or a destination different from the job target. List IP addresses exactly. A hostname also allows its subdomains. Use outbound network rules to limit which addresses the agent can reach. |
 
 For [trust-store commands](configuration/trust.md), grant each named profile separately. [AD CS enrollment rules](adcs/prerequisites.md#enrollment-rules) restrict the CA, template, DNS scope and key algorithm together.
 

@@ -4048,6 +4048,10 @@ paths:
     get:
       tags: [Audit]
       summary: Export audit events
+      description: >-
+        Personal exports follow the same workspace access and CertOps field
+        visibility as the personal audit feed. Searches match only the action
+        for CertOps events with restricted details.
       parameters:
         - in: query
           name: scope
@@ -4171,6 +4175,12 @@ paths:
     get:
       tags: [Audit]
       summary: List audit events
+      description: >-
+        Requires a manager or admin role in at least one workspace, or system
+        administrator access. Personal CertOps history follows current access
+        in each event's workspace. For events in a workspace where the caller
+        is a viewer, it omits topology and machine token details, and searches
+        match only the action.
       parameters:
         - $ref: "#/components/parameters/limitParam"
         - $ref: "#/components/parameters/offsetParam"
@@ -4231,9 +4241,10 @@ paths:
       summary: Legacy workspace audit feed
       description: >-
         Any workspace member can read this feed. For a viewer, CertOps events
-        omit agent, server, path and location fields from metadata, which then
-        holds topologyRedacted true, and the feed leaves out
-        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY.
+        omit agent, server, path and location fields as well as machine token
+        names, prefixes and scopes from metadata. When fields are removed,
+        metadata includes topologyRedacted true. The feed omits
+        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY for viewers.
       parameters:
         - in: query
           name: workspace_id
@@ -8065,9 +8076,10 @@ paths:
           name: q
           description: >-
             Case-insensitive substring match on common name, managed name,
-            display name, issuer, source reference, and SHA-256 fingerprint
+            display name, issuer, and SHA-256 fingerprint
             (colons/spaces ignored; fingerprint matches require at least four
-            hex characters).
+            hex characters). Source references are searchable only with
+            workspace manager or admin access.
           schema: { type: string, maxLength: 256 }
         - in: query
           name: sort
@@ -8427,6 +8439,17 @@ paths:
         - $ref: "#/components/parameters/certOpsCertificateRenewalDisabledParam"
         - $ref: "#/components/parameters/certOpsCertificateKeyNotAgentDeployableParam"
         - $ref: "#/components/parameters/certOpsCertificateExcludeRetiredParam"
+        - in: query
+          name: sort
+          description: >-
+            Defaults to earliest expiry first. For viewers, certificate sorting
+            uses public names and keyLocality sorting uses key mode, omitting
+            source and key references from the sort keys.
+          schema: { type: string, enum: [certificate, status, expiry, keyLocality, source] }
+        - in: query
+          name: direction
+          description: Requires sort. Defaults to ascending when sort is supplied.
+          schema: { type: string, enum: [asc, desc] }
       responses:
         "200":
           description: Managed certificate inventory
@@ -8436,9 +8459,7 @@ paths:
                 $ref: "#/components/schemas/CertOpsManagedCertificateListResponse"
         "400":
           description: >-
-            A filter value is outside the column constraint or is not a boolean.
-            Rejected rather than answered with an empty page that reads like a
-            real result.
+            Invalid certificate filter, sort key or sort direction.
           content:
             application/json:
               schema:
@@ -17945,6 +17966,7 @@ components:
             - continue-enrollment
             - adcs-preflight
             - adcs-installation-proof
+            - protocol_smoke
         status:
           type: string
           enum:
@@ -17976,6 +17998,7 @@ components:
         subjectType:
           type: string
           nullable: true
+          description: Null when the job has no subject, such as an agent diagnostic.
           enum:
             - managed_certificate
             - certificate_instance
@@ -17985,6 +18008,7 @@ components:
             - endpoint
             - external
             - trust_anchor
+            - null
         subjectId:
           type: string
           maxLength: 128

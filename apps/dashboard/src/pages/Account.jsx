@@ -238,6 +238,30 @@ function accountActionError(err, fallback) {
     : fallback;
 }
 
+async function accountExportError(err) {
+  const { status, headers, data } = err?.response || {};
+  if (status === 429) {
+    const seconds = Number(headers?.['retry-after']);
+    if (Number.isSafeInteger(seconds) && seconds > 0) {
+      return `Try exporting again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`;
+    }
+    const retry = 'Too many requests. Please wait a moment and try again.';
+    if (data instanceof Blob) {
+      if (data.size > 16384 || !data.type.includes('json')) return retry;
+      try {
+        const body = JSON.parse(await data.text());
+        return typeof body?.error === 'string' && body.error.trim()
+          ? body.error
+          : retry;
+      } catch {
+        return retry;
+      }
+    }
+    return accountActionError(err, retry);
+  }
+  return accountActionError(err, 'Failed to export data. Please try again.');
+}
+
 function accountDeletionError(err) {
   return accountActionError(err, 'Failed to delete account. Please try again.');
 }
@@ -251,7 +275,7 @@ function Account({
 }) {
   const loginMethodDisplay = resolveLoginMethodDisplay(session);
   const { selectWorkspace: _selectWorkspace } = useWorkspace();
-  const { border, text, muted, bodySecondary, dashboard } = useDashboardTheme();
+  const { border, text, bodySecondary, dashboard } = useDashboardTheme();
   const {
     overlayProps,
     headerProps,
@@ -264,8 +288,11 @@ function Account({
     tokens: modalTokens,
   } = useDashboardModalProps();
   const [canSeeManagerNav, setCanSeeManagerNav] = useState(false);
+  const [loginRequired, setLoginRequired] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
   const [info, _setInfo] = useState('');
   const [pwdMessage, setPwdMessage] = useState('');
   const [pwdError, setPwdError] = useState('');
@@ -352,6 +379,23 @@ function Account({
     setTwoFaError('');
   };
 
+  const requireLoginAfterSave = err => {
+    if (
+      err?.response?.status !== 500 ||
+      err.response.data?.code !== 'ACCOUNT_CHANGE_SAVED_RELOGIN_REQUIRED'
+    ) {
+      return false;
+    }
+
+    closeTwoFaWizard();
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setDisablePwd('');
+    setLoginRequired(true);
+    return true;
+  };
+
   const startTwoFaSetup = async () => {
     setTwoFaError('');
     onTwoFaWizardOpen();
@@ -366,7 +410,7 @@ function Account({
     }
   };
 
-  if (!session) {
+  if (!session || loginRequired) {
     return (
       <>
         <SEO
@@ -376,12 +420,24 @@ function Account({
         />
         <DashboardPageLayout {...layoutProps}>
           <VStack spacing={6} align='stretch' w='full'>
-            <Alert status='error'>
+            <Alert status={loginRequired ? 'warning' : 'error'}>
               <AlertIcon />
               <AlertDescription>
-                Session not found. Please log in again.
+                {loginRequired
+                  ? 'Your change was saved. Please log in again.'
+                  : 'Session not found. Please log in again.'}
               </AlertDescription>
             </Alert>
+            {loginRequired && (
+              <Button
+                as='a'
+                href='/login'
+                colorScheme='blue'
+                alignSelf='flex-start'
+              >
+                Log in
+              </Button>
+            )}
           </VStack>
         </DashboardPageLayout>
       </>
@@ -435,6 +491,8 @@ function Account({
   };
 
   const handleExportData = async () => {
+    setExportError('');
+    setIsExporting(true);
     try {
       const response = await apiClient.get('/api/account/export', {
         responseType: 'blob',
@@ -453,9 +511,9 @@ function Account({
       window.URL.revokeObjectURL(url);
     } catch (err) {
       logger.error('Data export error:', err);
-      setError(
-        accountActionError(err, 'Failed to export data. Please try again.')
-      );
+      setExportError(await accountExportError(err));
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -600,6 +658,7 @@ function Account({
                               setNewPassword('');
                               setConfirmNewPassword('');
                             } catch (err) {
+                              if (requireLoginAfterSave(err)) return;
                               const msg = accountActionError(
                                 err,
                                 'Failed to change password'
@@ -713,6 +772,7 @@ function Account({
                                       });
                                       setDisablePwd('');
                                     } catch (e) {
+                                      if (requireLoginAfterSave(e)) return;
                                       const msg = accountActionError(
                                         e,
                                         'Failed to disable 2FA'
@@ -783,6 +843,7 @@ function Account({
                   </Text>
                   <DashboardActionButton
                     onClick={handleExportData}
+                    isLoading={isExporting}
                     colorScheme='blue'
                     variant='outline'
                     mt={3}
@@ -790,6 +851,12 @@ function Account({
                   >
                     Export my data
                   </DashboardActionButton>
+                  {exportError && (
+                    <Alert status='error' mt={3} borderRadius='md'>
+                      <AlertIcon />
+                      <AlertDescription>{exportError}</AlertDescription>
+                    </Alert>
+                  )}
                 </Box>
 
                 <AccountSettingsLinkCard
@@ -974,6 +1041,7 @@ function Account({
                       setTwoFaCode('');
                       closeTwoFaWizard();
                     } catch (e) {
+                      if (requireLoginAfterSave(e)) return;
                       const msg = accountActionError(e, 'Failed to enable 2FA');
                       setTwoFaError(msg);
                     }
