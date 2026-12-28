@@ -80,7 +80,7 @@ async function qualifyCliSecondRename({ pool, workspaceId, agentId, repoRoot, in
     const binding = () => ps(`Import-Module WebAdministration;Get-WebBinding -Name '${site}' -Protocol https|Select-Object bindingInformation,sslFlags,certificateHash,certificateStoreName|ConvertTo-Json -Compress`);
     await gate.scenario(requiredScenarios[0], () => {
       assert.equal(keyExists(), "False"); assert.equal(ps(`[bool](Get-ChildItem Cert:\\LocalMachine\\My | Where-Object Subject -eq '${subject}')`), "False");
-      ps(`& netsh.exe http show sslcert ipport=127.0.0.1:${port} | Out-Null;if($LASTEXITCODE -eq 0){throw 'Refuse occupied CLI fixture endpoint'}`);
+      ps(`& netsh.exe http show sslcert ipport=127.0.0.1:${port} | Out-Null;if($LASTEXITCODE -eq 0){throw 'Refuse occupied CLI fixture endpoint'};exit 0`); // netsh fails for a free endpoint; do not return its code.
       keyOwned = true; // Exact random container ownership recorded before native creation.
       certificate = JSON.parse(ps(`$c=New-SelfSignedCertificate -Subject '${subject}' -DnsName localhost -Container '${container}' -Provider 'Microsoft Software Key Storage Provider' -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy NonExportable -CertStoreLocation Cert:\\LocalMachine\\My;try{[IO.File]::WriteAllText('${quote(receipt)}',$c.Thumbprint);@{thumbprint=$c.Thumbprint;der=[Convert]::ToBase64String($c.RawData)}|ConvertTo-Json -Compress}finally{$c.Dispose()}`));
       assert.match(certificate.thumbprint, /^[A-F0-9]{40}$/); pem = new crypto.X509Certificate(Buffer.from(certificate.der, "base64")).toString();
