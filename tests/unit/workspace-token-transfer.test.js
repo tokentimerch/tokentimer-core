@@ -48,7 +48,19 @@ describe("workspace token transfer contact-group remap", () => {
     const client = {
       query(sql, values) {
         queries.push(sql);
-        if (/FOR UPDATE/.test(sql)) return {};
+        if (queries.length === 1) {
+          assert.match(sql, /FROM users .*FOR KEY SHARE/);
+          assert.deepEqual(values, ["destination"]);
+          return { rows: [{ id: "owner" }] };
+        }
+        if (queries.length === 2) {
+          assert.match(sql, /FROM workspaces\s+WHERE .*ORDER BY id FOR UPDATE/);
+          assert.deepEqual(values, [["source", "destination"], "destination"]);
+          return { rows: [
+            { id: "source", created_by: "other", destination: false },
+            { id: "destination", created_by: "owner", destination: true },
+          ] };
+        }
         assert.match(sql, /SELECT DISTINCT inventory_token_id FROM workspace_automation_tokens/);
         assert.deepEqual(values, ["source", [1, 2, 3]]);
         return { rowCount: 2, rows: [{ inventory_token_id: 1 }, { inventory_token_id: 3 }] };
@@ -60,6 +72,25 @@ describe("workspace token transfer contact-group remap", () => {
       { code: "AUTOMATION_TOKEN_EXPIRY", tokenId: 1 },
       { code: "AUTOMATION_TOKEN_EXPIRY", tokenId: 3 },
     ] });
+    assert.equal(queries.length, 3);
+  });
+
+  it("refuses the transfer before moving tokens if the destination owner changed", async () => {
+    const queries = [];
+    const client = {
+      query(sql) {
+        queries.push(sql);
+        if (queries.length === 1) {
+          assert.match(sql, /FOR KEY SHARE/);
+          return { rows: [{ id: "previous" }] };
+        }
+        assert.match(sql, /ORDER BY id FOR UPDATE/);
+        return { rows: [{ id: "destination", created_by: "current", destination: true }] };
+      },
+    };
+    await assert.rejects(transferTokenAssociations(client, {
+      tokenIds: [1], fromWorkspaceId: "source", toWorkspaceId: "destination",
+    }), { code: "TRANSFER_CONFLICT", status: 409, message: /destination workspace owner changed/ });
     assert.equal(queries.length, 2);
   });
 
