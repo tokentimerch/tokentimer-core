@@ -1152,6 +1152,11 @@ function Account({
                   loadingText='Deleting...'
                   minW={{ base: '100%', sm: '180px' }}
                   {...dangerButtonProps}
+                  whiteSpace='normal'
+                  h='auto'
+                  minH={10}
+                  py={2}
+                  lineHeight='short'
                 >
                   {deletionReview
                     ? 'Delete account and workspaces'
