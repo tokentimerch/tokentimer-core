@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ObjectiveStep } from '../../src/components/onboarding/certopsSetupSteps.jsx';
 import { MaterialConsumerStep } from '../../src/components/onboarding/materialConsumerStep.jsx';
 import { MaterialStoreStep } from '../../src/components/onboarding/materialStoreStep.jsx';
@@ -102,7 +102,20 @@ const chooseWindows = async ctx => {
 };
 
 describe('sharing a certificate again', () => {
-  afterEach(cleanup);
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', query => ({
+      media: query,
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   it('starts from a finished first distribution', () => {
     expect(done(finished())).toEqual(
