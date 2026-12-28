@@ -948,6 +948,12 @@ async function runRenewalSchedulerSweep({
           summary.replayed += 1;
         }
       } catch (error) {
+        // A renewal requested after the due-list snapshot already reserves
+        // this certificate. Leave it in the queue without a failure event.
+        if (error?.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS") {
+          summary.replayed += 1;
+          continue;
+        }
         // Retirement may commit after the due-list snapshot. Job creation
         // rejects it; the sweep treats that operator decision as a skip.
         if (

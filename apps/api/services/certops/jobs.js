@@ -33,6 +33,7 @@ const { attachUserDisplayNames } = require("./userDisplayNames");
 const { normalizeCertificateSearchQuery } = require("./certificateIdentity");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
+const CERTOPS_RENEWAL_ALREADY_IN_PROGRESS = "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS";
 const CERTOPS_JOB_NOT_FOUND = "CERTOPS_JOB_NOT_FOUND";
 const CERTOPS_JOB_OPERATION_INVALID = "CERTOPS_JOB_OPERATION_INVALID";
 const CERTOPS_JOB_SOURCE_INVALID = "CERTOPS_JOB_SOURCE_INVALID";
@@ -2071,6 +2072,20 @@ async function createCertificateJob(options) {
     CERTOPS_JOB_OPERATION_INVALID,
     "operation",
   );
+  if (operation === "renew" && !options.client) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await createCertificateJob({ ...options, client });
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   if(operation==="reconcile-from-store" && options.allowMaterialReconciliation!==true) throw serviceError("Material reconciliation can only be requested through its dedicated service",CERTOPS_JOB_OPERATION_INVALID);
   if (operation === "revoke-from-issuer" &&
       (options.allowIssuerRevocation !== true || !options.client || !options.requestedByUserId ||
@@ -2410,6 +2425,14 @@ async function createCertificateJob(options) {
     if (match.rows.length !== 1) throw serviceError("ACME store job is missing its durable owner binding", CERTOPS_JOB_INVALID);
   }
 
+  const queuesUnapprovedRenewal = operation === "renew" && subjectType === "managed_certificate" &&
+    mode === "real" && status === "pending";
+  if (queuesUnapprovedRenewal) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      JSON.stringify(["certops-renew", workspaceId, subjectId.toLowerCase()]),
+    ]);
+  }
+
   // Idempotent replays must not be rejected by the per-CA cap: a retry of an
   // already-created renew job is not a new capacity reservation.
   if (idempotencyKey) {
@@ -2463,6 +2486,20 @@ async function createCertificateJob(options) {
     }
     if (["revoked", "decommissioned"].includes(identity?.lifecycle_status)) {
       throw serviceError("Certificate lifecycle blocks this operation", "CERTOPS_CERTIFICATE_RETIRED");
+    }
+  }
+
+  if (queuesUnapprovedRenewal) {
+    const active = await findActiveJobForSubject({
+      client: db, workspaceId, subjectType, subjectId, operation: "renew", realOnly: true,
+    });
+    if (active) {
+      const error = serviceError(
+        "A renewal is already in progress for this certificate",
+        CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+      );
+      error.jobId = active.id;
+      throw error;
     }
   }
 
@@ -2719,7 +2756,7 @@ async function findActiveJobForSubject(options) {
   const conditions = [
     "workspace_id = $1",
     "subject_type = $2",
-    "subject_id = $3",
+    subjectType === "managed_certificate" ? "lower(subject_id) = lower($3)" : "subject_id = $3",
     "status = ANY($4)",
   ];
 
@@ -2732,6 +2769,14 @@ async function findActiveJobForSubject(options) {
     );
     params.push(operation);
     conditions.push(`operation = $${params.length}`);
+  }
+  if (options.realOnly) conditions.push("COALESCE(mode, 'real') = 'real'");
+  if (options.ignoreExpiredOperatorApprovals) {
+    conditions.push(`NOT (status = 'pending_approval' AND EXISTS (
+      SELECT 1 FROM operator_action_requests r
+       WHERE r.workspace_id = certificate_jobs.workspace_id AND r.job_id = certificate_jobs.id
+         AND r.state_override IS NULL AND r.approval_expires_at <= NOW()
+    ))`);
   }
 
   const result = await db.query(
@@ -3157,6 +3202,7 @@ async function listCertificateJobLog(options) {
 }
 
 module.exports = {
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
   AUTOMATION_REQUEST_CREATORS,
   automationRequestOrigin,
   CERTOPS_JOB_INVALID,

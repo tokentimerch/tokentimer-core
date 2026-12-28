@@ -960,6 +960,11 @@ function handleCertOpsError(res, err) {
     });
   }
 
+  if (err?.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS") {
+    return res.status(409).json({
+      error: err.message, code: err.code, jobId: err.jobId,
+    });
+  }
   if (err?.code === CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED || err?.code === "CERTOPS_ENROLLMENT_OPEN") {
     return res.status(409).json({
       error: err.message || "Per-CA renewal capacity exceeded",
@@ -1424,6 +1429,7 @@ function bulkRenewCertificatesHandler({
             ok: false,
             errorCode: err.code,
             message: err.message || "CertOps job creation failed",
+            ...(err.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" && err.jobId ? { jobId: err.jobId } : {}),
           });
           continue;
         }

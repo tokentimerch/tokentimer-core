@@ -174,6 +174,22 @@ describe("API client", () => {
     }
   });
 
+  it("reports the active renewal reference only when it is an identifier", async () => {
+    const client = createApiClient(config());
+    const jobId = "155f6d5b-f1f9-47d0-a552-51c36a519e1c";
+    for (const value of [jobId, SENTINEL]) {
+      respond = json(409, { code: "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS", jobId: value, error: SENTINEL });
+      await assert.rejects(client.post("/api/v1/operator/renewals/requests", {}), error => {
+        assert.equal(error.code, "MCP_CONFLICT");
+        assert.equal(error.reason, "renewal_in_progress");
+        assert.equal(error.retryable, false);
+        assert.equal(error.message.includes(jobId), value === jobId);
+        assert.equal(error.message.includes(SENTINEL), false);
+        return true;
+      });
+    }
+  });
+
   it("uses action-neutral messages for plan and frozen-workspace refusals", async () => {
     const client = createApiClient(config());
     for (const [status, upstreamCode, route, message, reason] of [

@@ -427,8 +427,13 @@ is no longer valid.
 
 With **Job approval** on, another manager or admin must approve a renewal
 requested with an automation token. The token creator cannot approve it.
-With the setting off, new token renewals queue immediately. A token renewal
-already waiting for approval still requires independent review.
+Turning approval off keeps pending reviews in place. A new renewal can
+queue immediately. If one is already active, check its job ID when shown.
+You can cancel a renewal queued without approval only before an agent takes it.
+
+A preview blocks known conflicts, including an unresolved publication. If no
+eligible agent is available, you can still submit and the job may wait in
+the queue. TokenTimer checks the conditions again when you submit.
 
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
