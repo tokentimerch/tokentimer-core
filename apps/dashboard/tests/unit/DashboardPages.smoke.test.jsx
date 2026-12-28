@@ -1119,15 +1119,6 @@ describe('Dashboard page smoke tests', () => {
       await expectMessageOnPage(reason);
     });
 
-    it('uses the shared expiry handler on deletion', async () => {
-      apiDeleteMock.mockRejectedValueOnce(expired);
-      renderAccount();
-      await confirmDeletion();
-      await expectMessageOnPage(expiryMessage);
-      expect(handleApiError).toHaveBeenCalledWith(expired);
-      expect(screen.queryByText('Not authenticated')).toBeNull();
-    });
-
     it('keeps the confirmation visible while a deletion is pending', async () => {
       let finish;
       apiDeleteMock.mockReturnValueOnce(
@@ -1144,6 +1135,15 @@ describe('Dashboard page smoke tests', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       finish({ response: { status: 500, data: {} } });
       await expectMessageOnPage('Failed to delete account. Please try again.');
+    });
+
+    it('uses the shared expiry handler on deletion', async () => {
+      apiDeleteMock.mockRejectedValueOnce(expired);
+      renderAccount();
+      await confirmDeletion();
+      await expectMessageOnPage(expiryMessage);
+      expect(handleApiError).toHaveBeenCalledWith(expired);
+      expect(screen.queryByText('Not authenticated')).toBeNull();
     });
 
     it('uses the same expiry handler for a data export', async () => {
