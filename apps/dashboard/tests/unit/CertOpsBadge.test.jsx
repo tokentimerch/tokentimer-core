@@ -73,6 +73,20 @@ describe('Certificate badge semantics', () => {
     }
   });
 
+  it.each(['green', 'orange'])(
+    'uses the accessible solid action background on light %s notifications',
+    colorScheme => {
+      const { solid } = theme.components.Alert.variants;
+      const button = theme.components.Button.variants.solid({ colorScheme });
+      expect(solid({ colorScheme, colorMode: 'light' }).container.bg).toBe(
+        button.bg
+      );
+      expect(solid({ colorScheme, colorMode: 'dark' }).container.bg).not.toBe(
+        button.bg
+      );
+    }
+  );
+
   it('gives ordinary website badges and CertOps badges the same readable sizing', () => {
     render(
       <ChakraProvider

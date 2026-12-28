@@ -93,6 +93,23 @@ function renderMonitor(overrides, props, session = null) {
   );
 }
 
+it('restores horizontal scroll and keyboard focus after a manual check', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  const check = await screen.findByRole('button', { name: 'Check now' });
+  check.closest('table').parentElement.scrollLeft = 170;
+  postRequest.mockResolvedValueOnce({
+    data: { status: 'healthy', responseMs: 84 },
+  });
+  check.focus();
+  fireEvent.click(check, { detail: 0 });
+  await waitFor(() => {
+    const restored = screen.getByRole('button', { name: 'Check now' });
+    expect(restored).toHaveFocus();
+    expect(restored.closest('table').parentElement.scrollLeft).toBe(170);
+  });
+});
+
 it('exposes the active endpoint sort and its direction to the keyboard', async () => {
   breakpoint.mockReturnValue(true);
   renderMonitor();

@@ -772,6 +772,10 @@ const components = {
   Badge: dashboardBadgeTheme,
   Alert: {
     variants: {
+      solid: ({ colorMode, colorScheme }) =>
+        colorMode === 'light' && ['green', 'orange'].includes(colorScheme)
+          ? { container: { bg: `${colorScheme}.700` } }
+          : {},
       info: {
         container: {
           bg: 'blue.50',

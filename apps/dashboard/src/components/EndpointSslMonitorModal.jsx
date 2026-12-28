@@ -239,6 +239,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const [addingDomain, setAddingDomain] = useState(false);
   const [domains, setDomains] = useState([]);
   const lastCheckNotice = useRef(null);
+  const monitorTableRef = useRef(null);
   const { close: closeToast } = useToast();
   const [domainsLoading, setDomainsLoading] = useState(false);
   const [checkingDomain, setCheckingDomain] = useState(null);
@@ -506,6 +507,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       '[data-endpoint-ssl-modal-body="true"]'
     );
     const previousScrollTop = modalBody?.scrollTop;
+    const previousScrollLeft = monitorTableRef.current?.scrollLeft;
     try {
       setCheckingDomain(domainId);
       const res = await apiClient.post(
@@ -533,6 +535,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       if (modalBody && typeof previousScrollTop === 'number') {
         window.requestAnimationFrame(() => {
           modalBody.scrollTop = previousScrollTop;
+          if (monitorTableRef.current && previousScrollLeft != null) {
+            monitorTableRef.current.scrollLeft = previousScrollLeft;
+          }
           if (fromKeyboard && modalBody.isConnected) {
             const buttons = modalBody.querySelectorAll('[data-check-monitor]');
             Array.from(buttons)
@@ -1266,6 +1271,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                         border='1px solid'
                         borderColor={border}
                         overflow='auto'
+                        ref={monitorTableRef}
                       >
                         <Table size='sm' variant='simple'>
                           <Thead>
@@ -1306,7 +1312,10 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     >
                                       {domainFormatUrl(d.url)}
                                     </Text>
-                                    <Tooltip label='Open in browser'>
+                                    <Tooltip
+                                      label='Open in browser'
+                                      closeOnScroll
+                                    >
                                       <IconButton
                                         as='a'
                                         href={d.url}
@@ -1332,6 +1341,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     {!d.outbound_policy_blocked &&
                                       (d.last_health_status ? (
                                         <Tooltip
+                                          closeOnScroll
                                           hasArrow
                                           placement='top'
                                           label={
@@ -1377,6 +1387,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                 </Td>
                                 <Td>
                                   <Tooltip
+                                    closeOnScroll
                                     hasArrow
                                     placement='top'
                                     label={`Alert sent after ${d.alert_after_failures || 2} consecutive failures`}
@@ -1394,6 +1405,8 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                 <Td textAlign='right'>
                                   <HStack spacing={1} justify='flex-end'>
                                     <Tooltip
+                                      closeOnScroll
+                                      placement='top-end'
                                       label={
                                         isManualCheckBlocked(d)
                                           ? undefined
@@ -1417,7 +1430,11 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                         isDisabled={isManualCheckBlocked(d)}
                                       />
                                     </Tooltip>
-                                    <Tooltip label='Delete endpoint monitor'>
+                                    <Tooltip
+                                      label='Delete endpoint monitor'
+                                      placement='top-end'
+                                      closeOnScroll
+                                    >
                                       <IconButton
                                         size='xs'
                                         icon={<FiTrash2 />}
