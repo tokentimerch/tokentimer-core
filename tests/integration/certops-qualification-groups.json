@@ -201,6 +201,10 @@
       {
         "file": "certops-agent-unmanaged-observations.test.js",
         "names": [
+          "updates the public label of a quota-retained observation without enrolling it",
+          "refreshes a retired certificate's generated label without restarting its management",
+          "refreshes only generated fields of the same asset after its certificate renews",
+          "preserves operator notes and assets that share their source or belong to a user",
           "retains a versioned topology attestation only on the current compatible IIS observation",
           "retains two locations and evidence without tokens or management, fences replays, and later enrolls the same identity",
           "retains unmanaged service bindings, blocks decommission, and preserves revoked lifecycle on rediscovery",
