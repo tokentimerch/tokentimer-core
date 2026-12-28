@@ -25,17 +25,21 @@ const { assertCurrentAgentCredential } = require("./agentCredentialFence");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 const { normalizePublicObject } = require("./jobs");
 const {
+  distinguishedNameAttribute,
   parsePublicCertificateMaterial,
   parseSubjectAltNames,
 } = require("./parser");
 const { normalizeObservedRevocation } = require("./observedRevocation");
-const { retainObservedRevocationOnUnverifiedGoodSql } = require("./certificateSecurity");
+const { withoutRevocationDiagnostics } = require("./observedRevocationDiagnostics");
+const { retainObservedRevocationOnUnverifiedGoodSql, retainedRevocationWithLatestPolicySql } = require("./certificateSecurity");
 const {
   upsertManagedCertificateByMonitorSource,
   upsertAgentFilesystemTarget,
   upsertAgentFilesystemInstance,
   ensureManagedCertificateToken,
   findManagedCertificateBySourceRef,
+  refreshDiscoveryIdentityLabel,
+  refreshDiscoveryTokenLabel,
   findManagedCertificateByDeployedPath,
   acquireManagedCertificateImportLock,
 } = require("./inventory");
@@ -659,25 +663,21 @@ function targetSourceRefFor(observation) {
  * its own subject rather than the discovering host.
  */
 function commonNameFromSubject(subject) {
-  const text = typeof subject === "string" ? subject.trim() : "";
-  if (!text) return null;
-  const match = text.match(/(?:^|\n|,\s*)CN\s*=\s*([^,\n]+)/i);
-  return match?.[1]?.trim() || null;
+  return distinguishedNameAttribute(subject, "CN");
 }
 
 function certificateFor(observation) {
   const publicCertificate = observation.publicCertificate || {};
+  const certificateName =
+    commonNameFromSubject(publicCertificate.subject) || publicCertificate.subjectAltNames?.[0];
   return {
     certificatePem: publicCertificate.certificatePem || null,
-    // Preserve the certificate's own subject CN, then use its first SAN;
-    // the discovery host/file path are last-resort fallbacks only for a
-    // certificate that reports neither, not the certificate's identity.
+    // The display name also appears on the linked asset. Use certificate facts only.
     commonName:
-      commonNameFromSubject(publicCertificate.subject) ||
-      publicCertificate.subjectAltNames?.[0] ||
-      observation.targetHost ||
-      observation.filePath ||
-      observation.locationSlot,
+      certificateName ||
+      distinguishedNameAttribute(publicCertificate.subject, "O") ||
+      `Certificate ${observation.fingerprintSha256.slice(0, 12)}`,
+    commonNameIsDisplayLabel: !certificateName,
     fingerprintSha256: observation.fingerprintSha256,
     issuer: publicCertificate.issuer || null,
     notAfter: publicCertificate.notAfter || null,
@@ -740,8 +740,7 @@ async function upsertInventoryForObservation(client, observation) {
     ]);
   }
   const isFilesystem = observation.locationKind === "filesystem";
-  const displayName =
-    certificate.commonName || observation.filePath || observation.locationSlot;
+  const displayName = certificate.commonName;
 
   // Filesystem-discovered certificates have no pre-existing "linked token"
   // the way endpoint/domain monitors do (monitorBridge.js's "Token first"
@@ -785,15 +784,17 @@ async function upsertInventoryForObservation(client, observation) {
   // target and instance and must not rewrite the issue's custody or identity.
   let managedCertificate = issuedCertificate;
   if (!managedCertificate) {
+    const tokenNotesSourceLabel = isFilesystem
+      ? "agent filesystem discovery"
+      : "agent Windows discovery";
     const tokenId = await ensureManagedCertificateToken(
       client,
       certificate,
       {
         workspaceId: observation.workspaceId,
         name: displayName,
-        tokenNotesSourceLabel: isFilesystem
-          ? "agent filesystem discovery"
-          : "agent Windows discovery",
+        tokenNotesSourceLabel,
+        contactGroupsFromAgentRowId: observation.agentRowId,
       },
       existingManagedCertificate,
     );
@@ -852,6 +853,24 @@ async function upsertInventoryForObservation(client, observation) {
       },
       0,
     );
+
+    const previous = existingManagedCertificate;
+    const host = observation.targetHost;
+    if (
+      previous?.discovery_observed_host === host &&
+      certificate.commonNameIsDisplayLabel && displayName !== host &&
+      !previous.subject_alt_names?.length && !commonNameFromSubject(previous.subject) &&
+      managedCertificate?.id === previous.id &&
+      managedCertificate.tokenId === previous.token_id &&
+      managedCertificate.source === observation.source &&
+      managedCertificate.fingerprintSha256 === observation.fingerprintSha256 &&
+      managedCertificate.commonName === displayName
+    ) {
+      if (previous.fingerprint_sha256 === observation.fingerprintSha256) {
+        await refreshDiscoveryIdentityLabel(client, observation, displayName);
+      }
+      await refreshDiscoveryTokenLabel(client, managedCertificate, host, tokenNotesSourceLabel);
+    }
   }
 
   const target = await upsertTargetForObservation(client, observation);
@@ -954,6 +973,9 @@ async function retainUnmanagedObservation(client, observation) {
     [observation.workspaceId, observation.fingerprintSha256,
       certificate.commonName, certificate.issuer, certificate.notAfter],
   );
+  if (certificate.commonNameIsDisplayLabel && certificate.commonName !== observation.targetHost) {
+    await refreshDiscoveryIdentityLabel(client, observation, certificate.commonName);
+  }
   // These public facts belong to the fingerprint even without enrollment.
   // Never overwrite a retained token or another source's history snapshot.
   await client.query(
@@ -984,7 +1006,10 @@ async function retainUnmanagedObservation(client, observation) {
            "certops_slot_observations.observed_revocation",
            "EXCLUDED.observed_revocation",
          )}
-           THEN certops_slot_observations.observed_revocation
+           THEN ${retainedRevocationWithLatestPolicySql(
+             "certops_slot_observations.observed_revocation",
+             "EXCLUDED.observed_revocation",
+           )}
          WHEN (
             ( certops_slot_observations.observed_revocation ? 'revision' AND EXCLUDED.observed_revocation ? 'revision'
               AND (certops_slot_observations.observed_revocation->>'revision')::numeric >= (EXCLUDED.observed_revocation->>'revision')::numeric
@@ -1063,7 +1088,7 @@ async function persistOneObservation(client, observation) {
   delete clientMetadata.certificatePem;
 
   const metadata = {
-    ...clientMetadata,
+    ...withoutRevocationDiagnostics(clientMetadata),
     // Security-relevant invariant: server-owned fields win.
     agentId: observation.agentId,
     summary: observation.summary,

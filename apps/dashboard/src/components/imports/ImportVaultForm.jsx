@@ -94,6 +94,9 @@ function getVaultItemDetails(item) {
       value: `${item.mount || ''}${item.path || ''}`,
     });
   }
+  if (typeof item.secret_key === 'string' && item.secret_key) {
+    details.push({ label: 'Field', value: item.secret_key, minWidth: '9rem' });
+  }
   if (item.issuer) {
     details.push({ label: 'Issuer', value: item.issuer });
   }
@@ -450,7 +453,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           'Vault metadata scan could not be confirmed. Check the server version or try again.'
         );
       }
-      const items = Array.isArray(res?.items) ? res.items : [];
+      const scanned = Array.isArray(res?.items) ? res.items : [];
+      const duplicates = new Set();
+      const unresolved = [];
+      const items = scanned.map(({ alreadyTracked, ...item }, index) => {
+        if (alreadyTracked === true) duplicates.add(index);
+        else if (alreadyTracked !== false) unresolved.push(index);
+        return item;
+      });
       setVaultItems(items);
       setSummary(Array.isArray(res?.summary) ? res.summary : []);
       setFilterSummary(res?.filterSummary || null);
@@ -460,9 +470,14 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         if (refreshIntegrationQuota) await refreshIntegrationQuota();
       }
 
-      const dups = await checkDuplicatesForItems(items, workspaceId);
+      // Name and location can match both a literal path and a certificate field.
+      const matches = await checkDuplicatesForItems(
+        unresolved.map(i => items[i]),
+        workspaceId
+      );
       if (!isScanCurrent(scanTicket)) return;
-      setVaultDuplicates(dups);
+      matches.forEach(i => duplicates.add(unresolved[i]));
+      setVaultDuplicates(duplicates);
       setPreviewReady(true);
       completeScanVerification(scanTicket);
     } catch (e) {
@@ -618,7 +633,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
       </Box>
       <VStack align='stretch' spacing={3}>
         <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-          <Box minW='280px'>
+          <Box minW={{ base: 'full', sm: '280px' }}>
             <Text fontSize='sm' mb={1}>
               {providerLabel} Address
             </Text>
@@ -640,7 +655,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               }}
             />
           </Box>
-          <Box minW='220px'>
+          <Box minW={{ base: 'full', sm: '220px' }}>
             <Text fontSize='sm' mb={1}>
               Authentication
             </Text>
@@ -651,7 +666,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
               </HStack>
             </RadioGroup>
           </Box>
-          <Box minW='240px'>
+          <Box minW={{ base: 'full', sm: '240px' }}>
             <Text fontSize='sm' mb={1}>
               Namespace (optional)
             </Text>
@@ -665,7 +680,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Box>
         </HStack>
         {authMode === 'token' ? (
-          <Box minW='320px'>
+          <Box minW={{ base: 'full', sm: '320px' }}>
             <Text fontSize='sm' mb={1}>
               Token
             </Text>
@@ -691,7 +706,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
           </Box>
         ) : (
           <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-            <Box minW='240px'>
+            <Box minW={{ base: 'full', sm: '240px' }}>
               <Text fontSize='sm' mb={1}>
                 Role ID
               </Text>
@@ -701,7 +716,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 onChange={e => setVaultRoleId(e.target.value)}
               />
             </Box>
-            <Box minW='240px'>
+            <Box minW={{ base: 'full', sm: '240px' }}>
               <Text fontSize='sm' mb={1}>
                 Secret ID
               </Text>

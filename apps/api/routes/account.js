@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { pool } = require("../db/database");
 const { logger } = require("../utils/logger");
 const { requireAuth } = require("../middleware/auth");
@@ -12,8 +13,42 @@ const {
   lockSystemAdminMutation,
 } = require("../services/systemAdmin");
 const { deleteWorkspaces } = require("../services/workspaceDeletion");
+const { disableAutomaticOwnerContacts } = require("../services/workspace");
+const { writeAudit } = require("../services/audit");
+const { revokeConnection } = require("../services/operator/connections");
 
 const router = require("express").Router();
+
+function matchesConfirmedWorkspaces(value, workspaces) {
+  const ids = Array.isArray(value) ? value : [value];
+  if (!workspaces.length || ids.length !== workspaces.length) return false;
+  const confirmed = new Set(ids);
+  return confirmed.size === ids.length && workspaces.every(({ id }) => confirmed.has(id));
+}
+
+async function deleteAccountWorkspaces(client, userId, workspaces) {
+  if (workspaces.length === 0) return;
+  const ids = workspaces.map(({ id }) => id);
+  await deleteWorkspaces(client, ids);
+  // The existing helper returns a count. Check the selected, locked rows so the
+  // audit describes each workspace the transaction actually deleted.
+  const remaining = await client.query(
+    "SELECT id FROM workspaces WHERE id = ANY($1::uuid[])",
+    [ids],
+  );
+  const remainingIds = new Set(remaining.rows.map(({ id }) => id));
+  for (const { id, name } of workspaces) {
+    if (remainingIds.has(id)) continue;
+    await writeAudit({
+      client,
+      subjectUserId: userId,
+      action: "WORKSPACE_DELETED",
+      targetType: "workspace",
+      // Keep the system audit event after the workspace is gone.
+      metadata: { workspaceId: id, name, reason: "account_deleted" },
+    });
+  }
+}
 
 router.delete(
   "/api/account",
@@ -59,39 +94,45 @@ router.delete(
           );
           return res.status(409).json({
             error:
-              "You are the last system administrator. Grant system admin to another user before deleting your account.",
+              "You are the last system administrator. In Workspaces → Members → System admin, grant another active user access before deleting your account.",
             code: "LAST_SYSTEM_ADMIN",
           });
         }
       }
 
-      // Remove sessions where passport.user equals this userId
-      await client.query(
-        "DELETE FROM session WHERE sess->'passport'->>'user' = $1",
-        [userId.toString()],
-      );
-
-      // Determine if user requested forced deletion (with workspace wipe)
-      const forceParam = String(req.query?.force || "").toLowerCase();
-      const forceDeleteWorkspaces =
-        forceParam === "1" || forceParam === "true" || forceParam === "yes";
-
-      // Block new members until the end of the transaction: the checks below
-      // decide which workspaces are deleted.
-      await client.query(
+      // Lock parents before the grants and connections that workspace deletion
+      // cascades to. Include accounts that no longer have a membership.
+      const lockedWorkspaces = await client.query(
         `SELECT w.id
            FROM workspaces w
           WHERE w.created_by = $1
              OR EXISTS (
                SELECT 1 FROM workspace_memberships m
-                WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role = 'admin'
+                WHERE m.workspace_id = w.id AND m.user_id = $1
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_connections c
+                WHERE c.workspace_id = w.id AND c.user_id = $1 AND c.status = 'active'
+             )
+             OR EXISTS (
+               SELECT 1 FROM operator_enrollment_grants g
+                WHERE g.workspace_id = w.id AND g.user_id = $1 AND g.status = 'pending'
              )
           ORDER BY w.id
             FOR UPDATE OF w`,
         [userId],
       );
 
-      // Check for any workspaces where this user is the sole admin and there are other members
+      // Parent locks block new memberships. Keep existing roles stable until
+      // confirmation has been checked and the deletion has committed.
+      await client.query(
+        `SELECT workspace_id FROM workspace_memberships
+          WHERE workspace_id = ANY($1::uuid[])
+          ORDER BY workspace_id, user_id FOR UPDATE`,
+        [lockedWorkspaces.rows.map(({ id }) => id)],
+      );
+
+      // Read the complete deletion set under the locks, before revoking access.
       const soleAdmin = await client.query(
         `SELECT w.id, w.name
          FROM workspaces w
@@ -105,34 +146,12 @@ router.delete(
           AND NOT EXISTS (
             SELECT 1 FROM workspace_memberships wm2
              WHERE wm2.workspace_id = w.id AND wm2.role = 'admin' AND wm2.user_id <> $1
-          )`,
+          )
+         ORDER BY w.id`,
         [userId],
       );
-      if (soleAdmin.rowCount > 0) {
-        if (forceDeleteWorkspaces) {
-          const ids = (soleAdmin.rows || []).map((r) => r.id).filter(Boolean);
-          if (ids.length > 0) {
-            await deleteWorkspaces(client, ids);
-          }
-        } else {
-          await client.query("ROLLBACK");
-          logger.warn(
-            "Account deletion blocked: user is sole admin of workspaces",
-            { userId, workspaces: soleAdmin.rows },
-          );
-          return res.status(409).json({
-            error:
-              "You are the only admin of one or more workspaces. Transfer admin or delete the workspace(s) first.",
-            code: "ONLY_ADMIN",
-            workspaces: soleAdmin.rows, // [{ id, name }]
-          });
-        }
-      }
-
-      // Delete the workspaces this user created and is the only member of.
-      // A creator may have no membership, so the remaining member can be someone else.
       const ownedSolo = await client.query(
-        `SELECT w.id
+        `SELECT w.id, w.name
            FROM workspaces w
           WHERE w.created_by = $1
             AND EXISTS (
@@ -142,13 +161,105 @@ router.delete(
             AND NOT EXISTS (
               SELECT 1 FROM workspace_memberships m
                WHERE m.workspace_id = w.id AND m.user_id <> $1
-            )`,
+            )
+         ORDER BY w.id`,
         [userId],
       );
-      await deleteWorkspaces(
-        client,
-        ownedSolo.rows.map((r) => r.id),
+      // Matching IDs alone cannot detect a rename or a new personal workspace.
+      const workspaceConfirmation = crypto
+        .createHash("sha256")
+        .update(JSON.stringify([userId, soleAdmin.rows, ownedSolo.rows.map(({ id }) => id)]))
+        .digest("hex");
+      const force = req.query?.force;
+      const forceParam = typeof force === "string" ? force.toLowerCase() : "";
+      const confirmed = ["1", "true", "yes"].includes(forceParam);
+      const hasConfirmation =
+        (force !== undefined && !["0", "false", "no"].includes(forceParam)) ||
+        req.query?.confirmed_workspace_id !== undefined ||
+        req.query?.workspace_confirmation !== undefined;
+      if (hasConfirmation) {
+        if (
+          !confirmed ||
+          req.query?.workspace_confirmation !== workspaceConfirmation ||
+          !matchesConfirmedWorkspaces(req.query?.confirmed_workspace_id, soleAdmin.rows)
+        ) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            error:
+              "Workspace confirmation is missing or out of date. Start account deletion again to review the current list.",
+            code: "WORKSPACE_CONFIRMATION_CHANGED",
+            workspaces: soleAdmin.rows,
+          });
+        }
+      } else if (soleAdmin.rowCount > 0) {
+        await client.query("ROLLBACK");
+        logger.warn(
+          "Account deletion blocked: user is sole admin of workspaces",
+          { userId, workspaces: soleAdmin.rows },
+        );
+        return res.status(409).json({
+          error:
+            "You are the only admin of one or more workspaces. Cancel account deletion to keep the listed workspaces.",
+          code: "ONLY_ADMIN",
+          workspace_confirmation: workspaceConfirmation,
+          workspaces: soleAdmin.rows,
+        });
+      }
+
+      // Settle pending enrollments before collecting active connections. A
+      // concurrent redemption that finishes first must be included below.
+      const grants = await client.query(
+        `UPDATE operator_enrollment_grants
+            SET status = 'revoked', revoked_at = NOW(), revoked_by = $1, updated_at = NOW()
+          WHERE user_id = $1 AND status = 'pending'
+          RETURNING id, workspace_id, expires_at > NOW() AS was_valid`,
+        [userId],
       );
+      for (const grant of grants.rows) {
+        if (!grant.was_valid) continue;
+        await writeAudit({
+          client,
+          subjectUserId: userId,
+          action: "OPERATOR_ENROLLMENT_REVOKED",
+          targetType: "operator_enrollment",
+          workspaceId: grant.workspace_id,
+          metadata: { enrollment_id: grant.id, reason: "account_deleted" },
+        });
+      }
+
+      // Revocation cancels unclaimed jobs in the account transaction.
+      const connections = await client.query(
+        `SELECT id, workspace_id FROM operator_connections
+          WHERE user_id = $1 AND status = 'active' ORDER BY workspace_id, id`,
+        [userId],
+      );
+      for (const connection of connections.rows) {
+        const result = await revokeConnection({
+          client,
+          workspaceId: connection.workspace_id,
+          connectionId: connection.id,
+          revokedBy: userId,
+        });
+        if (result.revokedNow) {
+          await writeAudit({
+            client,
+            subjectUserId: userId,
+            action: "OPERATOR_CONNECTION_REVOKED",
+            targetType: "operator_connection",
+            workspaceId: connection.workspace_id,
+            metadata: { connection_id: connection.id, reason: "account_deleted" },
+          });
+        }
+      }
+
+      // Remove sessions where passport.user equals this userId
+      await client.query(
+        "DELETE FROM session WHERE sess->'passport'->>'user' = $1",
+        [userId.toString()],
+      );
+
+      await deleteAccountWorkspaces(client, userId, soleAdmin.rows);
+      await deleteAccountWorkspaces(client, userId, ownedSolo.rows);
 
       // Transfer ownership of remaining workspaces created by this user to their admin (if present).
       // Never pick a manager or viewer: a creator can hold implicit admin access.
@@ -170,12 +281,8 @@ router.delete(
         "SELECT id FROM workspaces WHERE created_by = $1 ORDER BY id",
         [userId],
       );
-      if (withoutAdmin.rowCount > 0) {
-        logger.warn("Account deletion leaves workspaces without an admin", {
-          userId,
-          workspaceIds: withoutAdmin.rows.map((r) => r.id),
-        });
-      }
+
+      await disableAutomaticOwnerContacts(client, { userId, email: lockedUser.email });
 
       const anonEmail = `deleted+${userId}@example.invalid`;
       const dummyHash = await bcrypt.hash(
@@ -219,13 +326,41 @@ router.delete(
       );
       // section_memberships legacy table removed - no action needed
 
-      // Delete alert artifacts owned by this user
-      await client.query("DELETE FROM alert_delivery_log WHERE user_id = $1", [
-        userId,
-      ]);
-      await client.query("DELETE FROM alert_queue WHERE user_id = $1", [
-        userId,
-      ]);
+      // A queue entry belongs to its token or agent. Deleting a workspace cascades
+      // to those entries. Retain sent keys and pending attempts for surviving ones.
+      await client.query(
+        `UPDATE alert_queue q
+            SET user_id = w.created_by
+           FROM workspaces w
+          WHERE q.user_id = $1 AND w.created_by <> $1
+            AND w.id = COALESCE(
+              (SELECT workspace_id FROM tokens WHERE id = q.token_id),
+              (SELECT workspace_id FROM certops_agents WHERE id = q.certops_agent_id)
+            )`,
+        [userId],
+      );
+
+      // Delivery history can outlive both the queue and the asset. Keep the
+      // original workspace attribution, but bill the current owner of a live asset.
+      await client.query(
+        `WITH retained AS (
+           SELECT d.id, w.created_by
+             FROM alert_delivery_log d
+             LEFT JOIN alert_queue q ON q.id = d.alert_queue_id
+             LEFT JOIN tokens t ON t.id = COALESCE(d.token_id, q.token_id)
+             LEFT JOIN certops_agents a ON a.id = q.certops_agent_id
+             JOIN workspaces w ON w.id = COALESCE(t.workspace_id, a.workspace_id, d.workspace_id)
+            WHERE d.user_id = $1
+         ), reassigned AS (
+           UPDATE alert_delivery_log d
+              SET user_id = r.created_by
+             FROM retained r
+            WHERE d.id = r.id AND d.user_id = $1 AND r.created_by <> $1
+         )
+         DELETE FROM alert_delivery_log d
+          WHERE d.user_id = $1 AND NOT EXISTS (SELECT 1 FROM retained r WHERE r.id = d.id)`,
+        [userId],
+      );
 
       // Remove the remaining references to this user. Do not catch an error here:
       // PostgreSQL cancels the whole transaction after a failed statement.
@@ -242,6 +377,13 @@ router.delete(
       const commit = await client.query("COMMIT");
       if (commit.command !== "COMMIT") {
         throw new Error("Account deletion was rolled back");
+      }
+
+      if (withoutAdmin.rowCount > 0) {
+        logger.warn("Account deletion leaves workspaces without an admin", {
+          userId,
+          workspaceIds: withoutAdmin.rows.map((r) => r.id),
+        });
       }
 
       res.clearCookie(

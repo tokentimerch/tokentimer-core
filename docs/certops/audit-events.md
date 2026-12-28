@@ -2,9 +2,10 @@
 
 UUID subjects are stored in metadata because the audit target ID is an
 integer. Human actions identify their actor. Machine events can identify an
-agent or API token in metadata. These details are available in the Audit feed
-and CSV/JSON export. See [Audit event catalog](../audit-events.md) for other
-TokenTimer actions.
+agent or API token in metadata. Workspace viewers see the action and public
+details. Agent locations and machine token names, prefixes and scopes require
+Manager or Owner access. See [Audit event catalog](../audit-events.md) for
+personal history and exports.
 
 - `CERTOPS_ISSUER_CREATED`: `{ issuerId, issuerName, kind }` records issuer creation.
 - `CERTOPS_ISSUER_PREFLIGHT_DISPATCHED`: `{ issuerId, issuerName, caConfig, template, jobId, agentId }` records a CA preflight requested manually or by the renewal scheduler. Older events may contain only IDs.
@@ -14,7 +15,7 @@ TokenTimer actions.
 - `CERTOPS_ENROLLMENT_CANCELLED`: `{ enrollmentId }` records cancellation of an enrollment.
 - `CERTOPS_ENROLLMENT_ABANDONED`: `{ enrollmentId }` records abandonment of an enrollment.
 - `CERTOPS_AGENT_LOG_REJECTED`: `{ agentId, jobId, claimId, code }` records rejection of log material containing prohibited secrets. The rejected content is never recorded.
-- `CERTOPS_AGENT_ALERT_SETTINGS_UPDATED`: `{ agentId, downtimeAlertsEnabled, contactGroupId }` records changes to agent downtime alert delivery.
+- `CERTOPS_AGENT_ALERT_SETTINGS_UPDATED`: `{ agentId, downtimeAlertsEnabled, contactGroupId, contactGroupIds }` records downtime settings and all groups assigned to newly discovered certificates. Older events contain only the first group.
 - `CERTOPS_DIAGNOSTIC_AGENT_BOOTSTRAPPED`: `{ agentId, requestId, jobId, credentialPrefix, signingKeyId }` records diagnostic-agent bootstrap. Only the credential prefix is recorded.
 - `CERTOPS_RENEWAL_PROFILE_CREATED`: `{ profileId, profileName, issuerId, reference }` records AD CS renewal-profile creation.
 
@@ -40,7 +41,7 @@ included in the audit metadata.
 - **CERTOPS_CERTIFICATE_ISSUANCE_UNRECONCILED** metadata: `{ managedCertificateId, commonName, jobId, operation, claimId, agentId, reconciliationReason, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost }`.
 - **CERTOPS_CERTIFICATE_RENEWAL_UNRECONCILED** metadata: same shape as `CERTOPS_CERTIFICATE_ISSUANCE_UNRECONCILED` above.
 - **CERTOPS_CERTIFICATE_RETIRED** records `{ identityId, fingerprintSha256, status, reason, cancelledJobs, reconciliationMarkedJobs }`.
-- **CERTOPS_JOB_CREATED_MANUAL** metadata: `{ jobId, operation, subjectType, subjectId, source, via, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost }`.
+- **CERTOPS_JOB_CREATED_MANUAL** metadata: `{ jobId, operation, subjectType, subjectId, source, via, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost }`. For certificate issuance requested by an assistant, `connection_id` identifies the assistant connection and `request_id` identifies the request.
 - **CERTOPS_JOB_CREATED_AUTOMATIC** metadata: `{ jobId, operation, mode, subjectType, subjectId, commonName, notAfter, profileId, enrollmentId, issuerId, source, trigger, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost }`. An automatic ACME retry adds `{ retryAttempt, previousJobId }`.
 - **CERTOPS_JOB_FAILED** metadata: `{ jobId, operation, jobStatus, source, mode, agentId, claimId, errorCode, errorMessage, subjectType, subjectId, needsOperatorReconciliation, reconciliationReason, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost }`. Trust jobs can include `{ outcome, mutationPerformed, failureCategory, observedFingerprintBefore, observedFingerprintAfter, provenance }`.
 - **CERTOPS_ACME_STORE_RECOVERY_RECONCILED** records the enrollment, original job and resolving job when a continuation verifies installation. Historical failed jobs retain their outcomes and stop requiring reconciliation.
@@ -58,7 +59,7 @@ included in the audit metadata.
 - **CERTOPS_TRUST_DISTRIBUTE_JOB_CREATED** / **CERTOPS_TRUST_REVOKE_JOB_CREATED** metadata: `{ jobId, trustAnchorId, anchorName, fingerprintSha256, agentId, store, host, owner, transitionGeneration }`.
 - **CERTOPS_TRUST_ANCHOR_DISTRIBUTED** / **CERTOPS_TRUST_ANCHOR_REVOKED** metadata: `{ jobId, trustAnchorId, installationId, store, host, owner, transitionState, provenance, agentId, outcome, mutationPerformed, failureCategory, observedFingerprintBefore, observedFingerprintAfter }`.
 - **CERTOPS_TRUST_REFERENCE_RELEASED** metadata: `{ trustAnchorId, anchorName, fingerprintSha256, agentId, store, host, owner, transitionGeneration, otherLiveReferences, provenance }`.
-- **CERTOPS_RENEWAL_PROFILE_DERIVED** metadata: `{ profileId, profileName, created, managedCertificateId, renewBeforeDays, acmeKind, commandRef, caEndpoint, certPath, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost, dnsProvider, dnsZone, keyAlgorithm, keySize }`.
+- **CERTOPS_RENEWAL_PROFILE_DERIVED** metadata: `{ profileId, profileName, created, managedCertificateId, renewBeforeDays, acmeKind, commandRef, caEndpoint, certPath, targetType, windowsStore, windowsBindingSite, windowsBindingPort, windowsBindingSniHost, dnsProvider, dnsZone, webrootRef, keyAlgorithm, keySize }`.
 - **CERTOPS_RENEWAL_PROFILE_DERIVATION_DECLINED** metadata: `{ managedCertificateId, commonName, jobId, operation, agentId, derivationReason, reconciliationReason, detail, targetType }`.
 - **CERTOPS_RENEWAL_PROFILE_UPDATED** metadata: `{ profileId, profileName, issuerId, issuerName, previousIssuerName, changes }`.
 - **CERTOPS_MANAGEMENT_STARTED** / **CERTOPS_MANAGEMENT_STOPPED** identify the certificate and management period; new events also include the certificate name, fingerprint, renewal profile ID and automatic-renewal setting when available. Older events may contain only IDs.
@@ -70,6 +71,8 @@ included in the audit metadata.
 - **CERTOPS_JOB_SOLO_CONFIRMED** records the confirming operator, the same job hashes, and `approvalAuthority: solo_confirmation`.
 - **CERTOPS_JOB_POLICY_AUTHORIZED** records an appliance deployment that needed no other approver because workspace **Job approval** was off. It contains the requester, the job hashes and `approvalAuthority: workspace_policy`.
 - **CERTOPS_JOB_APPROVAL_REJECTED** metadata: `{ jobId, status, reason }` (`reason` present only when the approver supplied one).
+- **CERTOPS_ISSUER_REVOCATION_RECONFIRMED** metadata: `{ jobId, certificateId, status }`. The requester confirmed a CA revocation again after a policy or permission change.
+- **CERTOPS_ISSUER_REVOCATION_VERIFIED** metadata: `{ jobId, fingerprintSha256, sourceJobId, checkedAt }`. Signed OCSP or CRL evidence confirmed the revocation of the original certificate; machine-initiated.
 - **CERTOPS_JOB_CANCELLED** records the operator, job ID, previous status, terminal status and whether host reconciliation is required.
 - **CERTOPS_WORKSPACE_APPROVAL_POLICY_ENABLED** / **CERTOPS_WORKSPACE_APPROVAL_POLICY_DISABLED** metadata: `{ workspaceId, previousRequireApprovalAlways, certOpsRequireApprovalAlways }`.
 - **CERTOPS_WORKSPACE_PAUSED** / **CERTOPS_WORKSPACE_RESUMED** metadata: `{ workspaceId, previousCertOpsPaused, certOpsPaused, certOpsEnabled, certOpsActive, reason }`.

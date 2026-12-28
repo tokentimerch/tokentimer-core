@@ -60,11 +60,39 @@ describe('AssetFilters search', () => {
     });
   });
 
+  it('exposes the selected status, category and section to keyboard users', async () => {
+    vi.useRealTimers();
+    renderFilters({
+      statusFilter: 'healthy',
+      statusFilterOptions: [
+        { value: 'all', label: 'All', count: 5 },
+        { value: 'healthy', label: 'Healthy', count: 4 },
+      ],
+      categoryFilterOptions: [
+        { value: 'certificate', label: 'Certificate', count: 3 },
+      ],
+      selectedCategories: ['certificate'],
+      sectionFilterOptions: [
+        { name: '__all__', label: 'All sections', count: 3 },
+      ],
+    });
+    expect(
+      screen.getByRole('button', { name: /^All/, pressed: false })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Sections/ }));
+    for (const name of [/^Healthy/, /^Certificate/, /^All sections/]) {
+      expect(
+        await screen.findByRole('button', { name, pressed: true })
+      ).toBeInTheDocument();
+    }
+  });
+
   it('keeps rapid typing local and commits one search update after the pause', () => {
     const props = renderFilters();
-    const input = screen.getByPlaceholderText(
-      'Search assets, domains, owners...'
-    );
+    const input = screen.getByRole('textbox', {
+      name: 'Search assets, domains, owners...',
+    });
+    expect(input).toHaveAttribute('placeholder', 'Search');
 
     for (const value of ['t', 'to', 'tok', 'toke', 'token']) {
       fireEvent.change(input, { target: { value } });

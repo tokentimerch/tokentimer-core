@@ -150,6 +150,8 @@ const ALL_ACTION_TYPES = [
   'CERTOPS_EVIDENCE_ACCEPTED',
   'CERTOPS_EXECUTOR_EVENT_ACCEPTED',
   'CERTOPS_GENERIC_SECRET_REDACTION_APPLIED',
+  'CERTOPS_ISSUER_REVOCATION_RECONFIRMED',
+  'CERTOPS_ISSUER_REVOCATION_VERIFIED',
   'CERTOPS_JOB_APPROVAL_GRANTED',
   'CERTOPS_JOB_SOLO_CONFIRMED',
   'CERTOPS_JOB_POLICY_AUTHORIZED',
@@ -310,7 +312,7 @@ function getAuthenticationLabels({ action, metadata = {} }) {
 
 /** Keep full action names readable within fixed-width cells and mobile cards. */
 function AuditActionBadge({ event }) {
-  const label = event.action || '';
+  const label = String(event.action || '');
   const { method, transport } = getAuthenticationLabels(event);
   return (
     <Box minW={0}>
@@ -326,7 +328,11 @@ function AuditActionBadge({ event }) {
           textAlign='left'
           title={label}
         >
-          {label}
+          {label
+            .split('_')
+            .flatMap((part, index) =>
+              index ? ['_', <wbr key={index} />, part] : [part]
+            )}
         </Badge>
       </Tooltip>
       {method && (
@@ -759,6 +765,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       const md = ev?.metadata || {};
       const parts = [];
       if (md.name) parts.push(`Name: ${md.name}`);
+      if (
+        ev.action === 'TOKEN_DELETED' &&
+        typeof md.reason === 'string' &&
+        md.reason
+      )
+        parts.push(`Reason: ${md.reason}`);
       if (md.token_name) parts.push(`Token: ${md.token_name}`);
       if (md.old_name && md.new_name)
         parts.push(`Renamed: ${md.old_name} -> ${md.new_name}`);
@@ -810,6 +822,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       const md = ev?.metadata || {};
       const parts = [];
       if (md.operation) parts.push(`Operation: ${md.operation}`);
+      if (Number.isInteger(md.retryAttempt) && md.retryAttempt > 0) {
+        parts.push(`Retry attempt: ${md.retryAttempt}`);
+        if (md.previousJobId) parts.push(`Previous job: ${md.previousJobId}`);
+      }
       if (md.mode) parts.push(`Mode: ${md.mode}`);
       if (md.subjectType) parts.push(`Subject: ${md.subjectType}`);
       if (md.subjectId) parts.push(`Subject ID: ${md.subjectId}`);
@@ -826,6 +842,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         )
       );
       parts.push(...formatWindowsTargetParts(md));
+      if (typeof md.connection_id === 'string' && md.connection_id)
+        parts.push(`Connection ID: ${md.connection_id}`);
+      if (typeof md.request_id === 'string' && md.request_id)
+        parts.push(`Request ID: ${md.request_id}`);
       return parts.length > 0 ? parts.join(' | ') : '';
     } catch (_) {
       return '';
@@ -1066,6 +1086,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       parts.push(...formatWindowsTargetParts(md));
       if (md.dnsProvider) parts.push(`DNS: ${md.dnsProvider}`);
       if (md.dnsZone) parts.push(`Zone: ${md.dnsZone}`);
+      if (md.webrootRef) parts.push(`HTTP-01 webroot: ${md.webrootRef}`);
       if (md.renewBeforeDays != null)
         parts.push(`Renew before: ${md.renewBeforeDays} days`);
       if (md.changes && typeof md.changes === 'object') {
@@ -1526,6 +1547,12 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     try {
       const md = ev?.metadata || {};
       const parts = [];
+      if (
+        ev.action === 'WORKSPACE_ADMIN_RECOVERED' &&
+        ev.subject_user_id != null
+      ) {
+        parts.push(`New owner ID: ${ev.subject_user_id}`);
+      }
       if (md.email) parts.push(`Email: ${md.email}`);
       const previousRole = md.previous_role ?? md.old_role;
       const role = md.role ?? md.new_role;
@@ -2333,10 +2360,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       setError('Failed to export CSV');
     }
   }
-  const selectedWorkspace =
-    workspaces.find(w => w.id === (auditWorkspaceId || workspaceId)) ||
-    workspaces[0] ||
-    null;
+  const auditWorkspace = workspaces.find(
+    w => w.id === (auditWorkspaceId || workspaceId)
+  );
+  const selectedWorkspace = auditWorkspace || workspaces[0] || null;
 
   // UI scope:
   // - Admins: respect selected scope
@@ -2346,6 +2373,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     : scope === 'organization'
       ? 'workspace'
       : scope;
+  const viewerInWorkspace =
+    scopeUI === 'workspace' &&
+    String(auditWorkspace?.role || '').toLowerCase() === 'viewer';
   const pageOffset = (auditPage - 1) * auditPageSize;
   const auditRangeStart = filtered.length === 0 ? 0 : pageOffset + 1;
   const auditRangeEnd = pageOffset + filtered.length;
@@ -2408,6 +2438,13 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     },
   };
 
+  const renderHiddenDetailsNotice = ev =>
+    ev.metadata?.topologyRedacted === true ? (
+      <Text color={secondaryText} fontSize='sm' mt={2}>
+        Some details are hidden for this event.
+      </Text>
+    ) : null;
+
   const renderMobileAuditCard = ev => {
     const eventId = getAuditEventKey(ev);
     const isExpanded = expandedEventIds.has(eventId);
@@ -2447,6 +2484,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 {metadataPreview}
               </Text>
             )}
+            {renderHiddenDetailsNotice(ev)}
           </Box>
 
           <IconButton
@@ -2639,28 +2677,37 @@ export default function Audit({ session, onLogout, onAccountClick }) {
               >
                 Refresh
               </Button>
-              <Button
-                leftIcon={<FiDownload />}
-                variant='outline'
-                onClick={exportJson}
-                size='sm'
-                h={AUDIT_CONTROL_HEIGHT}
-                w={{ base: '100%', sm: 'auto' }}
-                {...outlineActionButtonStyles}
-              >
-                Export JSON
-              </Button>
-              <Button
-                leftIcon={<FiDownload />}
-                variant='outline'
-                onClick={exportCsv}
-                size='sm'
-                h={AUDIT_CONTROL_HEIGHT}
-                w={{ base: '100%', sm: 'auto' }}
-                {...outlineActionButtonStyles}
-              >
-                Export CSV
-              </Button>
+              {viewerInWorkspace ? (
+                <Text role='status' fontSize='sm' color={muted}>
+                  Only admins and workspace managers can export this workspace’s
+                  audit log.
+                </Text>
+              ) : (
+                <>
+                  <Button
+                    leftIcon={<FiDownload />}
+                    variant='outline'
+                    onClick={exportJson}
+                    size='sm'
+                    h={AUDIT_CONTROL_HEIGHT}
+                    w={{ base: '100%', sm: 'auto' }}
+                    {...outlineActionButtonStyles}
+                  >
+                    Export JSON
+                  </Button>
+                  <Button
+                    leftIcon={<FiDownload />}
+                    variant='outline'
+                    onClick={exportCsv}
+                    size='sm'
+                    h={AUDIT_CONTROL_HEIGHT}
+                    w={{ base: '100%', sm: 'auto' }}
+                    {...outlineActionButtonStyles}
+                  >
+                    Export CSV
+                  </Button>
+                </>
+              )}
             </Flex>
 
             <Box
@@ -2975,7 +3022,11 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   <DashboardState
                     py={6}
                     title='No audit events found.'
-                    description='Try adjusting the filters or date range.'
+                    description={
+                      scope === 'user' && query.trim()
+                        ? 'For events with hidden details, search by action.'
+                        : 'Try adjusting the filters or date range.'
+                    }
                   />
                 ) : (
                   <>
@@ -3035,9 +3086,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                             <Tr key={ev.id} _hover={{ bg: panelHoverBg }}>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.time}
-                                whiteSpace='nowrap'
-                                textOverflow='ellipsis'
-                                overflow='hidden'
+                                whiteSpace='normal'
+                                overflowWrap='anywhere'
+                                sx={{ textWrap: 'balance' }}
                                 py={3}
                               >
                                 {formatDateTime(ev.occurred_at)}
@@ -3078,6 +3129,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                   text={formatMetadata(ev)}
                                   maxLines={3}
                                 />
+                                {renderHiddenDetailsNotice(ev)}
                                 <Box as='details' mt={2}>
                                   <Box
                                     as='summary'

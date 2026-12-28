@@ -2364,16 +2364,8 @@ router.post(
 
       const responseMs = Date.now() - startTime;
 
-      // Update endpoint monitor
-      await pool.query(
-        `UPDATE domain_monitors
-         SET last_health_check_at = NOW(), last_health_status = $1,
-             last_health_status_code = $2, last_health_error = $3,
-             last_health_response_ms = $4, updated_at = NOW()
-         WHERE id = $5`,
-        [status, statusCode, errorMsg, responseMs, domain.id],
-      );
-
+      // Only the worker advances the schedule and the alert transition state.
+      // A manual observation is returned to the operator and recorded in audit.
       try {
         await writeAudit({
           actorUserId: req.user.id,
@@ -2396,6 +2388,12 @@ router.post(
         });
       }
 
+      logger.info("Manual endpoint health check completed", {
+        monitorId: domain.id,
+        workspaceId: req.workspace.id,
+        status,
+        statusCode,
+      });
       res.json({
         status,
         statusCode,
@@ -2404,7 +2402,11 @@ router.post(
         checkedAt: new Date().toISOString(),
       });
     } catch (e) {
-      logger.error("Endpoint health check error", { error: e.message });
+      logger.error("Endpoint health check error", {
+        monitorId: req.params.domainId,
+        workspaceId: req.workspace.id,
+        errorCode: e?.code,
+      });
       res.status(500).json({ error: "Health check failed" });
     }
   },

@@ -100,9 +100,9 @@ async function seedRenewable(workspace, label) {
   const cert = await pool.query(
     `INSERT INTO managed_certificates
        (workspace_id, source, source_ref, fingerprint_sha256, common_name, issuer, not_after, key_mode, key_reference, subject_alt_names, profile_id)
-     VALUES ($1, 'agent_filesystem', 'file:///SENTINEL_SOURCE/x.pem', $2, 'app.example.com', 'CN=Example CA', NOW() + INTERVAL '20 days',
+     VALUES ($1, 'agent_filesystem', $4, $2, 'app.example.com', 'CN=Example CA', NOW() + INTERVAL '20 days',
              'agent-local', 'vault://SENTINEL_KEY_REF', ARRAY['app.example.com']::text[], $3) RETURNING id`,
-    [workspace, fingerprint, profileRow.rows[0].id],
+    [workspace, fingerprint, profileRow.rows[0].id, `file:///SENTINEL_SOURCE/${label}.pem`],
   );
   const identity = await pool.query(
     "SELECT id FROM certops_certificate_identities WHERE workspace_id = $1 AND fingerprint_sha256 = $2",
@@ -203,6 +203,36 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     ({ credential, id: connectionId } = await newConnection(manager));
   });
 
+  it("freezes discovered names on first renewal and refuses a stale review", async () => {
+    const cert = await seedRenewable(workspaceId, "dns-setup");
+    const names = ["app.example.com", "*.example.com"];
+    await pool.query(
+      `UPDATE managed_certificates SET status='active', profile_id=NULL, deployed_cert_path='/etc/ssl/site.pem',
+         subject_alt_names=$2 WHERE id=$1`,
+      [cert.managedId, ["DNS:app.example.com", "DNS:*.Example.com"]],
+    );
+    const setup = sans => request(app)
+      .post(`/api/v1/workspaces/${workspaceId}/certops/certificates/${cert.managedId}/renewal-setup`)
+      .set(as(manager)).send({ payload: {
+        caEndpoint: "https://acme.example.test/directory", commandRef: "renew.web",
+        dnsZone: "example.com", dnsProvider: "cloudflare", sans,
+      } });
+    try {
+      const stale = await setup([names[0]]);
+      assert.equal(stale.status, 400, JSON.stringify(stale.body));
+      assert.equal(stale.body.code, "CERTOPS_JOB_EXECUTION_FIELD_INVALID");
+      assert.equal(await countJobs(cert.managedId), 0);
+      const accepted = await setup();
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+      const { payload } = await jobRow(accepted.body.job.id);
+      assert.deepEqual(payload.sans, names);
+      const { resolveJobSans } = require("../../packages/agent/src");
+      assert.deepEqual(resolveJobSans(payload).sans, names);
+    } finally {
+      await clearInFlight();
+    }
+  });
+
   it("keeps renewal automation workspace-owned and independent from MCP gates", async () => {
     const { createAutomationToken, revokeAutomationToken } = require("../../apps/api/services/automationTokens");
     const base = `/api/v1/workspaces/${workspaceId}/automation-renewals`;
@@ -233,6 +263,20 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(planned.status, 201, JSON.stringify(planned.body));
       const { planId, planHash } = planned.body;
       const submission = { planId, planHash, requestId: crypto.randomUUID() };
+      const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const automationToken = { id: token.token.id, workspace_id: workspaceId, scopes: ["renew"] };
+        await client.query("UPDATE workspace_automation_tokens SET scopes=ARRAY['scan'] WHERE id=$1", [token.token.id]);
+        await assert.rejects(submitRenewRequest({ client, automationToken, ...submission }), { code: "AUTOMATION_SCOPE_DENIED" });
+        await client.query("UPDATE workspace_automation_tokens SET revoked_at=NOW() WHERE id=$1", [token.token.id]);
+        await assert.rejects(createRenewPlan({ client, automationToken, ...payload }), { code: "AUTOMATION_TOKEN_UNAUTHORIZED" });
+        await assert.rejects(submitRenewRequest({ client, automationToken, ...submission }), { code: "AUTOMATION_TOKEN_UNAUTHORIZED" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
       assert.equal((await post(`${base}/requests`, submission, other.plaintextToken)).status, 409);
       assert.equal((await post(`${base}/requests`, { ...submission, planHash: "0".repeat(64) }, raw)).status, 409);
       assert.equal((await post(`${base}/requests`, { ...submission, requiresApproval: false }, raw)).status, 400);
@@ -261,9 +305,50 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(events.rows[0].metadata.auth_method, "workspace_automation_token");
       assert.equal(events.rows[0].metadata.auth_transport, "http_api");
       assert.ok(!JSON.stringify(events.rows).includes(raw));
+      const jobs = `/api/v1/workspaces/${workspaceId}/certops/jobs`;
+      const job = `${jobs}/${result.jobId}`;
+      const approve = (id, body = {}) => request(app).post(`${job}/approve`).set(as(id)).send(body);
+      assert.equal((await approve(viewer)).status, 403);
+      const denied = await approve(manager);
+      assert.equal(denied.status, 403, JSON.stringify(denied.body));
+      assert.equal(denied.body.code, "CERTOPS_APPROVAL_SELF_APPROVAL_FORBIDDEN");
+      for (const id of [manager, approver]) {
+        const listed = await request(app).get(jobs).set(as(id));
+        assert.equal(listed.status, 200, JSON.stringify(listed.body));
+        const item = listed.body.items.find(entry => entry.id === result.jobId);
+        assert.equal(item.requestedViaAutomationToken, true);
+        assert.equal(item.isAutomationTokenCreator, id === manager);
+        assert.equal(item.soloConfirmationEligible, false);
+        assert.equal(item.requestedByUserId, null);
+        assert.ok(!JSON.stringify(item).includes(token.token.id));
+        const detail = await request(app).get(job).set(as(id));
+        assert.equal(detail.status, 200, JSON.stringify(detail.body));
+        assert.equal(detail.body.job.requestedViaAutomationToken, true);
+        assert.equal(detail.body.job.isAutomationTokenCreator, id === manager);
+      }
+      const previous = process.env.CERTOPS_DISABLE_JOB_APPROVALS;
+      process.env.CERTOPS_DISABLE_JOB_APPROVALS = "true";
+      try {
+        for (const enabled of [true, false]) {
+          await setApproval(enabled);
+          const review = await request(app).get(`${job}/approval-review`).set(as(manager));
+          assert.equal(review.status, 200, JSON.stringify(review.body));
+          assert.deepEqual(review.body.soloReview, { canConfirm: false, reviewHash: null });
+          const solo = await approve(manager, { soloConfirm: true });
+          assert.equal(solo.status, 403, JSON.stringify(solo.body));
+          assert.equal(solo.body.code, "CERTOPS_SOLO_CONFIRMATION_UNAVAILABLE");
+          assert.equal((await jobRow(result.jobId)).status, "pending_approval");
+        }
+      } finally {
+        await setApproval(true);
+        if (previous === undefined) delete process.env.CERTOPS_DISABLE_JOB_APPROVALS;
+        else process.env.CERTOPS_DISABLE_JOB_APPROVALS = previous;
+      }
       await revokeAutomationToken({ workspaceId, tokenId: token.token.id, userId: owner });
       assert.equal((await get(`${base}/requests/${result.requestRecordId}`, raw)).status, 401);
-      await approveReviewed({ workspaceId, jobId: result.jobId, approverUserId: approver });
+      assert.equal((await approve(manager)).status, 403);
+      const accepted = await approve(approver);
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
       const approved = await jobRow(result.jobId);
       assert.equal(approved.status, "pending");
       assert.equal(approved.approved_by_user_id, approver);
@@ -275,6 +360,20 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       }, other.plaintextToken);
       assert.equal(queued.status, 201, JSON.stringify(queued.body));
       assert.equal(queued.body.state, "pending");
+      const direct = await jobRow(queued.body.jobId);
+      assert.equal(direct.status, "pending");
+      assert.equal(direct.approved_by_user_id, null);
+      assert.equal(direct.approved_at, null);
+      assert.equal((await pool.query("SELECT 1 FROM certops_job_approvals WHERE job_id = $1", [direct.id])).rowCount, 0);
+      const duplicate = await post(`${base}/preview`, payload, other.plaintextToken);
+      assert.equal(duplicate.status, 409);
+      assert.deepEqual([duplicate.body.code, duplicate.body.jobId],
+        ["CERTOPS_RENEWAL_ALREADY_IN_PROGRESS", direct.id]);
+      const third = await makeToken(["renew"]);
+      const hiddenReference = await post(`${base}/preview`, payload, third.plaintextToken);
+      assert.equal(hiddenReference.status, 409);
+      assert.equal(hiddenReference.body.code, duplicate.body.code);
+      assert.equal(Object.hasOwn(hiddenReference.body, "jobId"), false);
     } finally {
       await clearInFlight();
       await setApproval(true);
@@ -285,11 +384,269 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     }
   });
 
+  const run = async (fn) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+
+  it("keeps HTTP-01 setup and manual renewals on the agent serving the webroot", async () => {
+    const deployed = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    for (const id of [deployed, other]) {
+      await pool.query(
+        `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+           credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
+         VALUES($1, $2, $3, $4, '0.24.0', '1.0.0', $5, $6, 'active', 'linux', $7, $8, NOW())`,
+        [id, workspaceId, crypto.randomUUID(), "web-" + id, "ttagent_" + crypto.randomBytes(8).toString("hex"),
+          crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
+          JSON.stringify(["acme-http01-webroot-v1", "evidence-claim-binding-v1"])],
+      );
+    }
+    const base = `/api/v1/workspaces/${workspaceId}/certops`;
+    const target = { type: "domain", reference: "app.example.com", certPath: "/etc/ssl/app.pem" };
+    const renewalProfile = { ...profile(), target, deploymentTargets: [target], challenge: { type: "http-01", webrootRef: "site" } };
+    delete renewalProfile.dns;
+    try {
+      for (const setup of [true, false]) {
+        await clearInFlight();
+        const cert = await seedRenewable(workspaceId, setup ? "http-setup" : "http-manual");
+        await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
+          [cert.profileId, JSON.stringify({ renewalProfile })]);
+        await pool.query(
+          "UPDATE managed_certificates SET status='active', deployed_agent_id=$2, deployed_cert_path=$3, profile_id=$4 WHERE id=$1",
+          [cert.managedId, deployed, setup ? "/etc/ssl/setup.pem" : target.certPath, setup ? null : cert.profileId],
+        );
+        const path = setup ? `${base}/certificates/${cert.managedId}/renewal-setup` : `${base}/jobs`;
+        const body = setup
+          ? { payload: { challengeType: "http-01", webrootRef: "site", commandRef: "renew.web", caEndpoint: "https://acme.example.test/directory" } }
+          : { operation: "renew", subjectType: "managed_certificate", subjectId: cert.managedId };
+        const send = assignedAgentId => request(app).post(path).set(as(manager)).send({ ...body, assignedAgentId });
+        const refused = await send(other);
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.equal(refused.body.code, "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE");
+        assert.equal(await countJobs(cert.managedId), 0);
+        for (const agentId of [undefined, deployed]) {
+          const accepted = await send(agentId);
+          assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+          assert.equal((await jobRow(accepted.body.job.id)).assigned_agent_id, deployed);
+          await clearInFlight();
+        }
+      }
+    } finally {
+      await clearInFlight();
+    }
+  });
+
+  it("binds Windows ACME store renewals to the original agent for tokens and assistants", async () => {
+    const { createAutomationToken } = require("../../apps/api/services/automationTokens");
+    const token = await createAutomationToken({
+      workspaceId, userId: manager, options: { name: "Store renewals", scopes: ["renew"], days: 30, track: false },
+    });
+    const agentId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+         credential_prefix, credential_hash, status, platform, declared_target_selectors, declared_capabilities, capabilities_updated_at)
+       VALUES($1, $2, $3, 'ACME', '0.18.0', '1.0.0', $4, $5, 'active', 'win32', $6, $7, NOW())`,
+      [agentId, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
+        crypto.randomBytes(32).toString("hex"), JSON.stringify(["app.example.com"]),
+        JSON.stringify(["windows-store-only-acme-v1", "evidence-claim-binding-v1"])],
+    );
+    const renewalProfile = {
+      ...profile(), target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
+      deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
+    };
+    try {
+      const assistant = await newConnection(manager);
+      for (const [source, base, secret] of [
+        ["token", `/api/v1/workspaces/${workspaceId}/automation-renewals`, token.plaintextToken],
+        ["assistant", "/api/v1/operator/renewals", assistant.credential],
+      ]) {
+        const cert = await seedRenewable(workspaceId, `store-${source}`);
+        await pool.query("UPDATE certificate_profiles SET public_metadata=$2 WHERE id=$1",
+          [cert.profileId, JSON.stringify({ renewalProfile })]);
+        await pool.query(
+          `UPDATE managed_certificates SET source='agent_issuance', status='active', source_ref=$3,
+             key_mode='os-store-managed', deployed_agent_id=$2 WHERE id=$1`,
+          [cert.managedId, agentId, crypto.randomUUID()],
+        );
+        const plan = async () => {
+          const response = await post(`${base}/preview`, { identityId: cert.identityId }, secret);
+          assert.equal(response.status, 201, JSON.stringify(response.body));
+          const { planId, planHash } = response.body;
+          return { planId, planHash, requestId: crypto.randomUUID() };
+        };
+        const body = await plan();
+        const send = input => post(`${base}/requests`, input, secret);
+        await pool.query("UPDATE certops_agents SET capabilities_updated_at=NOW()-INTERVAL '2 days' WHERE id=$1", [agentId]);
+        const staleAgent = await send(body);
+        assert.equal(staleAgent.status, 400, JSON.stringify(staleAgent.body));
+        assert.equal(staleAgent.body.code, "CERTOPS_ACME_STORE_INVALID");
+        assert.match(staleAgent.body.error, /original agent's capabilities/);
+        assert.equal(await countJobs(cert.managedId), 0);
+        await pool.query("UPDATE certops_agents SET capabilities_updated_at=NOW() WHERE id=$1", [agentId]);
+        const result = await send(body);
+        assert.equal(result.status, 201, JSON.stringify(result.body));
+        const job = await jobRow(result.body.jobId);
+        assert.equal(job.status, "pending_approval");
+        assert.equal(job.assigned_agent_id, agentId);
+        assert.equal((await send(body)).body.jobId, job.id);
+        const open = await send(await plan());
+        assert.equal(open.status, 409, JSON.stringify(open.body));
+        assert.equal(open.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
+        assert.match(open.body.error, /Resolve the existing Windows store enrollment/);
+        assert.equal(await countJobs(cert.managedId), 1);
+        const enrollmentState = async id => (await pool.query(
+          "SELECT state FROM certops_acme_store_enrollments WHERE workspace_id=$1 AND original_job_id=$2",
+          [workspaceId, id],
+        )).rows[0].state;
+        if (source === "token") {
+          await pool.query("UPDATE operator_action_requests SET approval_expires_at=NOW()-INTERVAL '1 minute' WHERE job_id=$1", [job.id]);
+          const worker = await import("../../apps/worker/src/certops-worker.js");
+          const env = Object.fromEntries(Object.values(worker.CERTOPS_SWEEP_CONFIG)
+            .map(({ enableEnv }) => [enableEnv, "false"]));
+          env.CERTOPS_SWEEP_OPERATOR_REQUESTS_ENABLED = "true";
+          const maintenance = await worker.runCertOpsMaintenance({
+            dbPool: pool,
+            env,
+            log: { info() {}, warn() {}, error() {} },
+            pushMetricsFn: async () => {},
+          });
+          assert.equal(maintenance.operatorRequestSweep.status, "success");
+          assert.deepEqual(maintenance.operatorRequestSweep.result, { lapsed: 1, orphaned: 0 });
+          const expiredRequest = await pool.query(
+            "SELECT state_override, state_reason FROM operator_action_requests WHERE job_id=$1",
+            [job.id],
+          );
+          assert.deepEqual(expiredRequest.rows[0], {
+            state_override: "expired",
+            state_reason: "approval_window_ended",
+          });
+        } else {
+          const withdrawn = await post(`/api/v1/operator/requests/${result.body.requestRecordId}/cancel`, {}, secret);
+          assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
+        }
+        assert.equal((await jobRow(job.id)).status, "cancelled");
+        assert.equal(await enrollmentState(job.id), "cancelled_no_effect");
+        const next = await send(await plan());
+        assert.equal(next.status, 201, JSON.stringify(next.body));
+        assert.equal(await enrollmentState(next.body.jobId), "keygen_intent");
+        if (source === "token") {
+          const rejected = await request(app).post(`/api/v1/workspaces/${workspaceId}/certops/jobs/${next.body.jobId}/reject`)
+            .set(as(manager)).send({ reason: "Superseded renewal" });
+          assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+          assert.equal((await jobRow(next.body.jobId)).status, "rejected");
+          assert.equal(await enrollmentState(next.body.jobId), "cancelled_no_effect");
+          // Earlier versions could leave a cancelled job holding its order.
+          const legacy = await send(await plan());
+          assert.equal(legacy.status, 201, JSON.stringify(legacy.body));
+          await pool.query("UPDATE certificate_jobs SET status='cancelled',canceled_at=NOW() WHERE id=$1", [legacy.body.jobId]);
+          const recovered = await send(await plan());
+          assert.equal(recovered.status, 201, JSON.stringify(recovered.body));
+          assert.equal(await enrollmentState(legacy.body.jobId), "cancelled_no_effect");
+          await pool.query("UPDATE certificate_jobs SET status='cancelled',canceled_at=NOW(),attempt_count=1 WHERE id=$1", [recovered.body.jobId]);
+          const blocked = await send(await plan());
+          assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+          assert.equal(blocked.body.code, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN");
+          assert.equal(await enrollmentState(recovered.body.jobId), "keygen_intent");
+        } else {
+          await connections.revokeConnection({ workspaceId, connectionId: assistant.id, revokedBy: manager });
+          assert.equal((await jobRow(next.body.jobId)).status, "cancelled");
+          assert.equal(await enrollmentState(next.body.jobId), "cancelled_no_effect");
+        }
+        await clearInFlight();
+      }
+    } finally {
+      await clearInFlight();
+    }
+  });
+
   after(async () => {
     delete process.env.MCP_OPERATOR_INTERFACE_ENABLED;
     delete process.env.MCP_OPERATOR_WRITES_ENABLED;
     delete process.env.CERTOPS_ENABLED;
     await pool.end();
+  });
+
+  it("approves first renewal setup before linking a profile on verified success", async () => {
+    const { handleProfileDerivationIntent } = await import("../../apps/worker/src/certops-worker.js");
+    const agent = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO certops_agents(id, workspace_id, agent_id, name, agent_version, protocol_version,
+         credential_prefix, credential_hash, status, platform, declared_capabilities, capabilities_updated_at)
+       VALUES($1, $2, $3, 'Setup', '0.24.0', '1.0.0', $4, $5, 'active', 'linux', $6, NOW())`,
+      [agent, workspaceId, crypto.randomUUID(), "ttagent_" + crypto.randomBytes(8).toString("hex"),
+        crypto.randomBytes(32).toString("hex"), JSON.stringify(["acme-http01-webroot-v1", "evidence-claim-binding-v1"])],
+    );
+    const path = `/api/v1/workspaces/${workspaceId}/certops`;
+    try {
+      for (const http of [false, true]) {
+        await clearInFlight();
+        await pool.query("UPDATE workspaces SET certops_require_approval_always=$2 WHERE id=$1", [workspaceId, http]);
+        const cert = await seedRenewable(workspaceId, http ? "approval-http" : "approval-dns");
+        const certPath = http ? "/etc/ssl/http.pem" : "/etc/ssl/dns.pem";
+        await pool.query("UPDATE managed_certificates SET status='active', profile_id=NULL, deployed_agent_id=$2, deployed_cert_path=$3 WHERE id=$1",
+          [cert.managedId, agent, certPath]);
+        const payload = {
+          commandRef: "renew.web", caEndpoint: "https://acme.example.test/directory",
+          ...(http ? { challengeType: "http-01", webrootRef: "site" } : { dnsProvider: "cloudflare", dnsZone: "example.com" }),
+        };
+        const setup = await request(app).post(`${path}/certificates/${cert.managedId}/renewal-setup`)
+          .set(as(manager)).send({ payload, requiresApproval: !http });
+        assert.equal(setup.status, 201, JSON.stringify(setup.body));
+        const job = await jobRow(setup.body.job.id);
+        assert.equal(job.status, "pending_approval");
+        const snapshot = job.payload.renewalProfile;
+        assert.equal(snapshot.profileId, null);
+        assert.equal(snapshot.target.certPath, certPath);
+        assert.equal(snapshot.acme.commandRef, payload.commandRef);
+        assert.equal(snapshot.ca.endpoint, payload.caEndpoint);
+        assert.deepEqual(snapshot.sanPolicy.sans, ["app.example.com"]);
+        assert.equal(snapshot.keyRotationPolicy.rotateOnRenew, false);
+        if (http) assert.deepEqual(snapshot.challenge, { type: "http-01", webrootRef: "site" });
+        else assert.deepEqual(snapshot.dns, { provider: "cloudflare", zone: "example.com" });
+
+        const decide = user => request(app).post(`${path}/jobs/${job.id}/approve`).set(as(user)).send({ reason: "Reviewed setup" });
+        assert.equal((await decide(manager)).status, 403);
+        const approved = await decide(approver);
+        assert.equal(approved.status, 200, JSON.stringify(approved.body));
+        const pending = await jobRow(job.id);
+        assert.equal(pending.status, "pending");
+        assert.deepEqual(pending.payload, job.payload);
+        assert.ok(pending.approved_payload_hash);
+        const linkedProfile = async () => (await pool.query("SELECT profile_id FROM managed_certificates WHERE id=$1", [cert.managedId])).rows[0].profile_id;
+        assert.equal(await linkedProfile(), null);
+
+        // Simulate the agent's verified result and run the real outbox handler.
+        const row = (await pool.query(
+          `UPDATE certops_outbox SET claim_id=gen_random_uuid(), claimed_until=NOW()+INTERVAL '1 minute'
+            WHERE workspace_id=$1 AND event_type='profile_derivation_requested' AND payload->>'jobId'=$2 RETURNING *`,
+          [workspaceId, job.id],
+        )).rows[0];
+        const derive = () => handleProfileDerivationIntent({ dbPool: pool, row, claimId: row.claim_id, payload: row.payload });
+        assert.equal((await derive()).deferred, true);
+        const claim = crypto.randomUUID();
+        await pool.query("UPDATE certificate_jobs SET status='succeeded',claim_id=$2,completed_at=NOW() WHERE id=$1", [job.id, claim]);
+        await pool.query(
+          `INSERT INTO certificate_evidence(workspace_id,job_id,claim_id,evidence_type,metadata)
+           VALUES($1,$2,$3,'validation.passed','{"step":"verify"}')`, [workspaceId, job.id, claim],
+        );
+        assert.equal((await derive()).terminalStatus, "succeeded");
+        assert.ok(await linkedProfile());
+      }
+    } finally {
+      await clearInFlight();
+      await pool.query("UPDATE workspaces SET certops_require_approval_always=TRUE WHERE id=$1", [workspaceId]);
+    }
   });
 
   it("reviews issuance, follows workspace approval, and does not repeat a request", async () => {
@@ -326,6 +683,13 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
         assert.equal(tools.find(tool => tool.name === "tt_request_issuance").validateOutput(submitted.body), true);
         assert.equal(submitted.body.state, approval ? "pending_approval" : "pending");
+        const events = await pool.query(
+          "SELECT metadata FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_JOB_CREATED_MANUAL' AND metadata->>'jobId'=$2",
+          [workspaceId, String(submitted.body.jobId)],
+        );
+        assert.equal(events.rowCount, 1);
+        assert.equal(events.rows[0].metadata.connection_id, c.id);
+        assert.equal(events.rows[0].metadata.request_id, requestId);
         const source = await pool.query("SELECT subject_id FROM certificate_jobs WHERE id=$1", [submitted.body.jobId]);
         const certificateId = source.rows[0].subject_id;
         const certificates = await get("/api/v1/operator/certificates", c.credential);
@@ -373,6 +737,20 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       const withdrawPreview = await previewIssue();
       const withdraw = await submitIssue(withdrawPreview.body);
       assert.equal(withdraw.status, 200, JSON.stringify(withdraw.body));
+      const priorCap = process.env.CERTOPS_RENEWAL_PER_CA_CAP;
+      process.env.CERTOPS_RENEWAL_PER_CA_CAP = "2";
+      try {
+        const limitedInput = { ...issuance, certPath: "/etc/ssl/certs/private-fixture-limit.pem" };
+        const limitPlan = await post("/api/v1/operator/issuance/preview", { issuance: limitedInput }, c.credential);
+        assert.equal(limitPlan.status, 200, JSON.stringify(limitPlan.body));
+        const refused = await submitIssue(limitPlan.body, crypto.randomUUID(), limitedInput);
+        assert.equal(refused.status, 429);
+        assert.equal(refused.body.code, "OPERATOR_PENDING_LIMIT");
+        assert.equal(refused.body.error, "Too many automation token or assistant requests are waiting for approval");
+      } finally {
+        if (priorCap === undefined) delete process.env.CERTOPS_RENEWAL_PER_CA_CAP;
+        else process.env.CERTOPS_RENEWAL_PER_CA_CAP = priorCap;
+      }
       const path = `/api/v1/operator/requests/${withdraw.body.requestRecordId}`;
       const listed = await get("/api/v1/operator/requests", c.credential);
       assert.equal(listed.status, 200);
@@ -601,6 +979,7 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       await policy(false);
       const plan = (await preview()).body;
       assert.equal(plan.effect.approvalAuthority, "none");
+      assert.ok(plan.effect.warnings.some(warning => warning.startsWith("No eligible agent")));
       const requestId = crypto.randomUUID();
       const response = await submit(plan, requestId);
       assert.equal(response.status, 201);
@@ -614,10 +993,12 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(job.started_at, null);
       assert.equal(job.requested_by_user_id, manager);
       assert.equal(job.requested_by_connection_id, connectionId);
-      const replay = await submit(plan, requestId);
-      assert.equal(replay.body.replayed, true);
-      assert.equal(replay.body.jobId, queued.jobId);
-      assert.equal(replay.body.state, "pending");
+      for (const replay of await Promise.all([submit(plan, requestId), submit(plan, requestId)])) {
+        assert.equal(replay.status, 200);
+        assert.equal(replay.body.replayed, true);
+        assert.equal(replay.body.jobId, queued.jobId);
+        assert.equal(replay.body.state, "pending");
+      }
       assert.equal((await get(`/api/v1/operator/requests/${queued.requestRecordId}`)).body.state, "pending");
       const mine = (await get("/api/v1/operator/requests")).body.items;
       assert.equal(mine.find(r => r.requestRecordId === queued.requestRecordId).approvalExpiresAt, null);
@@ -634,12 +1015,93 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       assert.equal(cancelled.body.state, "cancelled");
     });
 
+    it("accepts only one simultaneous renewal and only shows its reference to its owner", async () => {
+      await policy(false);
+      const cert = await seedRenewable(workspaceId, "unique-renewal");
+      const other = await newConnection(approver);
+      const [one, two, foreign] = await Promise.all([
+        preview(cert.identityId), preview(cert.identityId), preview(cert.identityId, other.credential),
+      ]);
+      for (const plan of [one, two, foreign]) assert.equal(plan.status, 201, JSON.stringify(plan.body));
+      const responses = await Promise.all([submit(one.body), submit(two.body)]);
+      assert.deepEqual(responses.map(result => result.status).sort(), [201, 409]);
+      const jobId = responses.find(result => result.status === 201).body.jobId;
+      const ownConflict = responses.find(result => result.status === 409);
+      assert.equal(ownConflict.body.code, "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS");
+      assert.equal(ownConflict.body.jobId, jobId);
+      assert.equal(await countJobs(cert.managedId), 1);
+      const previewConflict = await preview(cert.identityId);
+      assert.equal(previewConflict.status, 409);
+      assert.equal(previewConflict.body.jobId, jobId);
+      const direct = await request(app).post(`/api/v1/workspaces/${workspaceId}/certops/jobs`)
+        .set(as(manager)).send({
+          operation: "renew", subjectType: "managed_certificate", subjectId: cert.managedId.toUpperCase(),
+        });
+      assert.equal(direct.status, 409);
+      assert.equal(direct.body.jobId, jobId);
+      for (const conflict of [
+        await preview(cert.identityId, other.credential),
+        await submit(foreign.body, crypto.randomUUID(), other.credential),
+      ]) {
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.body.code, "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS");
+        assert.equal(Object.hasOwn(conflict.body, "jobId"), false);
+      }
+    });
+
+    it("serializes dashboard cancellation with a real agent claim", async () => {
+      await policy(false);
+      const cert = await seedRenewable(workspaceId, "claim-cancel-race");
+      const queued = await mustFile(credential, cert.identityId);
+      const rawCredential = crypto.randomUUID();
+      const agent = (await pool.query(
+        `INSERT INTO certops_agents(workspace_id,agent_id,name,platform,agent_version,protocol_version,credential_prefix,
+          credential_hash,status,last_seen_at,capabilities_updated_at,declared_target_selectors,supported_dns_providers,declared_command_profile_names)
+         VALUES($1,$2,'Claim fixture','linux','0.23.0','1.0.0',$3,$4,'active',NOW(),NOW(),
+          '["host/web"]','["cloudflare"]','["acme-renew-default"]')
+         RETURNING id,agent_id`,
+        [workspaceId, crypto.randomUUID(), `ttagent_${crypto.randomBytes(8).toString("hex")}`,
+          crypto.createHash("sha256").update(rawCredential).digest("hex")],
+      )).rows[0];
+      const { claimJobs } = require("../../apps/api/services/certops/agentDispatch");
+      const { bindAuthenticatedCredential } = require("../../apps/api/services/certops/agentCredentialFence");
+      const claim = () => claimJobs({
+        dbPool: pool,
+        agent: bindAuthenticatedCredential({
+          id: agent.id, agentId: agent.agent_id, workspaceId, status: "active",
+          platform: "linux", protocolVersion: "1.0.0", agentVersion: "0.23.0",
+        }, rawCredential),
+        body: { maxJobs: 1, supportedActions: ["renew"], supportedDnsProviders: ["cloudflare"] },
+        deps: { enforceAgentSequence: async () => {}, signJobForDispatch: async ({ job }) => job },
+      });
+      const cancel = (jobId, user = manager) => request(app)
+        .post(`/api/v1/workspaces/${workspaceId}/certops/jobs/${jobId}/cancel`)
+        .set(as(user)).send({});
+      assert.equal((await cancel(queued.jobId, viewer)).status, 403);
+      const [claimed, cancelled] = await Promise.all([claim(), cancel(queued.jobId)]);
+      if (cancelled.status === 200) {
+        assert.equal(claimed.jobs.length, 0);
+        assert.equal((await jobRow(queued.jobId)).status, "cancelled");
+      } else {
+        assert.equal(cancelled.status, 409);
+        assert.equal(cancelled.body.code, "CERTOPS_JOB_CANCELLATION_UNSUPPORTED");
+        assert.equal(claimed.jobs[0].jobId, queued.jobId);
+      }
+      await clearInFlight();
+      const next = await mustFile(credential, cert.identityId);
+      assert.equal((await claim()).jobs[0].jobId, next.jobId);
+      assert.equal((await cancel(next.jobId)).status, 409);
+      const withdrawal = await post(`/api/v1/operator/requests/${next.requestRecordId}/cancel`, {});
+      assert.equal(withdrawal.status, 409);
+      assert.equal((await jobRow(next.jobId)).status, "claimed");
+    });
+
     it("lists the approved queue after approval changes execution status to pending", async () => {
       const approved = await mustFile();
       await approveReviewed({ workspaceId, jobId: approved.jobId, approverUserId: approver, reason: "reviewed" });
       const waiting = await mustFile();
       await policy(false);
-      const unreviewed = await mustFile();
+      const unreviewed = await mustFile(credential, (await seedRenewable(workspaceId, "unreviewed-queue")).identityId);
       const legacy = (await pool.query(
         `INSERT INTO certificate_jobs (workspace_id, operation, status, source, payload, subject_type, subject_id)
          VALUES ($1, 'noop', 'approved', 'api', '{}'::jsonb, 'managed_certificate', $2) RETURNING id`,
@@ -672,7 +1134,7 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       const waiting = await mustFile();
       await mustFile();
       await policy(false);
-      const queued = await fileRequest();
+      const queued = await fileRequest(credential, (await seedRenewable(workspaceId, "ordinary-capacity")).identityId);
       assert.equal(queued.status, 201);
       assert.equal(queued.body.state, "pending");
       assert.equal((await jobRow(waiting.jobId)).status, "pending_approval", "changing policy preserves existing approvals");
@@ -682,7 +1144,7 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       const approved = await mustFile();
       await approveReviewed({ workspaceId, jobId: approved.jobId, approverUserId: approver, reason: "reviewed" });
       await policy(false);
-      const queued = await mustFile();
+      const queued = await mustFile(credential, (await seedRenewable(workspaceId, "write-disabled-queue")).identityId);
       const result = await request(app).put(`/api/v1/workspaces/${workspaceId}/operator/settings`).set(as(owner)).send({ writesEnabled: false });
       assert.equal(result.status, 200);
       assert.equal((await jobRow(queued.jobId)).status, "cancelled");
@@ -1123,6 +1585,7 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
       for (const refused of results.filter((r) => r.status !== 201)) {
         assert.equal(refused.status, 429);
         assert.equal(refused.body.code, "OPERATOR_PENDING_LIMIT");
+        assert.match(refused.body.error, /automation token or assistant/);
       }
       // The point of the limit: a person can still renew right now.
       const personsRenewal = await pool.connect();
@@ -1543,18 +2006,6 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
     });
     const lapse = (requestRecordId) =>
       pool.query("UPDATE operator_action_requests SET approval_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1", [requestRecordId]);
-    const run = async (fn) => {
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const result = await fn(client);
-        await client.query("COMMIT");
-        return result;
-      } finally {
-        client.release();
-      }
-    };
-
     it("ends a request whose approval window closed, so it stops holding a slot, and says why", async () => {
       const request = await mustFile();
       await lapse(request.requestRecordId);
@@ -1632,6 +2083,31 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
         const read = await pool.query("SELECT state_override, state_reason FROM operator_action_requests WHERE job_id = $1", [r.jobId]);
         assert.equal(read.rows[0].state_override, "cancelled");
         assert.equal(read.rows[0].state_reason, "connection_expired");
+      }
+    });
+
+    it("releases the renewal of an anonymized creator even when its connection has no expiry", async () => {
+      const request = await mustFile();
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("UPDATE workspaces SET created_by = $1 WHERE id = $2", [manager, workspaceId]);
+        await client.query("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2", [workspaceId, manager]);
+        await client.query("UPDATE operator_connections SET expires_at = NULL WHERE workspace_id = $1", [workspaceId]);
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 0);
+        await client.query(
+          "UPDATE users SET email = $2, display_name = 'Deleted Account' WHERE id = $1",
+          [manager, `deleted+${manager}@example.invalid`],
+        );
+        assert.equal(await maintenance.endOrphanedRequests(client, workspaceId), 1);
+        const result = await client.query(
+          `SELECT j.status, r.state_reason FROM certificate_jobs j
+             JOIN operator_action_requests r ON r.job_id = j.id WHERE j.id = $1`, [request.jobId],
+        );
+        assert.deepEqual(result.rows, [{ status: "cancelled", state_reason: "requester_lost_access" }]);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
       }
     });
 

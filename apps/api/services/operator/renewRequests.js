@@ -5,7 +5,13 @@
 
 const { randomUUID } = require("node:crypto");
 const { lockConnectionAuthority } = require("./connections");
-const { preflightManualRenewalRouting } = require("../certops/jobs");
+const {
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+  findActiveJobForSubject,
+  preflightManualRenewalRouting,
+} = require("../certops/jobs");
+const { RENEWAL_PATH_STATES, resolveRenewalPathForCertificate } = require("../certops/renewalPathHealth");
+const { hasUnresolvedPublication } = require("../certops/materialDistribution");
 const base = require("./actionRequests");
 const { CODES, fail, snake, authorize } = base;
 const { crypto: _c, reads, hashPlan, renewEffect, lockWorkspaceForCertOpsSideEffect, loadManagedCertificateForRenewal, manualRenewalJobCreator, preflightManualRenewalJob } = base._deps;
@@ -14,6 +20,7 @@ const { untrustedText } = require("./projections");
 const { resolveRenewalPerCaCap } = require("../certops/renewalCapacity");
 const { hashRenewalIntent } = require("./planEffects");
 const { endLapsedWindows } = require("./requestMaintenance");
+const { releaseUnclaimedAcmeStoreEnrollmentsTx } = require("../certops/acmeStorePersistence");
 const { lockAutomationRenewalToken } = require("../automationTokens");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -57,6 +64,19 @@ async function authorizeRenewal({ client, operator, automationToken, requireElig
   await requireEligibleWorkspace?.(client, automationToken.workspace_id);
 }
 
+async function renewalConflictForOwner(client, owner, jobId) {
+  const visible = await client.query(
+    `SELECT 1 FROM operator_action_requests
+      WHERE workspace_id=$1 AND ${owner.column}=$2 AND job_id=$3`,
+    [owner.workspaceId, owner.id, jobId],
+  );
+  return fail(
+    CERTOPS_RENEWAL_ALREADY_IN_PROGRESS,
+    "A renewal is already in progress for this certificate",
+    visible.rowCount ? { jobId } : {},
+  );
+}
+
 async function createRenewPlan({ client, operator, automationToken, requireEligibleWorkspace, identityId, now = new Date() }) {
   const owner = renewalOwner(operator, automationToken);
   await authorizeRenewal({ client, operator, automationToken, requireEligibleWorkspace });
@@ -95,11 +115,30 @@ async function createRenewPlan({ client, operator, automationToken, requireEligi
     "SELECT certops_paused, certops_require_approval_always FROM workspaces WHERE id = $1",
     [workspaceId],
   );
+  if (ws.rows[0]?.certops_require_approval_always !== true) {
+    const active = await findActiveJobForSubject({
+      client, workspaceId, subjectType: "managed_certificate",
+      subjectId: record.managedCertificateId, operation: "renew", realOnly: true,
+      ignoreExpiredOperatorApprovals: true,
+    });
+    if (active) throw await renewalConflictForOwner(client, owner, active.id);
+  }
+  if (materialized.publication && await hasUnresolvedPublication({
+    client, workspaceId, groupId: materialized.publication.groupId, ignoreExpiredOperatorApprovals: true,
+  })) {
+    throw fail("CERTOPS_PUBLICATION_UNRESOLVED", "Resolve the previous publication before requesting another renewal");
+  }
   const effect = renewEffect({
     certificate,
     workspacePaused: ws.rows[0]?.certops_paused === true,
     requireApprovalAlways: ws.rows[0]?.certops_require_approval_always === true,
   });
+  const health = await resolveRenewalPathForCertificate({
+    db: client, workspaceId, certificateId: record.managedCertificateId,
+  });
+  if (health?.renewalPathState === RENEWAL_PATH_STATES.UNAVAILABLE) {
+    effect.warnings.push("No eligible agent is currently available. The renewal can wait in the queue until an agent can take it.");
+  }
   const intentHash = hashRenewalIntent(materialized);
   const fingerprint = (record.fingerprintSha256 || "").toLowerCase() || null;
   const planHash = hashPlan({
@@ -268,7 +307,7 @@ async function submitRenewRequest({ client, operator, automationToken, requireEl
   const workspaceLimit = assistantPendingLimit(resolveRenewalPerCaCap());
   if (policy.rows[0]?.certops_require_approval_always === true &&
       (waiting.rows[0].mine >= MAX_PENDING_PER_CONNECTION || waiting.rows[0].workspace_total >= workspaceLimit)) {
-    throw fail(CODES.PENDING_LIMIT, automationToken ? "Too many renewal requests are waiting for approval" : "Too many assistant requests are waiting for approval");
+    throw fail(CODES.PENDING_LIMIT, "Too many automation token or assistant requests are waiting for approval");
   }
 
   // 4. The workspace must still allow new work. Taking this lock is what makes
@@ -307,20 +346,28 @@ async function submitRenewRequest({ client, operator, automationToken, requireEl
   // lifecycle checks and dispatch guards all apply. The shared job creator
   // enforces workspace approval policy; the requester is the connection's person.
   const requestRecordId = randomUUID();
-  const created = await manualRenewalJobCreator({ certificateId: plan.subject_id })({
-    client,
-    workspaceId,
-    subjectType: "managed_certificate",
-    subjectId: plan.subject_id,
-    payload: {},
-    source: "api",
-    requestedByUserId: owner.userId,
-    requestedByConnectionId: owner.connectionId,
-    requiresApproval: false,
-    idempotencyKey: `${automationToken ? "automation" : "mcp"}-renew:${requestRecordId}`,
-    expectedRenewalRouting: routing,
-    returnOutcome: true,
-  });
+  let created;
+  try {
+    created = await manualRenewalJobCreator({ certificateId: plan.subject_id })({
+      client,
+      workspaceId,
+      subjectType: "managed_certificate",
+      subjectId: plan.subject_id,
+      payload: {},
+      source: "api",
+      requestedByUserId: owner.userId,
+      requestedByConnectionId: owner.connectionId,
+      requiresApproval: false,
+      idempotencyKey: `${automationToken ? "automation" : "mcp"}-renew:${requestRecordId}`,
+      expectedRenewalRouting: routing,
+      returnOutcome: true,
+    });
+  } catch (error) {
+    if (error.code === CERTOPS_RENEWAL_ALREADY_IN_PROGRESS) {
+      throw await renewalConflictForOwner(client, owner, error.jobId);
+    }
+    throw error;
+  }
   const job = created.job || created;
 
   // Retain the non-null storage deadline for compatibility with existing rows.
@@ -403,8 +450,11 @@ async function cancelRequest({ client, operator, requestRecordId }) {
         SET status = 'cancelled', canceled_at = NOW(), updated_at = NOW(),
             error_code = 'withdrawn_by_requester'
       WHERE workspace_id = $1 AND id = $2
-        AND (status = 'pending_approval' OR (status = 'pending' AND approved_at IS NULL))
-      RETURNING id`,
+        AND (status = 'pending_approval' OR (status = 'pending' AND approved_at IS NULL
+          AND (operation <> 'renew' OR (attempt_count=0 AND claim_id IS NULL
+            AND claimed_by_agent_id IS NULL AND started_at IS NULL
+            AND lease_expires_at IS NULL AND lease_renewed_at IS NULL))))
+      RETURNING workspace_id, id AS job_id`,
     [operator.workspaceId, row.job_id],
   );
   if (!cancelled.rows[0]) {
@@ -412,6 +462,7 @@ async function cancelRequest({ client, operator, requestRecordId }) {
     // that anything was prevented.
     throw fail(CODES.NOT_CANCELLABLE, "The request was approved or has already moved beyond the queue");
   }
+  await releaseUnclaimedAcmeStoreEnrollmentsTx(client, cancelled.rows);
   const updated = await client.query(
     `UPDATE operator_action_requests
         SET state_override = 'cancelled', state_reason = 'withdrawn_by_requester', updated_at = NOW()

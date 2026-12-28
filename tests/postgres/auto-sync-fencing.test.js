@@ -125,6 +125,40 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
     await pool.end();
   });
 
+  it("reserves legacy adoption for user and worker imports", async () => {
+    const oldLocation = "azure-ad:servicePrincipals/app/secrets/key";
+    const location = "azure-ad:managedIdentities/app/secrets/key";
+    const { rows: [manual] } = await pool.query(
+      `INSERT INTO tokens (workspace_id, created_by, name, location, type, category, expiration)
+       VALUES ($1,$2,'manual',$3,'api_key','key_secret','2030-01-01') RETURNING *`,
+      [workspaceId, userId, oldLocation],
+    );
+    const importIdentity = (actorId, isManual, id) => provenance.upsertImportedToken({
+      context: null, manual: isManual, userId: actorId, workspaceId, legacyLocation: oldLocation,
+      assignMembership() {},
+      payload: { name: "new", location, type: "api_key", category: "key_secret", expiration: "2030-01-01",
+        source_provider: "azure-ad", source_instance: "tenant", source_owner_key: "",
+        source_kind: "azure-ad-sp-secret", source_object_id: id, source_observed_at: new Date() },
+    });
+    await assert.rejects(importIdentity(null, true, null), /source identity/);
+    const results = await Promise.all([1, 2].map(() => importIdentity(null, true, "app:key")));
+    assert.equal(results.filter((result) => result.created).length, 1);
+    assert.equal(results[0].token.id, results[1].token.id);
+    assert.notEqual(results[0].token.id, manual.id);
+    assert.deepEqual((await pool.query("SELECT * FROM tokens WHERE id=$1", [manual.id])).rows[0], manual);
+    const adopted = await importIdentity(userId, true, "other:key");
+    assert.equal(adopted.created, false);
+    assert.equal(adopted.token.id, manual.id);
+    const { rows: [legacy] } = await pool.query(
+      `INSERT INTO tokens (workspace_id, created_by, name, location, type, category, expiration)
+       VALUES ($1,$2,'legacy',$3,'api_key','key_secret','2030-01-01') RETURNING id`,
+      [workspaceId, userId, oldLocation],
+    );
+    const worker = await importIdentity(null, false, "worker:key");
+    assert.equal(worker.created, false);
+    assert.equal(worker.token.id, legacy.id);
+  });
+
   it("accepts fenced zero-item imports with cleanup disabled and rejects legacy imports on activation", async () => {
     const run=await start(await configuration());await scan(run);
     const url=`/api/v1/integrations/import?workspace_id=${workspaceId}`;
@@ -152,15 +186,24 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
     assert.equal(legacy.status,201,JSON.stringify(legacy.body));assert.equal(legacy.body.deleted_count,0);assert.ok(await inventory(tokenId));
   });
 
-  it("Vault prefix scopes treat wildcard characters as literal path characters", async () => {
-    const {buildDimensionFilterSql} = require("../../apps/api/services/importCleanup");
-    for(const prefix of ["prod_", "prod%", "prod\\"]) {
-      const {sql,params} = buildDimensionFilterSql({pathPrefix:prefix},4);
+  it("Vault prefix scopes match exact paths and descendants with a literal underscore", async () => {
+    const { buildDimensionFilterSql } = require("../../apps/api/services/importCleanup");
+    const mount = "secret/";
+    const scopedPaths = ["prod_db", "prod_db/a", "prodXdb/a", "prod_db_extra/a", "prod%db/a", "prod\\db/a"];
+    const candidates = [...scopedPaths.map((path) => ({ mount, path })), { mount: "other/", path: "prod_db/b" }];
+    const pathsInScope = async (dimensions) => {
+      const { sql, params } = buildDimensionFilterSql(dimensions, 2);
       const result = await pool.query(`SELECT source_dimensions->>'path' AS path
-        FROM (VALUES($1::jsonb),($2::jsonb),($3::jsonb)) t(source_dimensions) WHERE TRUE ${sql}`,
-        [JSON.stringify({path:prefix+"db/a"}),JSON.stringify({path:"prodXdb/b"}),JSON.stringify({path:"prod/db/c"}),...params]);
-      assert.deepEqual(result.rows.map(row=>row.path),[prefix+"db/a"]);
+        FROM jsonb_array_elements($1::jsonb) t(source_dimensions) WHERE TRUE ${sql} ORDER BY path`,
+      [JSON.stringify(candidates), ...params]);
+      return result.rows.map((row) => row.path);
+    };
+
+    assert.deepEqual(await pathsInScope({ mount, pathPrefix: "prod_db" }), ["prod_db", "prod_db/a"]);
+    for (const pathPrefix of ["prod%db", "prod\\db"]) {
+      assert.deepEqual(await pathsInScope({ mount, pathPrefix }), []);
     }
+    assert.deepEqual(await pathsInScope({ pathPrefix: "prod_db" }), []);
   });
 
   it("migrates a legacy schema without changing IDs or inventing ownership", async () => {

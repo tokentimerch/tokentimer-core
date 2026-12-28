@@ -38,6 +38,8 @@ const JOB_OPERATION_LABELS = {
   deploy: 'Deploy',
   reload: 'Reload',
   revoke: 'Revoke',
+  'revoke-from-issuer': 'Request CA revocation',
+  'verify-issuer-revocation': 'Check CA revocation status',
   noop: 'No-op',
   protocol_smoke: 'Protocol smoke',
   'distribute-trust': 'Distribute trust',
@@ -159,11 +161,13 @@ const PENDING_REASON_LABELS = {
   compatibility_blocked: 'Agent incompatible',
   trust_anchor_deploy_capability_unavailable: 'No trust-anchor support',
   adcs_enroll_capability_unavailable: 'No AD CS support',
+  acme_http01_capability_unavailable: 'No HTTP-01 webroot',
   agent_offline: 'Agent offline',
   assigned_agent_missing: 'Assigned agent gone',
   awaiting_claim: 'Waiting for an agent',
   awaiting_progress: 'Waiting for progress',
   target_selector_unsupported: 'Agent does not declare this name',
+  issuer_revocation_confirmation_required: 'Confirmation cleared',
 };
 
 const STALE_REASON_LABELS = {

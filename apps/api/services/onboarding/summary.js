@@ -3,6 +3,10 @@
 // "Reality" side of the onboarding model: what verifiably exists in the
 // backend right now. Stored session flags never count as completion.
 
+const {
+  unreachableContactGroups,
+} = require("../../../../packages/recipient-verification/groupReach");
+
 const MAX_REF_IDS = 100;
 const MAX_MONITORS = 20;
 
@@ -106,11 +110,13 @@ function recipientChecks(settings, contacts) {
 }
 
 /** Ids of the groups that exist and can reach at least one recipient. */
-function reachableGroupIds(settings, contacts) {
+function reachableGroupIds(settings, contacts, unreachable) {
   const groups = Array.isArray(settings?.contact_groups)
     ? settings.contact_groups
     : [];
-  const { hasRecipient } = recipientChecks(settings, contacts);
+  const hasRecipient = unreachable
+    ? (group) => !unreachable.has(String(group.id))
+    : recipientChecks(settings, contacts).hasRecipient;
   return new Set(groups.filter(hasRecipient).map((g) => String(g.id)));
 }
 
@@ -131,7 +137,7 @@ function tokenGroupMap(tokenIds, rows, reachable) {
   return out;
 }
 
-function summarizeContactGroups(settings, contacts) {
+function summarizeContactGroups(settings, contacts, reachable) {
   const groups = Array.isArray(settings?.contact_groups)
     ? settings.contact_groups
     : [];
@@ -147,7 +153,9 @@ function summarizeContactGroups(settings, contacts) {
     defaultId,
     defaultHasEmailRecipient: Boolean(defaultGroup && hasEmailRecipient(defaultGroup)),
     defaultHasWebhookRecipient: Boolean(defaultGroup && hasWebhookRecipient(defaultGroup)),
-    defaultHasRecipient: Boolean(defaultGroup && hasRecipient(defaultGroup)),
+    defaultHasRecipient: Boolean(
+      defaultGroup && (reachable ? reachable.has(String(defaultId)) : hasRecipient(defaultGroup)),
+    ),
     withEmailRecipient: groupsWithEmail.length,
     webhookCount: webhookNames.size,
     emailAlertsEnabled: settings ? settings.email_alerts_enabled !== false : null,
@@ -250,7 +258,6 @@ async function buildSummary(
   // Groups carried by the items this session created, so the recipients step
   // can tell "a group is attached" from "a default group exists". Monitor
   // certificates that are not in the stored ids yet are read too.
-  const reachable = reachableGroupIds(settings.rows[0], contacts.rows);
   const sessionMonitors = new Set(monitorRefs.rows.map((r) => String(r.id)));
   const monitorTokenIds = monitors.rows
     .filter((m) => sessionMonitors.has(String(m.id)) && m.token_id != null)
@@ -281,6 +288,19 @@ async function buildSummary(
         [workspaceId, groupTokenIds],
       )
     : { rows: [] };
+  // Check the default and the saved assignments against the same delivery
+  // rules as expiry alerts. Never turn a fallback into a saved selection.
+  const config = settings.rows[0];
+  const groupIds = membership.rows.map((row) => row.contact_group_id);
+  if (config?.default_contact_group_id) groupIds.push(config.default_contact_group_id);
+  const unreachable = await unreachableContactGroups(pool, {
+    workspaceId,
+    groupIds,
+    contactGroups: config?.contact_groups,
+    webhookUrls: config?.webhook_urls,
+    email: config?.email_alerts_enabled !== false,
+  });
+  const reachable = reachableGroupIds(config, contacts.rows, unreachable);
   const tokenGroups = tokenGroupMap(groupTokenIds, membership.rows, reachable);
 
   const edition = await readEditionFacts({ workspaceId, db: pool, user });
@@ -322,7 +342,7 @@ async function buildSummary(
     certops: certops === null ? "unknown" : certops,
     alerts: {
       smtpConfigured: smtpConfigured === undefined ? "unknown" : smtpConfigured,
-      contactGroups: summarizeContactGroups(settings.rows[0], contacts.rows),
+      contactGroups: summarizeContactGroups(config, contacts.rows, reachable),
     },
     references: {
       tokenIds: splitExisting(tokenIds, tokenRefs.rows.map((r) => r.id)),

@@ -7,12 +7,14 @@
  */
 
 const { certopsCapabilityFreshnessMs } = require("./agentRegistry");
+const { HTTP01_CAPABILITY, HTTP01_CAPABILITY_REASON } = require("./acmeChallenge");
 
 const EVIDENCE_CLAIM_BINDING_CAPABILITY = "evidence-claim-binding-v1";
 // ADR-0012 decisions 17/20i: freshness-gated capability an agent must
 // declare before it can claim a distribute-trust/revoke-trust job - a
 // higher-stakes surface than an ordinary certificate deploy, so it requires
 // the same "declared AND fresh" proof evidence-claim-binding requires.
+const CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY = "certbot-account-evidence-v1";
 const TRUST_ANCHOR_DEPLOY_CAPABILITY = "trust-anchor-deploy-v1";
 // Gates AD CS enrollment and continuation jobs (issuerKind adcs). Stays
 // undeclared in released agents until qualified; the agent refuses them too.
@@ -108,6 +110,27 @@ function evaluateAgentJobEligibility({
   now = Date.now(),
 } = {}) {
   if (!agent || !job) return result(false, "facts_unavailable", false);
+  if (["revoke-from-issuer", "verify-issuer-revocation"].includes(job.operation) &&
+      (agent.platform !== "linux" || !job.assignedAgentId ||
+       !["issuer-acme-revocation-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability =>
+         hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
+           capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability, env, now })))) {
+    return result(false, "issuer_revocation_capability_unavailable");
+  }
+  if (job.payload?.certbotAccount &&
+      (agent.platform !== "linux" || !job.assignedAgentId ||
+       ![CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY, EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability =>
+         hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
+           capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability, env, now })))) {
+    return result(false, "certbot_account_evidence_capability_unavailable");
+  }
+  // An older agent would ignore the challenge fields and try DNS-01.
+  if (job.payload?.challengeType !== undefined &&
+      (agent.platform !== "linux" || !job.assignedAgentId ||
+       !hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
+         capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability: HTTP01_CAPABILITY, env, now }))) {
+    return result(false, HTTP01_CAPABILITY_REASON);
+  }
   const binding = job.payload?.target?.type === "windows-iis" ? job.payload.target.binding : null;
   if (binding?.address != null && binding.address !== "*" && binding.address !== "0.0.0.0" &&
       (agent.platform !== "win32" || !hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
@@ -316,6 +339,7 @@ function explainAgentJobEligibility(args = {}) {
 module.exports = {
   ADCS_ENROLL_CAPABILITY,
   ADCS_ENROLL_CAPABILITY_REASON,
+  CERTBOT_ACCOUNT_EVIDENCE_CAPABILITY,
   EVIDENCE_CLAIM_BINDING_CAPABILITY,
   TRUST_ANCHOR_DEPLOY_CAPABILITY,
   evaluateAgentJobEligibility,

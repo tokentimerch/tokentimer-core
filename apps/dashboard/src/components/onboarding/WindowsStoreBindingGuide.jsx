@@ -196,13 +196,20 @@ export default function WindowsStoreBindingGuide({
           <Button
             size='sm'
             variant='link'
+            color='inherit'
+            textDecoration='underline'
             onClick={() => setReadAttempt(n => n + 1)}
           >
             Try again
           </Button>
         </StatusPanel>
       )}
-      <PrimaryButton isDisabled={!canAssign} isLoading={busy} onClick={assign}>
+      <PrimaryButton
+        wrapLabel
+        isDisabled={!canAssign}
+        isLoading={busy}
+        onClick={assign}
+      >
         Authorize Windows store installation
       </PrimaryButton>
       {error && <StatusPanel status='error'>{error}</StatusPanel>}

@@ -16,6 +16,16 @@ it('distinguishes an unrecorded rotation from an unknown or retained deadline', 
   const items = [
     missing,
     {
+      name: 'Manual preview',
+      kvDeadline: 'needed',
+      kvRetainedDeadline: { date: '2030-03-15', reason: 'manual' },
+    },
+    {
+      name: 'Other path',
+      kvDeadline: 'needed',
+      kvRotation: { reason: 'no_rule' },
+    },
+    {
       ...missing,
       name: 'Existing secret',
       kvRetainedDeadline: { date: '2030-07-15', reason: 'unavailable' },
@@ -43,7 +53,17 @@ it('distinguishes an unrecorded rotation from an unknown or retained deadline', 
     </ChakraProvider>
   );
 
+  const preview = screen.getByRole('region', { name: 'Import preview' });
+  expect(preview).toHaveAttribute('tabindex', '0');
+  expect(preview).toContainElement(screen.getByRole('table'));
   const pending = screen.getByRole('row', { name: /New secret/ });
+  const manual = screen.getByRole('row', { name: /Manual preview/ });
+  expect(manual).toHaveTextContent('Manual date will be kept');
+  expect(manual).toHaveTextContent('Mar 15, 2030');
+  expect(manual).not.toHaveTextContent('Date needed');
+  expect(screen.getByRole('row', { name: /Other path/ })).toHaveTextContent(
+    'No matching rotation rule'
+  );
   expect(pending).toHaveTextContent('Last recorded rotation · Not recorded');
   expect(pending).toHaveTextContent('Date needed');
 

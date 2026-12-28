@@ -116,7 +116,7 @@ function readLock(file) {
   }
 }
 
-/** @returns {{ id: string, abandoned: boolean }|null} null when it is gone. */
+/** @returns {{ id: string, ino: bigint, abandoned: boolean }|null} null when it is gone. */
 function inspectLock(file, { staleMs, now }) {
   const lock = readLock(file);
   if (lock === null) return null;
@@ -129,30 +129,33 @@ function inspectLock(file, { staleMs, now }) {
   }
   return {
     id: crypto.createHash("sha256").update(`${stat.ino}:${stat.mtimeNs}:${content}`).digest("hex").slice(0, 16),
+    ino: stat.ino,
     abandoned: isHolderGone(record) || now() - Number(stat.mtimeNs / 1000000n) > staleMs,
   };
 }
 
 /**
- * Removes the abandoned lock `id`, never a newer one. Every waiter sees the
- * same abandoned lock at once, so checking it and then removing it by path
- * could remove the lock that a faster waiter has just taken. A waiter must
- * first create a claim named after that exact lock. Only the claim holder can
- * remove it, so it cannot change between the check and the removal.
- * @returns {boolean} true when this waiter removed it.
+ * Release and takeover claim the same lock identity before unlinking. Otherwise
+ * the holder could release an expired lock between a waiter's final check and
+ * unlink, leaving a new owner's lock at the same path.
+ * @returns {boolean} true when the waiter should retry immediately.
  */
-function removeAbandonedLock(file, id, options) {
+function removeIfCurrent(file, id, options) {
   const claim = `${file}.${id}`;
   const handle = createExclusive(claim);
   if (handle === null) {
     // Another waiter is removing it. Take over only if that waiter died too.
     const other = inspectLock(claim, options);
-    if (other?.abandoned) removeAbandonedLock(claim, other.id, options);
+    if (other?.abandoned) removeIfCurrent(claim, other.id, options);
     return false;
   }
   try {
     if (inspectLock(file, options)?.id !== id) return false;
-    fs.unlinkSync(file);
+    try {
+      fs.unlinkSync(file);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
     return true;
   } finally {
     fs.closeSync(handle);
@@ -221,7 +224,7 @@ async function withFileLock(key, task, options = {}) {
       const current = inspectLock(lockPath, { staleMs, now });
       // Released between our create and this read: retry at once.
       if (current === null) continue;
-      if (current.abandoned && removeAbandonedLock(lockPath, current.id, { staleMs, now })) continue;
+      if (current.abandoned && removeIfCurrent(lockPath, current.id, { staleMs, now })) continue;
       refusals = 0;
     } catch (err) {
       // Windows briefly refuses access to a file that is being deleted.
@@ -241,20 +244,18 @@ async function withFileLock(key, task, options = {}) {
   try {
     return await task();
   } finally {
-    // After a very long task, another waiter may have replaced this lock.
-    let owned = true;
     try {
-      owned = fs.fstatSync(handle, { bigint: true }).ino === fs.statSync(lockPath, { bigint: true }).ino;
-    } catch {
-      // The removal below reports anything other than an absent lock.
-    }
-    try {
-      fs.closeSync(handle);
-    } catch {
-      // ignore close errors; unlink is what matters
-    }
-    try {
-      if (owned) fs.unlinkSync(lockPath);
+      let current;
+      let ownedInode;
+      try {
+        ownedInode = fs.fstatSync(handle, { bigint: true }).ino;
+        current = inspectLock(lockPath, { staleMs, now });
+      } finally {
+        fs.closeSync(handle);
+      }
+      if (current?.ino === ownedInode) {
+        removeIfCurrent(lockPath, current.id, { staleMs, now });
+      }
     } catch (unlinkErr) {
       if (!unlinkErr || unlinkErr.code !== "ENOENT") {
         // Best-effort release; log rather than throw from a finally block,

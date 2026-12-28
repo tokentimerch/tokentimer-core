@@ -38,8 +38,9 @@ the same surface with the operator-relevant caveats.
 | bootstrap token | yes (install) | Preferably **not** a flag. With neither `TOKENTIMER_AGENT_BOOTSTRAP_TOKEN` nor `--bootstrap-token` set, the installer reads it from a hidden prompt, so nothing lands in shell history or process listings. |
 | `--bootstrap-token TOKEN` | no | Works, but discouraged: argv is visible in process listings while the installer runs. Prefer the prompt or the env var. |
 | `--ca-bundle PATH` | no | PEM CA bundle for a private-CA control plane; copied into the state dir and referenced as `caBundlePath`. Note it *replaces* the default trust store for control-plane requests rather than extending it. |
-| `--write-path PATH` | no | Absolute directory the agent may write certificates into. Repeatable. Installed into a systemd drop-in `ReadWritePaths` list. Never grants all of `/etc`. Do not use this for the OS trust store (the installer takes ownership of `--write-path` dirs). |
+| `--write-path PATH` | no | Absolute directory the agent may write certificates into. Repeatable. Installed into a systemd drop-in `ReadWritePaths` list. Never grants all of `/etc`. Do not use this for the OS trust store (the installer takes ownership of `--write-path` dirs). Pass every path again on each re-run: the installer lists the folders it removes, with the options that keep them. |
 | `--write-paths-file F` | no | One absolute path per line (`#` comments and blank lines allowed), merged with `--write-path`. |
+| `--acme-webroot PATH` | no | Existing web server directory for [HTTP-01](../dns-and-acme.md#use-http-01-through-a-webroot). Repeatable. Lets the agent write to `PATH/.well-known/acme-challenge` only and keeps the owner. Pass it again on every re-run. |
 | `--trust-store` | no | Linux: require the OS trust-store grant (the default is to apply it automatically on Debian/Ubuntu and RHEL/AlmaLinux when `update-ca-certificates` or `update-ca-trust` is present). Windows: accepted for flag parity; LocalSystem already has `LocalMachine\Root` and `LocalMachine\CA`. |
 | `--no-trust-store` | no | Linux: skip the OS trust-store sandbox/ACL grant. Windows: accepted, no effect (the service still runs as LocalSystem). |
 | `--reload-service NAME` | no | Allows `systemctl reload NAME` through a generated polkit rule. Repeatable. Allowlist: `nginx`, `apache`/`apache2`, `httpd`, `haproxy`. Polkit rather than sudoers because the unit keeps `NoNewPrivileges=true`, under which sudo cannot escalate at all. On Windows this flag is accepted for parity and does not install a polkit rule. A re-run merges with the reload grants already on the host, so adding one service never drops another. |
@@ -54,12 +55,13 @@ the same surface with the operator-relevant caveats.
 From 0.24.0, the service may use at most 512 MiB and no swap, so it cannot starve other applications on the host. Expect about 50 MiB at rest, 100 MiB during a Certbot renewal and up to 200 MiB during a long TokenTimer outage.
 
 - Programs the agent starts count too, such as the ACME client and reload commands. A daemon started directly by a hook also counts: let hooks use `systemctl` instead.
-- To change the limit, [re-run the installer](../operations.md#upgrade-and-uninstall) with your original options and add `--memory-max 1G`, for example. Do not use `systemctl edit`: the installer replaces that file.
+- To change the limit, [re-run the installer](../operations.md#upgrade-and-uninstall) with your original options and add `--memory-max 1G`, for example. The installer overwrites `systemctl edit` changes.
+- Each run removes write access to omitted certificate directories. Check `systemctl cat tokentimer-agent | grep ReadWritePaths` first and repeat each original `--write-path`. Keep system trust stores out of that list.
 - To check the limit in bytes, run `systemctl show tokentimer-agent -p MemoryMax`.
 - On a host that still uses cgroup v1, as RHEL 8 does by default, the limit does not cover swap, which a leak could fill. Start the host with the kernel option `systemd.unified_cgroup_hierarchy=1` to cover swap too.
 - At the limit, the kernel stops the agent, which systemd restarts, or a program it started, whose job then fails. Undelivered job results stay on disk.
 - A job that was running when the agent stopped is not resumed. It shows **Needs reconciliation** once its lease and a grace period have expired, about 75 minutes by default. [Check its effects on the host](../operations.md#recover-a-failed-job) before you request new work for that certificate.
-- To find the cause, run `journalctl -u tokentimer-agent | grep -Ei "memory limit|OOM killer"`.
+- Check `journalctl -u tokentimer-agent | grep -Ei "memory limit|OOM killer"` and confirm the affected process in `journalctl -k`. Service counters include earlier child processes.
 
 The Windows service has no memory limit yet.
 

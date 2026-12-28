@@ -1696,7 +1696,7 @@ paths:
       summary: Withdraw my unapproved request before execution
       operationId: cancelOperatorRequest
       description: >-
-        Needs the scope for the stored request (mcp:renew:request or mcp:issue:request) and remains available when new requests are disabled or CertOps is paused. Authentication, scope and ownership still apply. May withdraw waiting approvals or claimable pending jobs without human approval. Withdrawal races atomically with approval and agent claim; if either wins first, return 409 without claiming execution was prevented. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_cancel_request_output.
+        Needs the scope for the stored request (mcp:renew:request or mcp:issue:request) and remains available when new requests are disabled or CertOps is paused. Authentication, scope and ownership still apply. Withdraw a request waiting for approval or queued without human approval. An agent's first claim ends the cancellation window for a queued renewal. If approval or claim wins the race, the response is 409. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_cancel_request_output.
       security:
         - operatorConnectionAuth: []
       parameters:
@@ -1829,14 +1829,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            Refused for a stable reason: the plan does not match or the certificate changed
-            since the preview, the request id was used for something different, the certificate
-            is retired or unmanaged, the certificate authority is at capacity, or the workspace
-            is paused. The code says which; the message is fixed wording.
+            Submission rechecks the plan, eligibility, capacity and workspace state.
+            A changed plan or reused request ID with different input also returns 409.
+            An active renewal can block a new request that would queue immediately.
+            CERTOPS_RENEWAL_ALREADY_IN_PROGRESS includes jobId only for the originating
+            connection. Resolve an outstanding publication before trying again.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
         "410":
           description: The preview expired
           content:
@@ -1844,7 +1845,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Too many assistant requests await approval, or Cloud monthly renewal quota is exhausted (CERTOPS_RENEWAL_QUOTA_EXCEEDED)
+          description: Too many automation token or assistant requests await approval, or Cloud monthly renewal quota is exhausted (CERTOPS_RENEWAL_QUOTA_EXCEEDED)
           content:
             application/json:
               schema:
@@ -1859,7 +1860,11 @@ paths:
       summary: Preview renewing one certificate
       operationId: previewOperatorRenewal
       description: >-
-        Needs the mcp:renew:request scope, and the instance flag MCP_OPERATOR_WRITES_ENABLED and the workspace setting must both be on. Changes nothing except storing an expiring plan record. Runs the same validation a real renewal would, so it refuses what could not be renewed. The body is closed: only identityId. Response shape: packages/contracts/mcp/mcp-renew-tools.schema.json definition tt_preview_renew_output.
+        Requires mcp:renew:request and both write switches. Accepts only identityId.
+        Stores an expiring plan without creating a job. If no eligible agent is
+        available, effect.warnings explains that the job may wait. Submission
+        rechecks the constraints. See tt_preview_renew_output in
+        packages/contracts/mcp/mcp-renew-tools.schema.json.
       security:
         - operatorConnectionAuth: []
       responses:
@@ -1887,14 +1892,14 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            Refused for a stable reason: the plan does not match or the certificate changed
-            since the preview, the request id was used for something different, the certificate
-            is retired or unmanaged, the certificate authority is at capacity, or the workspace
-            is paused. The code says which; the message is fixed wording.
+            The workspace is paused or the renewal cannot proceed.
+            An active renewal can block a new request that would queue immediately.
+            CERTOPS_RENEWAL_ALREADY_IN_PROGRESS includes jobId only for the originating
+            connection. Resolve an outstanding publication before trying again.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
         "410":
           description: The preview expired
           content:
@@ -1902,7 +1907,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Too many assistant requests are already waiting for approval
+          description: Too many automation token or assistant requests are already waiting for approval
           content:
             application/json:
               schema:
@@ -3563,9 +3568,10 @@ paths:
         administers. The same transaction remaps contact-group join rows
         (same destination id, else same group name, else dropped), moves
         linked endpoint monitors, and moves linked managed certificates
-        plus their targets, instances, jobs, and evidence. Unique collisions
-        in the destination return 409 TRANSFER_CONFLICT and leave the
-        source unchanged.
+        plus their targets, instances, jobs, and evidence. Automation token expiry
+        records must stay in the source workspace. Selecting any of them returns
+        409 TRANSFER_CONFLICT with their tokenId and code AUTOMATION_TOKEN_EXPIRY
+        in details. A conflict in either workspace cancels the entire transfer.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
       requestBody:
@@ -3622,7 +3628,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Destination already has a conflicting managed certificate or job
+          description: The source selection or destination conflicts with the transfer
           content:
             application/json:
               schema:
@@ -4042,6 +4048,10 @@ paths:
     get:
       tags: [Audit]
       summary: Export audit events
+      description: >-
+        Personal exports follow the same workspace access and CertOps field
+        visibility as the personal audit feed. Searches match only the action
+        for CertOps events with restricted details.
       parameters:
         - in: query
           name: scope
@@ -4165,6 +4175,12 @@ paths:
     get:
       tags: [Audit]
       summary: List audit events
+      description: >-
+        Requires a manager or admin role in at least one workspace, or system
+        administrator access. Personal CertOps history follows current access
+        in each event's workspace. For events in a workspace where the caller
+        is a viewer, it omits topology and machine token details, and searches
+        match only the action.
       parameters:
         - $ref: "#/components/parameters/limitParam"
         - $ref: "#/components/parameters/offsetParam"
@@ -4225,9 +4241,10 @@ paths:
       summary: Legacy workspace audit feed
       description: >-
         Any workspace member can read this feed. For a viewer, CertOps events
-        omit agent, server, path and location fields from metadata, which then
-        holds topologyRedacted true, and the feed leaves out
-        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY.
+        omit agent, server, path and location fields as well as machine token
+        names, prefixes and scopes from metadata. When fields are removed,
+        metadata includes topologyRedacted true. The feed omits
+        OPERATOR_CONNECTION_INITIALIZED and OPERATOR_READ_ACTIVITY for viewers.
       parameters:
         - in: query
           name: workspace_id
@@ -4396,6 +4413,12 @@ paths:
                 code: VAULT_PERMISSION_DENIED
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The scan could not safely distinguish Vault KV paths and certificate fields. Check the inventory for duplicates and scan again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "429":
           $ref: "#/components/responses/AutomationRateLimited"
         "500":
@@ -4460,6 +4483,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationImportResponse"
+        "409":
+          description: The import conflicts with its scan or cleanup state. Check the completed scan and retry with matching items.
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -4752,6 +4777,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationImportResponse"
+        "409":
+          description: The import conflicts with its scan or cleanup state. Check the completed scan and retry with matching items.
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -4764,7 +4791,7 @@ paths:
           $ref: "#/components/responses/InternalError"
   /api/v1/workspaces/{workspaceId}/automation-tokens:
     parameters:
-      - $ref: "#/components/parameters/workspaceIdParam"
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [Integrations]
       summary: List workspace automation tokens
@@ -4829,7 +4856,7 @@ paths:
           $ref: "#/components/responses/NotFound"
   /api/v1/workspaces/{workspaceId}/automation-tokens/{tokenId}:
     parameters:
-      - $ref: "#/components/parameters/workspaceIdParam"
+      - { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
       - name: tokenId
         in: path
         required: true
@@ -4886,12 +4913,24 @@ paths:
                   planId: { type: string, format: uuid }
                   planHash: { type: string, pattern: '^[a-f0-9]{64}$' }
                   expiresAt: { type: string, format: date-time }
-                  effect: { type: object, description: Renewal effect including approval authority and standing renewal impact. }
+                  effect:
+                    type: object
+                    description: Approval policy and renewal impact. Submission rechecks the plan.
+                    properties:
+                      warnings:
+                        type: array
+                        items: { type: string }
+                        description: No eligible agent is a warning. The job may wait in the queue.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: Workspace paused or certificate is not eligible for renewal }
+        "409":
+          description: A pause, an ineligible certificate, an active renewal or an unresolved publication blocks the preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewalConflict"
         "429": { description: Rate limit exceeded }
   /api/v1/workspaces/{workspaceId}/automation-renewals/requests:
     parameters:
@@ -4923,7 +4962,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: Expired or changed plan, request conflict, pause, or renewal eligibility refusal
+          description: Expired or changed plan, request conflict, pause, active renewal, unresolved publication or eligibility refusal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewalConflict"
         "429": { description: Rate limit or workspace renewal quota exceeded }
   /api/v1/workspaces/{workspaceId}/automation-renewals/requests/{requestRecordId}:
     parameters:
@@ -4948,12 +4991,41 @@ paths:
       tags: [Account]
       summary: Delete authenticated account
       operationId: deleteAccount
-      description: Deletes or anonymizes the authenticated account, with ownership safety checks.
+      description: |
+        Deletes your account and any workspace you created where you are the only member.
+        This disconnects your assistants and cancels their unstarted jobs.
+        If you receive ONLY_ADMIN, review the listed workspaces. Cancel to keep their
+        data. System administrator access does not transfer workspace ownership.
       parameters:
+        - $ref: "#/components/parameters/CsrfTokenHeader"
         - in: query
           name: force
+          description: |
+            Permanently delete the confirmed workspaces and their data for all members.
+            Only send true, 1 or yes after explicit confirmation. This cannot bypass LAST_SYSTEM_ADMIN.
           schema:
             type: boolean
+            default: false
+        - in: query
+          name: confirmed_workspace_id
+          description: |
+            Required with force. Repeat once per workspace ID listed by ONLY_ADMIN.
+            If confirmation is missing or stale, restart without force and review the new list.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            uniqueItems: true
+            items: { type: string, format: uuid }
+        - in: query
+          name: workspace_confirmation
+          description: |
+            Required with force. Send the value returned by ONLY_ADMIN unchanged.
+            Restart without confirmation if a workspace was renamed or the deletion list changed.
+          schema:
+            type: string
+            pattern: "^[a-f0-9]{64}$"
       responses:
         "200":
           description: Account deletion completed
@@ -4964,12 +5036,66 @@ paths:
                 properties:
                   message:
                     type: string
-        "409":
-          description: Deletion blocked because user is sole admin in one or more workspaces
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/CsrfForbidden"
+        "404":
+          description: The authenticated user no longer exists.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                type: object
+                required: [error, code]
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [NOT_FOUND] }
+        "409":
+          description: |
+            ONLY_ADMIN lists workspaces that require deletion confirmation.
+            WORKSPACE_CONFIRMATION_CHANGED lists the current workspaces, which may be empty.
+            No account or workspace has been deleted. Review the list before trying again.
+            LAST_SYSTEM_ADMIN applies to self-hosted and Enterprise installations.
+            Grant system administrator access to another active user before retrying.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [error, code, workspaces, workspace_confirmation]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [ONLY_ADMIN] }
+                      workspace_confirmation: { type: string, pattern: "^[a-f0-9]{64}$" }
+                      workspaces:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                  - type: object
+                    required: [error, code, workspaces]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [WORKSPACE_CONFIRMATION_CHANGED] }
+                      workspaces:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                  - type: object
+                    required: [error, code]
+                    properties:
+                      error: { type: string }
+                      code: { type: string, enum: [LAST_SYSTEM_ADMIN] }
+        "429":
+          description: Rate limit exceeded
         "500":
           $ref: "#/components/responses/InternalError"
   /api/admin/users/{userId}/system-admin:
@@ -4977,7 +5103,7 @@ paths:
       tags: [Account]
       summary: Grant or revoke system admin
       operationId: setSystemAdmin
-      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
+      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Sets installation-wide system admin (`users.is_admin`) for a user. Requires an authenticated system admin. The last system admin cannot demote themselves. Revoking also removes the Manager access that the role automatically gave this user since version 0.24.0. Older access may stay, and `manager_access_to_review` lists it. The access of other users does not change. On TokenTimer Cloud this route does not exist; TokenTimer operates the instance.
       parameters:
         - $ref: "#/components/parameters/userIdParam"
       requestBody:
@@ -5002,12 +5128,28 @@ paths:
                     type: integer
                   is_admin:
                     type: boolean
+                  manager_access_to_review:
+                    type: array
+                    description: After a removal, the workspaces where this user is still Manager and no record shows who gave this access, usually because it is from before version 0.24.0. Empty when there is nothing to review.
+                    items:
+                      type: object
+                      required: [workspace_id, workspace_name]
+                      properties:
+                        workspace_id:
+                          type: string
+                          format: uuid
+                        workspace_name:
+                          type: string
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          description: Rate limit exceeded.
         "500":
           $ref: "#/components/responses/InternalError"
   /api/admin/sso/group-mappings:
@@ -6283,14 +6425,84 @@ paths:
                     type: integer
                   counts:
                     type: object
-                    required: [outside_threshold, due, suppressed]
+                    required: [outside_threshold, due, blocked, suppressed]
                     properties:
                       outside_threshold:
                         type: integer
                       due:
                         type: integer
+                      blocked:
+                        type: integer
+                        description: Threshold reached, but no contact group can alert anybody.
                       suppressed:
                         type: integer
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/contact-groups/removal-impact:
+    get:
+      tags: [Workspaces]
+      summary: Check contact groups before removing a contact or webhook
+      operationId: getContactGroupRemovalImpact
+      description: >-
+        Lists the contact groups that could no longer alert anybody without the
+        contact or webhook, with the assets, agents and certificate distributions
+        that have no other working group. Read-only. Requires workspace admin or manager role. Provide
+        exactly one of contact_id and webhook_name.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - name: contact_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: webhook_name
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Contact groups that lose their last way to alert
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, default_group]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, is_default, assets, agents, distributions]
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        is_default:
+                          type: boolean
+                        assets:
+                          type: integer
+                        agents:
+                          type: integer
+                        distributions:
+                          type: integer
+                  default_group:
+                    type: object
+                    nullable: true
+                    description: Group that receives the alerts instead. Null when it cannot alert anybody.
+                    required: [id, name]
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
@@ -7775,6 +7987,13 @@ paths:
                 properties:
                   weekly_digest_day:
                     $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
+                  contact_groups:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorkspaceAlertContactGroup"
+                  default_contact_group_id:
+                    type: string
+                    nullable: true
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7798,6 +8017,15 @@ paths:
               properties:
                 weekly_digest_day:
                   $ref: "#/components/schemas/WorkspaceWeeklyDigestDay"
+                contact_groups:
+                  type: array
+                  description: Replaces the entire saved list when supplied. An existing empty group keeps its assignments. A new empty group is ignored. Omitting a saved group from this list removes its assignments. A blank name for an existing group fails the update.
+                  items:
+                    $ref: "#/components/schemas/WorkspaceAlertContactGroup"
+                default_contact_group_id:
+                  type: string
+                  nullable: true
+                  description: Accepts a saved group ID. Send this field by itself to change the default without editing groups. A null or unknown ID selects the first saved group with a contact or webhook, if any.
       responses:
         "200":
           description: Alert settings update result
@@ -7855,8 +8083,9 @@ paths:
         with sourceCount reporting all historical associations,
         activeSourceCount reporting current managed sources, and locationCount
         reporting the full observation count. Viewer
-        responses omit key, source and deployment references, renewal agent
-        names and the revocation detail. Each source period
+        responses omit key, source and deployment references and targetHostname.
+        Renewal agent identifiers, names, hostnames and revocation detail are
+        null for viewers. topologyRedacted is true when a value was hidden. Each source period
         includes its linked tokenId when a matching token exists. Retiring an
         identity closes periods still pointing to it and releases its managed
         quota; periods already rotated to another identity remain open.
@@ -7882,9 +8111,10 @@ paths:
           name: q
           description: >-
             Case-insensitive substring match on common name, managed name,
-            display name, issuer, source reference, and SHA-256 fingerprint
+            display name, issuer, and SHA-256 fingerprint
             (colons/spaces ignored; fingerprint matches require at least four
-            hex characters).
+            hex characters). Source references are searchable only with
+            workspace manager or admin access.
           schema: { type: string, maxLength: 256 }
         - in: query
           name: sort
@@ -7900,6 +8130,48 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/workspaces/{id}/certops/revocation-origins:
+    get:
+      tags: [CertOps]
+      operationId: listCertOpsRevocationOrigins
+      summary: List revocation responder origins advertised by observed certificates
+      description: >-
+        Requires workspace_manager or higher. For each agent that currently
+        observes a certificate, lists the HTTP(S) origins found in certificate
+        OCSP and CRL extensions and whether that agent's local configuration
+        approves them. The control plane never contacts these addresses and
+        cannot change an agent's approved origins; an operator does that in the
+        agent configuration file and then restarts the agent.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - in: query
+          name: fingerprintSha256
+          description: >-
+            Limit the result to agents that observe this certificate and add
+            its own addresses. Each agent still lists every origin it reports,
+            so a configuration can be prepared without dropping one.
+          schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200":
+          description: Responder origins by agent
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, truncated]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CertOpsAgentRevocationOrigins"
+                  truncated:
+                    type: boolean
+                    description: More agents or origins exist than this response lists.
+        "400": { description: Invalid certificate fingerprint }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /api/v1/workspaces/{id}/certops/certificate-identities/{identityId}/windows-renewal:
     get:
       tags: [CertOps]
@@ -7998,9 +8270,10 @@ paths:
         without a management period for it. Each contains managedCertificateId,
         source and sourceRef; these candidates do not create history or resume
         automation. An explicit re-add with selected renewal settings starts a
-        new period. Retired identities cannot be re-added. Viewer responses redact
-        deployment and source references and targetHostname, including
-        restartableSources.sourceRef.
+        new period. Retired identities cannot be re-added. Viewer responses omit
+        key, deployment and source references and targetHostname, including
+        restartableSources.sourceRef. Renewal agent identifiers, names, hostnames
+        and revocation detail are null. topologyRedacted is true when a value was hidden.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -8201,6 +8474,17 @@ paths:
         - $ref: "#/components/parameters/certOpsCertificateRenewalDisabledParam"
         - $ref: "#/components/parameters/certOpsCertificateKeyNotAgentDeployableParam"
         - $ref: "#/components/parameters/certOpsCertificateExcludeRetiredParam"
+        - in: query
+          name: sort
+          description: >-
+            Defaults to earliest expiry first. For viewers, certificate sorting
+            uses public names and keyLocality sorting uses key mode, omitting
+            source and key references from the sort keys.
+          schema: { type: string, enum: [certificate, status, expiry, keyLocality, source] }
+        - in: query
+          name: direction
+          description: Requires sort. Defaults to ascending when sort is supplied.
+          schema: { type: string, enum: [asc, desc] }
       responses:
         "200":
           description: Managed certificate inventory
@@ -8210,9 +8494,7 @@ paths:
                 $ref: "#/components/schemas/CertOpsManagedCertificateListResponse"
         "400":
           description: >-
-            A filter value is outside the column constraint or is not a boolean.
-            Rejected rather than answered with an empty page that reads like a
-            real result.
+            Invalid certificate filter, sort key or sort direction.
           content:
             application/json:
               schema:
@@ -8347,6 +8629,128 @@ paths:
                     code: CERTOPS_CERTIFICATE_NOT_FOUND
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation:
+    get:
+      tags: [CertOps]
+      summary: Read issuer revocation eligibility and requests of a certificate
+      operationId: getCertOpsIssuerRevocation
+      description: >-
+        Applies the same checks as a new request without creating one, and returns the latest requests of this
+        registration. A CA response and a confirmed revocation are separate states. The deployment list contains only
+        what TokenTimer knows and does not prove that no other copy exists. Workspace viewers receive this answer
+        without agent and deployment names.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Eligibility, exact certificate, known deployments and requests
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsIssuerRevocation" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "Certificate not found, or issuer revocation is unavailable for this deployment" }
+    post:
+      tags: [CertOps]
+      summary: Request issuer revocation of a certificate
+      operationId: requestCertOpsIssuerRevocation
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, expectedFingerprintSha256, reason, idempotencyKey]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                reason: { type: integer, enum: [0, 1, 3, 4, 5] }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Revocation request created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
+        "200":
+          description: Existing idempotent request returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { description: Internal server error }
+        "503": { description: Service unavailable }
+        "400": { description: Invalid request }
+        "403": { description: Forbidden }
+        "404": { description: Certificate or endpoint not found }
+        "409": { description: Request conflicts with current certificate or existing operation }
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation/{jobId}/confirm:
+    post:
+      tags: [CertOps]
+      summary: Confirm a pending issuer revocation again
+      operationId: confirmCertOpsIssuerRevocation
+      description: >-
+        A change of the Job approval setting, of a permission or of the workspace managers clears the pending
+        confirmation and its approval. Only the person who requested the revocation can confirm it again. The call
+        changes nothing while the confirmation is still valid.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: jobId, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, expectedFingerprintSha256]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                expectedFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "200":
+          description: Request confirmed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { description: Internal server error }
+        "503": { description: Service unavailable }
+        "400": { description: Invalid confirmation }
+        "403": { description: The user did not request this revocation or has no write permission }
+        "404": { description: Request or endpoint not found }
+        "409": { description: The request is no longer waiting or its certificate changed }
+  /api/v1/workspaces/{id}/certops/certificates/{certId}/issuer-revocation/{jobId}/check:
+    post:
+      tags: [CertOps]
+      summary: Check the revocation status of a request now
+      operationId: checkCertOpsIssuerRevocation
+      description: >-
+        Asks the issuing agent to read the OCSP or CRL status of the original certificate. It never contacts the ACME
+        API and never sends the revocation request again. A check that is already waiting is returned as is.
+      parameters:
+        - $ref: "#/components/parameters/workspaceIdParam"
+        - { in: path, name: certId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: jobId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: Status check queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CertOpsJobDetailResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { description: Internal server error }
+        "503": { description: Service unavailable }
+        "400": { description: Invalid request }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Not available in this deployment }
+        "409": { description: "The request does not exist, is already confirmed or has no status to check" }
   /api/v1/workspaces/{id}/certops/certificates/{certId}/observations:
     get:
       tags: [CertOps]
@@ -8560,6 +8964,11 @@ paths:
         key mode is not agent-deployable, or when it is deployed in more than
         one location: the schema records a single deployment path, so a second
         location would silently go unrenewed behind a badge reading "auto".
+
+        The payload selects the domain validation. DNS-01 needs dnsZone and
+        dnsProvider. HTTP-01 needs challengeType "http-01" and webrootRef, and
+        runs on the agent that recorded the deployment path. HTTP-01 is refused
+        for a certificate whose recorded names include a wildcard.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -9253,7 +9662,11 @@ paths:
       tags: [CertOps]
       summary: List certificate targets
       operationId: listCertOpsTargets
-      description: Returns the workspace's certificate targets (deployment/observation locations such as hosts, endpoints, load balancers, or Kubernetes secrets). Targets never hold key material. For a workspace viewer, name, sourceRef, hostname, url and deploymentReference are null and topologyRedacted is true.
+      description: >-
+        Returns certificate targets such as hosts, endpoints, load balancers or
+        Kubernetes secrets. Targets never hold key material. For a workspace
+        viewer, name, sourceRef, hostname, url, deploymentReference and
+        responsibleAgentId are null. topologyRedacted is true when a value was hidden.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/limitParam"
@@ -9307,6 +9720,13 @@ paths:
                           description: True when names or references were hidden from a viewer. Absent otherwise.
                         targetType:
                           type: string
+                        locationKind:
+                          type: string
+                          nullable: true
+                        responsibleAgentId:
+                          type: string
+                          nullable: true
+                          description: Protocol agent identifier. Null for viewers or targets without an agent.
                         status:
                           type: string
                         source:
@@ -10410,7 +10830,7 @@ paths:
           name: operation
           schema:
             type: string
-            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
+            enum: [issue, renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, protocol_smoke, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
         - in: query
           name: source
           schema:
@@ -10428,8 +10848,10 @@ paths:
             maxLength: 128
         - in: query
           name: q
-          description: Case-insensitive substring match on job id, subject id, operation,
-            status, and related public job fields (max 128 characters).
+          description: >-
+            Case-insensitive substring match on job id, subject id, operation,
+            source and public certificate or trust anchor fields. Managers and
+            administrators can also search by agent and certificate source reference.
           schema:
             type: string
             maxLength: 128
@@ -10533,8 +10955,10 @@ paths:
                     error: Target agent not found in this workspace
                     code: CERTOPS_TARGET_AGENT_NOT_FOUND
         "409":
-          description: idempotencyKey conflict, workspace CertOps is paused, per-CA
-            renewal capacity exceeded, the subject certificate has no
+          description: A second real renewal for the same certificate cannot queue
+            immediately while another real renewal is active. Other conflicts include
+            an idempotencyKey conflict, paused CertOps, per-CA capacity exceeded, or
+            a subject certificate with no
             agent-manageable key custody, or (for
             "distribute-trust"/"revoke-trust") the trust anchor is not currently
             active or the idempotencyKey (scoped to its full operation/target
@@ -10543,8 +10967,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/RenewalConflict"
               examples:
+                renewalInProgress:
+                  value:
+                    error: A renewal is already in progress for this certificate
+                    code: CERTOPS_RENEWAL_ALREADY_IN_PROGRESS
+                    jobId: "6731f38a-f8a4-46aa-b5d6-d6cac2aba529"
                 idempotencyConflict:
                   value:
                     error: Idempotency key was already used with a different CertOps job request
@@ -10924,8 +11353,10 @@ paths:
       description: >-
         Fences further control-plane execution for this job. Available to
         session-authenticated managers while the workspace is paused.
-        Supports agent jobs waiting for approval or assigned to or held by an
-        agent. Controller, bring-your-own executor, AD CS enrollment and
+        A real renewal queued without approval can be cancelled only before
+        its first agent claim. Other eligible agent jobs may be waiting for
+        approval, assigned or held by an agent. Controller, bring-your-own
+        executor, AD CS enrollment and
         material distribution jobs use their own lifecycle controls.
         Trust anchor jobs require a workspace administrator.
         Returns orphaned_unknown_effect if a real mutation may already
@@ -11759,7 +12190,7 @@ paths:
   /api/v1/workspaces/{id}/certops/agents/{agentId}/alert-settings:
     patch:
       tags: [CertOps]
-      summary: Update a CertOps agent's downtime alert settings
+      summary: Update downtime alerts and contact groups for newly discovered certificates
       operationId: updateCertOpsAgentAlertSettings
       description: >-
         Edits `downtimeAlertsEnabled`, `contactGroupId`, and/or
@@ -11768,6 +12199,10 @@ paths:
         `contactGroupIds` wins over `contactGroupId` when both are sent.
         Send `contactGroupIds: []` or `contactGroupId: null` to clear
         back to the workspace default. At least one field is required.
+        New certificates the agent discovers start with its contact groups
+        that still have a recipient, or with the workspace default when there
+        is none. Changing the groups does not reassign certificates already in
+        the inventory.
         Recorded as a CERTOPS_AGENT_ALERT_SETTINGS_UPDATED audit event.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
@@ -11994,6 +12429,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -12098,6 +12535,8 @@ paths:
             share one certificate_jobs table but the executor lane holds no
             lease, so allowing an executor token to end a job an agent is still
             executing would land the agent's side effects against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -12369,6 +12808,8 @@ paths:
             executor lane holds no lease, so allowing an executor token to end a
             job an agent is still executing would land the agent's side effects
             against a terminal row.
+            Jobs that ask the CA for a revocation or check its status return the
+            same code for every executor event.
           content:
             application/json:
               schema:
@@ -14489,6 +14930,121 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    CertOpsIssuerRevocation:
+      type: object
+      required: [eligibility, certificate, deployments, requests]
+      properties:
+        topologyRedacted:
+          type: boolean
+          description: True when the CA address, agent or deployment names were hidden from a viewer. Absent otherwise.
+        eligibility:
+          type: object
+          required: [eligible, approvalRequired, reasons]
+          properties:
+            eligible: { type: boolean }
+            approvalRequired: { type: boolean }
+            reasons:
+              type: array
+              items:
+                type: object
+                required: [code, message]
+                properties:
+                  code:
+                    type: string
+                    enum: [workspace_paused, role_required, certificate_not_active, receipt_missing, receipt_ambiguous, agent_unavailable, agent_capability_missing, request_exists]
+                  message: { type: string }
+        certificate:
+          type: object
+          nullable: true
+          description: Exact certificate that a new request would revoke. Null without a usable issuance record.
+          properties:
+            fingerprintSha256: { type: string }
+            commonName: { type: string, nullable: true }
+            serialNumber: { type: string, nullable: true }
+            issuer: { type: string, nullable: true }
+            notAfter: { type: string, format: date-time, nullable: true }
+            directoryOrigin: { type: string, nullable: true, description: Null for a workspace viewer. }
+            agentName: { type: string, nullable: true, description: Null for a workspace viewer. }
+        deployments:
+          type: object
+          required: [items, total]
+          properties:
+            total: { type: integer, minimum: 0 }
+            items:
+              type: array
+              maxItems: 50
+              description: Empty for workspace viewers. They receive only the total.
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  label: { type: string, nullable: true }
+                  status: { type: string }
+                  lastSeenAt: { type: string, format: date-time, nullable: true }
+        requests:
+          type: array
+          maxItems: 20
+          description: Newest first.
+          items:
+            type: object
+            required: [jobId, jobStatus, reason, replaced, certificate, request, approval, caResponse, confirmation, actions]
+            properties:
+              jobId: { type: string, format: uuid }
+              jobStatus: { type: string }
+              reason: { type: integer, enum: [0, 1, 3, 4, 5] }
+              replaced: { type: boolean, description: The registration now holds another certificate. }
+              certificate: { type: object }
+              request:
+                type: object
+                properties:
+                  state: { type: string, enum: [waiting, cleared, in_progress, cancelled, done] }
+                  by: { type: string, nullable: true }
+                  at: { type: string, format: date-time, nullable: true }
+                  clearedAt: { type: string, format: date-time, nullable: true }
+                  clearedMessage: { type: string, nullable: true }
+              approval:
+                type: object
+                properties:
+                  state: { type: string, enum: [not_required, pending, not_given, approved, cleared, rejected] }
+                  by: { type: string, nullable: true }
+                  at: { type: string, format: date-time, nullable: true }
+              caResponse:
+                type: object
+                description: Answer to the request. An accepted request is not yet a confirmed revocation.
+                properties:
+                  state: { type: string, enum: [none, accepted, rejected, no_reply, not_sent] }
+                  reasonCode:
+                    type: string
+                    nullable: true
+                    description: Recognized refusal category when available. Never contains raw agent diagnostics.
+                    enum: [issuer_policy_unavailable, issuer_identity_mismatch, issuer_account_unavailable, issuer_origin_denied, issuer_ca_unreachable, issuer_pre_send_failure, issuer_ca_rejected, null]
+                  at: { type: string, format: date-time, nullable: true }
+              confirmation:
+                type: object
+                description: Signed OCSP or CRL evidence for the original certificate.
+                properties:
+                  state: { type: string, enum: [not_started, checking, confirmed, deadline_passed] }
+                  startedAt: { type: string, format: date-time, nullable: true }
+                  deadlineAt: { type: string, format: date-time, nullable: true }
+                  nextCheckAt: { type: string, format: date-time, nullable: true }
+                  checkInProgress: { type: boolean }
+                  agentRetired: { type: boolean, description: The issuing agent can no longer perform a status check. }
+                  confirmedAt: { type: string, format: date-time, nullable: true }
+                  lastObservation:
+                    type: object
+                    nullable: true
+                    properties:
+                      verdict: { type: string, enum: [revoked, good, issuer_revoked, unknown, not_configured, disabled] }
+                      chainStatus: { type: string, enum: [valid, invalid, unknown] }
+                      checkedAt: { type: string, format: date-time }
+                      validUntil: { type: string, format: date-time, nullable: true }
+                      detail: { type: string, nullable: true, description: Null for a workspace viewer. }
+              actions:
+                type: object
+                properties:
+                  reconfirm: { type: boolean }
+                  cancel: { type: boolean }
+                  checkNow: { type: boolean }
     AutomationToken:
       type: object
       required: [id, workspace_id, name, token_prefix, scopes, inventory_token_id, created_at, expires_at, revoked_at, status]
@@ -14506,7 +15062,7 @@ components:
         revoked_at: { type: string, format: date-time, nullable: true }
         status: { type: string, enum: [active, expired, revoked] }
     MaterialDistribution_materialReconciliation: {"type":"object","additionalProperties":false,"required":["originalJobId","assignedAgentId","workspaceAuthorizationRevision","intent"],"properties":{"originalJobId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"assignedAgentId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"workspaceAuthorizationRevision":{"type":"string","pattern":"^[0-9]{1,20}$"},"intent":{"$ref":"#/components/schemas/MaterialDistribution_materialDeployment"}}}
-    MaterialDistribution_reconciliationReceipt: {"type":"object","additionalProperties":false,"required":["schemaVersion","workspaceId","originalJobId","groupId","bindingId","materialVersionId","generation","fingerprintSha256","observedAt","proofKind"],"properties":{"schemaVersion":{"enum":[1]},"workspaceId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"originalJobId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"groupId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"bindingId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"materialVersionId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"generation":{"$ref":"#/components/schemas/MaterialDistribution_generation"},"fingerprintSha256":{"$ref":"#/components/schemas/MaterialDistribution_fingerprint"},"observedAt":{"type":"string","format":"date-time","maxLength":40},"proofKind":{"enum":["staged","deployed"]}}}
+    MaterialDistribution_reconciliationReceipt: {"type":"object","additionalProperties":false,"required":["schemaVersion","workspaceId","originalJobId","groupId","bindingId","materialVersionId","generation","fingerprintSha256","observedAt","proofKind"],"properties":{"schemaVersion":{"enum":[1]},"workspaceId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"originalJobId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"groupId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"bindingId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"materialVersionId":{"$ref":"#/components/schemas/MaterialDistribution_uuid"},"generation":{"$ref":"#/components/schemas/MaterialDistribution_generation"},"fingerprintSha256":{"$ref":"#/components/schemas/MaterialDistribution_fingerprint"},"observedAt":{"type":"string","format":"date-time","maxLength":40},"proofKind":{"enum":["staged","deployed","absent"]}}}
     SsoProviderSlug:
       type: string
       pattern: '^[a-z0-9][a-z0-9_-]{0,62}$'
@@ -15969,6 +16525,20 @@ components:
           type: boolean
           description: Approved read-only verification without installation or reload.
 
+    FileAcmeIssuanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, accountId, accountUri, directoryUrl, certificatePem, certificateSha256, issuerPem, issuerSha256]
+      properties:
+        operationId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' }
+        accountId: { type: string, minLength: 1, maxLength: 512 }
+        accountUri: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        directoryUrl: { type: string, maxLength: 2048, pattern: '^https://[^\s/?#@]+(?:[/?#][^\s]*)?$' }
+        certificatePem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        certificateSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        issuerPem: { type: string, minLength: 1, maxLength: 32768, pattern: '^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?$' }
+        issuerSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+
     MaterialDistribution_publicationReceipt:
       type: object
       additionalProperties: false
@@ -16203,7 +16773,9 @@ components:
             The stored execution contract. Exposed in full because an operator
             needs to see where a renewal deploys in order to trust it; every
             field is non-secret by the zero-custody rule (no key material, and
-            CA/EAB references are opaque identifiers).
+            CA/EAB references are opaque identifiers). An ACME profile contains
+            either dns (provider and zone, for DNS-01) or challenge (type
+            "http-01" and webrootRef).
         derived:
           type: boolean
           description: True when the profile was generated automatically from a successful issuance rather than authored by hand.
@@ -16435,6 +17007,17 @@ components:
             Inventory token of that certificate, once it has one. Contact
             groups are attached to this token.
       additionalProperties: true
+    RenewalConflict:
+      allOf:
+        - $ref: "#/components/schemas/ErrorResponse"
+        - type: object
+          properties:
+            jobId:
+              type: string
+              format: uuid
+              description: >-
+                Existing job for CERTOPS_RENEWAL_ALREADY_IN_PROGRESS. An automation
+                token or assistant connection receives this ID only for its own request.
     ErrorResponse:
       type: object
       properties:
@@ -16458,6 +17041,71 @@ components:
         code: VALIDATION_ERROR
         details:
           - email is required
+    CertOpsAgentRevocationOrigins:
+      type: object
+      additionalProperties: false
+      required: [agentId, name, hostname, platform, status, monitoring, reportsAddresses, approvedOriginCount, reportedAt, origins]
+      properties:
+        agentId: { type: string }
+        name: { type: string, nullable: true }
+        hostname: { type: string, nullable: true }
+        platform: { type: string, nullable: true, enum: [linux, darwin, win32, null] }
+        status: { type: string, enum: [active, offline] }
+        monitoring:
+          type: string
+          enum: [enabled, not_configured, disabled, unknown]
+          description: Revocation monitoring state in the agent's most recent observation.
+        reportsAddresses:
+          type: boolean
+          description: >-
+            Whether the agent could list the addresses in its certificates. False
+            for an older agent, which also reports no approved-origin count, and
+            when the verification helper of the agent does not list them.
+        approvedOriginCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Origins approved in the agent configuration, including any that no observed certificate advertises.
+        reportedAt: { type: string, format: date-time, nullable: true }
+        origins:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [origin, approval, kinds, certificateAuthorities, outcomes, certificateCount, lastSeenAt]
+            properties:
+              origin: { type: string }
+              approval: { type: string, enum: [approved, not_approved] }
+              kinds: { type: array, items: { type: string, enum: [ocsp, crl, delta_crl] } }
+              certificateAuthorities: { type: array, maxItems: 10, items: { type: string, maxLength: 128 } }
+              outcomes:
+                type: array
+                items: &revocationEndpointOutcome
+                  type: string
+                  enum: [answered, not_contacted, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed]
+              certificateCount: { type: integer, minimum: 1, description: Certificates in the agent's latest scan that advertise this origin. }
+              usedByCertificate: { type: boolean, description: Present only with the fingerprintSha256 filter. }
+              lastSeenAt: { type: string, format: date-time, nullable: true }
+        certificateEndpoints:
+          type: array
+          description: Addresses of the filtered certificate and its chain. Present only with the fingerprintSha256 filter.
+          items:
+            type: object
+            additionalProperties: false
+            required: [url, origin, kind, source, ca, approval, outcome]
+            properties:
+              url: { type: string, maxLength: 512, description: Untrusted text read from a certificate. Do not open it automatically. }
+              origin: { type: string, nullable: true }
+              kind: { type: string, enum: [ocsp, crl, delta_crl] }
+              source: { type: string, enum: [leaf, issuer, ocsp_responder] }
+              ca: { type: string, nullable: true, maxLength: 128 }
+              approval: { type: string, enum: [approved, not_approved, unsupported] }
+              outcome: *revocationEndpointOutcome
+        certificateEndpointCount:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Addresses found, including any beyond the reporting limit. Null when the agent could not list them.
     CertOpsManagedCertificate:
       type: object
       additionalProperties: false
@@ -16505,6 +17153,14 @@ components:
             revision: { type: integer, minimum: 1, maximum: 9007199254740991, description: Agent scan ordering revision. }
             validUntil: { type: string, format: date-time, nullable: true }
             detail: { type: string, nullable: true, maxLength: 256 }
+            reasonCode:
+              type: string
+              enum: [monitoring_disabled, origins_not_configured, origin_not_allowed, responder_unreachable, responder_address_denied, responder_redirected, responder_http_error, responder_tls_untrusted, response_too_large, response_stale, response_invalid, responder_unknown_status, unsupported_format, no_endpoint_published, chain_untrusted, chain_unavailable, chain_ambiguous, trust_limits_exceeded, verification_failed, observation_invalid, reason_not_reported]
+              description: >-
+                Stable reason why there is no current verdict; never present with
+                good, revoked, or issuer_revoked. The meaning of each code is in
+                packages/contracts/certops/observed-revocation-reasons.json. Treat
+                an unknown code as not verified.
             revokedIssuerFingerprintSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: 'Exact revoked intermediate certificate, when supplied by a qualified agent.' }
             derivedFromIssuerChain: { type: boolean, description: This CA status was derived from an observed certificate chain. }
             lastVerified:
@@ -17284,6 +17940,18 @@ components:
         expected_identity_unavailable has no intentId or job; transport_unavailable
         has an intentId and no job. queued has an active job and completed has
         a terminal job. Both include intentId.
+    CertOpsJobPendingReason:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+          nullable: true
+          description: Workspace viewers receive a generic explanation for the reason code.
     CertOpsJob:
       type: object
       additionalProperties: false
@@ -17324,6 +17992,8 @@ components:
             - reconcile-from-store
             - reload
             - revoke
+            - revoke-from-issuer
+            - verify-issuer-revocation
             - noop
             - issue
             - distribute-trust
@@ -17331,6 +18001,7 @@ components:
             - continue-enrollment
             - adcs-preflight
             - adcs-installation-proof
+            - protocol_smoke
             - validate-deployment-destination
             - execute-deployment-destination
             - observe-deployment-destination
@@ -17373,6 +18044,7 @@ components:
         subjectType:
           type: string
           nullable: true
+          description: Null when the job has no subject, such as an agent diagnostic.
           enum:
             - managed_certificate
             - certificate_instance
@@ -17382,10 +18054,17 @@ components:
             - endpoint
             - external
             - trust_anchor
+            - null
         subjectId:
           type: string
           maxLength: 128
           nullable: true
+        requestedViaAutomationToken:
+          type: boolean
+          description: True when an automation token requested this renewal.
+        isAutomationTokenCreator:
+          type: boolean
+          description: True when the current user created the requesting token.
         requestedByUserId:
           type: integer
           nullable: true
@@ -17393,6 +18072,40 @@ components:
           type: string
           format: uuid
           nullable: true
+        requestedByConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+        approvedByUserId:
+          type: integer
+          nullable: true
+        approvedByDisplayName:
+          type: string
+          nullable: true
+        approvedAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignedAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        needsOperatorReconciliation:
+          type: boolean
+        reconciliationReason:
+          type: string
+          nullable: true
+        pendingReason:
+          $ref: "#/components/schemas/CertOpsJobPendingReason"
+        claimedByAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        errorMessage:
+          type: string
+          maxLength: 1024
+          nullable: true
+          description: Null for a workspace viewer.
         createdAt:
           type: string
           format: date-time
@@ -17519,9 +18232,20 @@ components:
             subject alternative names come from payload.sans. The execution fields
             accepted on an "issue" job are exactly the renew set (commandRef,
             caEndpoint, acmeKind, keyRotation, certPath, reloadService, verifyHost,
-            verifyPort, dnsZone, dnsProvider); a renewalProfile snapshot is not
-            valid on an "issue" job. payload.issuerKind and payload.enrollment are
-            set by the control plane at signed dispatch and are refused on every
+            verifyPort, dnsZone, dnsProvider, challengeType, webrootRef); a
+            renewalProfile snapshot is not valid on an "issue" job. DNS-01 is the
+            default and an "issue" job then requires dnsZone and dnsProvider. For
+            HTTP-01, set challengeType to "http-01" and webrootRef to the name of a
+            webroot in the assigned agent's local configuration. HTTP-01 requires
+            assignedAgentId on an "issue" job, Certbot and a certificate installed
+            as files, and refuses wildcard names and DNS fields with
+            CERTOPS_JOB_EXECUTION_FIELD_INVALID. An "issue" pinned with
+            assignedAgentId to a Linux agent that supports account evidence may
+            also name its Certbot account in payload.certbotAccount (accountId,
+            accountUri and a directoryUrl equal to caEndpoint). The agent refuses
+            the job unless its local mapping matches. payload.issuerKind,
+            payload.enrollment and payload.certbotAccountEvidence are set by the
+            control plane at signed dispatch and are refused on every
             operation with CERTOPS_JOB_EXECUTION_FIELD_INVALID, even when null.
         idempotencyKey:
           type: string
@@ -17686,14 +18410,14 @@ components:
         jobId:
           type: string
           format: uuid
-          description: Present only when ok is true and the request was not a dry run.
+          description: Created job for a real renewal, or the active job for CERTOPS_RENEWAL_ALREADY_IN_PROGRESS.
         errorCode:
           type: string
           description: >-
             Present only when ok is false. Uses the existing CertOps error
             vocabulary (for example CERTOPS_CERTIFICATE_NOT_FOUND,
             CERTOPS_JOB_INVALID, CERTOPS_WORKSPACE_PAUSED,
-            CERTOPS_RENEWAL_OVERRIDE_INVALID).
+            CERTOPS_RENEWAL_OVERRIDE_INVALID, CERTOPS_RENEWAL_ALREADY_IN_PROGRESS).
         message:
           type: string
           description: Present only when ok is false.
@@ -17836,7 +18560,7 @@ components:
           description: Whether the job makes changes or only rehearses them.
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]
@@ -17851,6 +18575,12 @@ components:
           type: string
           maxLength: 128
           nullable: true
+        requestedViaAutomationToken:
+          type: boolean
+          description: True when an automation token requested this renewal.
+        isAutomationTokenCreator:
+          type: boolean
+          description: True when the current user created the requesting token.
         requestedByUserId:
           type: integer
           nullable: true
@@ -17858,6 +18588,31 @@ components:
           type: string
           format: uuid
           nullable: true
+        requestedByConnectionId:
+          type: string
+          format: uuid
+          nullable: true
+        approvedByUserId:
+          type: integer
+          nullable: true
+        approvedByDisplayName:
+          type: string
+          nullable: true
+        approvedAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignedAgentId:
+          type: string
+          format: uuid
+          nullable: true
+        needsOperatorReconciliation:
+          type: boolean
+        reconciliationReason:
+          type: string
+          nullable: true
+        pendingReason:
+          $ref: "#/components/schemas/CertOpsJobPendingReason"
         createdAt:
           type: string
           format: date-time
@@ -19129,6 +19884,31 @@ components:
         expiresAt: "2027-12-31"
         created_at: "2026-03-13T18:00:00.000Z"
         updated_at: "2026-03-13T18:00:00.000Z"
+    WorkspaceAlertContactGroup:
+      type: object
+      required: [id, name]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        email_contact_ids:
+          type: array
+          items:
+            type: string
+        whatsapp_contact_ids:
+          type: array
+          items:
+            type: string
+        webhook_names:
+          type: array
+          items:
+            type: string
+        thresholds:
+          type: array
+          items:
+            type: integer
     WorkspaceWeeklyDigestDay:
       type: integer
       minimum: 1
@@ -19250,7 +20030,7 @@ components:
       properties:
         status:
           type: string
-          enum: [outside_threshold, due, suppressed]
+          enum: [outside_threshold, due, blocked, suppressed]
         reason:
           type: string
           enum: [threshold_not_reached, threshold_reached, post_expiry_threshold_not_configured, stale_import_threshold, retired_certificate, no_eligible_channels, invalid_expiration]
@@ -19290,6 +20070,25 @@ components:
         contact_group_name:
           type: string
           nullable: true
+        unreachable_contact_group:
+          type: object
+          nullable: true
+          description: >-
+            Contact group of the asset, or the workspace default, when it cannot
+            alert anybody. The alert uses the workspace default when that group
+            can. Without a working fallback, a reached threshold is blocked
+            unless the only cause is disabled email alerts, in which case
+            it is suppressed. Neither case has eligible channels.
+          required: [id, name, reason]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+              nullable: true
+            reason:
+              type: string
+              enum: [no_recipient, whatsapp_unavailable, email_disabled, recipients_not_confirmed]
         metadata:
           type: object
           additionalProperties: true
@@ -19342,8 +20141,10 @@ components:
           format: date-time
         actor_user_id:
           type: integer
+          nullable: true
         actor_display_name:
           type: string
+          nullable: true
         subject_user_id:
           type: integer
         action:
@@ -19353,6 +20154,7 @@ components:
         target_id:
           oneOf:
             - type: integer
+              nullable: true
             - type: string
         channel:
           type: string
@@ -19847,7 +20649,7 @@ components:
         dateSource:
           type: string
           enum: [updated_time, custom_metadata.last_rotated_at]
-          description: updated_time can change when a secret is updated without rotating the credential.
+          description: The updated_time rule uses the creation time of the current KV version. A new version can contain the same credential.
     VaultMountsRequest:
       allOf:
         - type: object
@@ -19924,8 +20726,8 @@ components:
               permissionDenied:
                 type: boolean
                 description: >-
-                  True when at least one listed object returned HTTP 403.
-                  The scan is partial; the UI must not treat this as success.
+                  True when listing a mount or reading a listed object returns HTTP 403.
+                  The affected scope is incomplete and ineligible for cleanup.
               error:
                 type: string
                 description: Provider-formatted reason when the sub-scan failed.
@@ -19946,6 +20748,13 @@ components:
       type: object
       additionalProperties: true
       properties:
+        sourceObjectId:
+          type: string
+          description: Opaque provider identity. Send it unchanged on import even if two items show the same location.
+        alreadyTracked:
+          type: boolean
+          readOnly: true
+          description: Whether an inventory record matched a Vault KV path or certificate field at scan time. Omitted when the match was not checked.
         kvDeadline:
           type: string
           enum: [needed, rotation_policy]
@@ -19971,7 +20780,7 @@ components:
               enum: [no_rule, missing_date, invalid_date]
         kvRetainedDeadline:
           type: object
-          description: Existing date kept on a rotation import, based on inventory at scan time.
+          description: Existing date kept on a manual or rotation metadata import, based on inventory at scan time.
           required: [date, reason]
           properties:
             date:
@@ -20013,10 +20822,24 @@ components:
       properties:
         items:
           type: array
-          minItems: 1
+          description: Select at least one scan result unless cleanup is enabled.
           items:
             type: object
             additionalProperties: true
+            properties:
+              source:
+                type: string
+                nullable: true
+              sourceKind:
+                type: string
+                nullable: true
+              sourceObjectId:
+                type: string
+                nullable: true
+                description: >-
+                  For Vault KV locations containing a hash sign, provide the exact
+                  identity returned by the scan and include the matching scan ID.
+                  On HTTP 409, scan again before retrying.
         workspace_id:
           type: string
           format: uuid
@@ -20028,19 +20851,30 @@ components:
           $ref: "#/components/schemas/IntegrationScanFilterRules"
         scan_id:
           type: string
+          format: uuid
           description: >-
-            Persisted scan id used by import cleanup. Also accepted nested
-            as cleanup.scanId or cleanup.scan_id.
+            Automation tokens require the top-level scan_id from a completed
+            scan in this workspace, even without cleanup. Any nested scan ID
+            must match. Sessions may use cleanup.scanId. The cleanup.scan_id
+            alias is accepted only when cleanup.enabled is true.
         cleanup:
           type: object
-          description: >-
-            Obsolete-item cleanup driven by a completed backend scan.
-            Accepts scanId or scan_id.
+          description: Obsolete-item cleanup requires a completed scan. Automation tokens need both import and cleanup scopes.
           properties:
+            enabled:
+              type: boolean
+              default: false
+              description: Set to true to remove obsolete items in eligible scan scopes.
+            provider:
+              type: string
+              enum: [github, gitlab, vault, aws, azure, azure-ad, gcp]
+              description: Required when cleanup is enabled. Must match the scan provider.
             scanId:
               type: string
+              format: uuid
             scan_id:
               type: string
+              format: uuid
         contact_group_id:
           type: string
           nullable: true
@@ -20183,7 +21017,7 @@ components:
           type: array
           items:
             type: string
-          description: Contact groups for the agent's downtime alerts. Empty array uses the workspace default.
+          description: Contact groups for the agent's downtime alerts and for new certificates it discovers. Empty array uses the workspace default.
     CertOpsAgentBootstrapTokenCreateResponse:
       type: object
       additionalProperties: false
@@ -20266,7 +21100,7 @@ components:
           type: array
           items:
             type: string
-          description: Assigned contact groups, sorted lexicographically. Empty when the agent uses the workspace default.
+          description: Assigned contact groups, sorted lexicographically. They receive the agent's downtime alerts and are copied to new certificates it discovers. Empty when the agent uses the workspace default.
         dependentAutoRenewCertificateCount:
           type: integer
           minimum: 0
@@ -20767,7 +21601,7 @@ components:
                   maxItems: 16
                   items:
                     type: string
-                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
+                    enum: [renew, deploy, reload, revoke, noop, continue-enrollment, adcs-installation-proof, protocol_smoke, distribute-trust, revoke-trust, revoke-from-issuer, verify-issuer-revocation, adcs-preflight, deploy-from-store, cleanup-from-store, reconcile-from-store, validate-deployment-destination, execute-deployment-destination, observe-deployment-destination]
     CertOpsAgentClaimResponse:
       type: object
       description: Signed claimed jobs. Each job is the signed dispatch payload the agent verifies before execution.
@@ -21212,6 +22046,35 @@ components:
                   type: string
                   maxLength: 128
                   description: Single-use dispatch nonce from the signed job payload.
+                issuerRevocationResult:
+                  type: object
+                  additionalProperties: false
+                  required: [outcome]
+                  properties:
+                    outcome:
+                      type: string
+                      enum: [refused, pre_send_failure, ca_rejected, ca_accepted, outcome_unknown, status_only]
+                  description: Issuer revocation submission outcome. Certificate status is verified separately.
+                issuerRevocationStatus:
+                  type: object
+                  additionalProperties: false
+                  required: [certificateSha256, issuerSha256, verdict, chainStatus, checkedAt]
+                  properties:
+                    certificateSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    issuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    verdict:
+                      type: string
+                      enum: [revoked, good, issuer_revoked, unknown, not_configured, disabled]
+                    chainStatus:
+                      type: string
+                      enum: [valid, invalid, unknown]
+                    checkedAt: { type: string, format: date-time, maxLength: 40 }
+                    validUntil: { type: string, format: date-time, maxLength: 40 }
+                    detail: { type: string, maxLength: 256 }
+                    revokedIssuerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  description: OCSP or CRL status of the exact certificate and issuer named by an issuer revocation job.
+                fileAcmeIssuanceReceipt:
+                  $ref: "#/components/schemas/FileAcmeIssuanceReceipt"
                 publicationReceipt:
                   $ref: "#/components/schemas/MaterialDistribution_publicationReceipt"
                 deploymentReceipt:

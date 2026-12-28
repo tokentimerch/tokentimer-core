@@ -1511,6 +1511,7 @@ describe("certops maintenance worker", () => {
         CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_IIS_PROOF_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_ENROLLMENT_CONTINUATIONS_ENABLED: "false",
+        CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: "false",
       },
       log: silentLogger,
       withClientFn: async (fn) => {
@@ -1699,6 +1700,7 @@ describe("certops maintenance worker", () => {
             CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_IIS_PROOF_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_ENROLLMENT_CONTINUATIONS_ENABLED: "false",
+        CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: "false",
           },
           log: silentLogger,
           withClientFn: async () => {
@@ -1741,6 +1743,7 @@ describe("certops maintenance worker", () => {
         CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_IIS_PROOF_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_ENROLLMENT_CONTINUATIONS_ENABLED: "false",
+        CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: "false",
       },
       log: silentLogger,
       dbPool: { marker: "pool" },
@@ -1771,29 +1774,43 @@ describe("certops maintenance worker", () => {
       CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED: "false",
         CERTOPS_SWEEP_IIS_PROOF_PURGE_ENABLED: "false",
       CERTOPS_SWEEP_ENROLLMENT_CONTINUATIONS_ENABLED: "false",
+        CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: "false",
+    };
+    const transaction = [];
+    const client = {
+      query: async (command) => { transaction.push(command); },
+      release: () => { transaction.push("release"); },
+    };
+    const dbPool = {
+      connect: async () => {
+        transaction.push("connect");
+        return client;
+      },
     };
     const run = (env, sweeper) =>
       worker.runCertOpsMaintenance({
         env: { ...allOff, ...env },
         log: silentLogger,
-        dbPool: { marker: "pool" },
+        dbPool,
         operatorRequestSweeper: sweeper,
         pushMetricsFn: async () => {},
       });
 
-    const seen = [];
-    const ran = await run({}, async ({ client }) => {
-      seen.push(client);
+    const ran = await run({}, async ({ client: sweepClient }) => {
+      assert.strictEqual(sweepClient, client);
+      transaction.push("sweep");
       return { lapsed: 2, orphaned: 1 };
     });
     assert.strictEqual(ran.operatorRequestSweep.status, "success");
     assert.deepStrictEqual(ran.operatorRequestSweep.result, { lapsed: 2, orphaned: 1 });
-    assert.deepStrictEqual(seen, [{ marker: "pool" }], "it gets the worker's pool");
+    assert.deepStrictEqual(transaction, ["connect", "BEGIN", "sweep", "COMMIT", "release"]);
 
+    transaction.length = 0;
     const off = await run({ CERTOPS_SWEEP_OPERATOR_REQUESTS_ENABLED: "false" }, async () => {
       throw new Error("must not run when switched off");
     });
     assert.strictEqual(off.operatorRequestSweep.status, "skipped");
+    assert.deepStrictEqual(transaction, []);
 
     // A failing sweep fails the run once every sweep has had its turn, which is
     // how the worker already reports any failure. The other sweeps still ran.
@@ -1802,8 +1819,9 @@ describe("certops maintenance worker", () => {
       worker.runCertOpsMaintenance({
         env: { ...allOff, CERTOPS_SWEEP_RENEWAL_SCHEDULER_ENABLED: "true" },
         log: silentLogger,
-        dbPool: { marker: "pool" },
+        dbPool,
         operatorRequestSweeper: async () => {
+          transaction.push("sweep");
           throw new Error("sweep exploded");
         },
         renewalSweeper: async () => {
@@ -1814,7 +1832,24 @@ describe("certops maintenance worker", () => {
       }),
       /1 sweep\(s\) failed: operatorRequestSweep/,
     );
+    assert.deepStrictEqual(transaction, ["connect", "BEGIN", "sweep", "ROLLBACK", "release"]);
     assert.strictEqual(renewalRan, true, "a failing request sweep does not stop the scheduler that runs after it");
+  });
+
+  it("checks issuer revocations in maintenance without failing the other sweeps", async () => {
+    const worker = await import(workerUrl);
+    const env = Object.fromEntries(Object.values(worker.CERTOPS_SWEEP_CONFIG).map((sweep) => [sweep.enableEnv, "false"]));
+    const enabled = { ...env, CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED: "true" };
+    const run = (environment, issuerRevocationSweeper) => worker.runCertOpsMaintenance({
+      env: environment, log: silentLogger, dbPool: { marker: "pool" }, issuerRevocationSweeper, pushMetricsFn: async () => {},
+    });
+    const seen = [];
+    const ran = await run(enabled, async ({ dbPool }) => { seen.push(dbPool); return { queued: 1 }; });
+    assert.deepStrictEqual(ran.issuerRevocationChecks, { ...ran.issuerRevocationChecks, status: "success", result: { queued: 1 } });
+    assert.deepStrictEqual(seen, [{ marker: "pool" }]);
+    const off = await run(env, async () => { throw new Error("must not run when switched off"); });
+    assert.strictEqual(off.issuerRevocationChecks.status, "skipped");
+    await assert.rejects(run(enabled, async () => { throw new Error("sweep exploded"); }), /1 sweep\(s\) failed: issuerRevocationChecks/);
   });
 
   it("treats only failed sweeps as a failed run", async () => {

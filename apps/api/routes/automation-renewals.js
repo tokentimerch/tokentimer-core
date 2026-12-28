@@ -27,7 +27,12 @@ const failures = {
   OPERATOR_PLAN_MISMATCH: [409, "The plan does not match"],
   OPERATOR_INTENT_STALE: [409, "The renewal intent changed; preview again"],
   OPERATOR_IDEMPOTENCY_CONFLICT: [409, "The request ID was already used for different input"],
-  OPERATOR_PENDING_LIMIT: [409, "Too many renewal requests await approval"],
+  OPERATOR_PENDING_LIMIT: [409, "Too many automation token or assistant requests are waiting for approval"],
+  CERTOPS_ACME_STORE_INVALID: [400, "Check the Windows store certificate, its renewal profile and the original agent's capabilities."],
+  CERTOPS_ACME_STORE_ORDER_UNCERTAIN: [409, "Resolve the existing Windows store enrollment before requesting another renewal."],
+  CERTOPS_PUBLICATION_UNRESOLVED: [409, "Resolve the previous publication before requesting another renewal."],
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS: [409, "A renewal is already in progress for this certificate."],
+  CERTOPS_WINDOWS_CONSENT_REFUSED: [409, "Review the Windows IIS binding and consent before requesting another renewal."],
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: [409, "The certificate authority has too many renewals in progress"],
   CERTOPS_RENEWAL_QUOTA_EXCEEDED: [429, "The workspace has reached its renewal-job limit"],
 };
@@ -60,7 +65,9 @@ function run(action, operation, validate, successStatus) {
     } catch (error) {
       if (!Object.hasOwn(failures, error.code)) return next(error);
       const [status, message] = failures[error.code];
-      return res.status(status).json({ error: message, code: error.code });
+      const body = { error: message, code: error.code };
+      if (error.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" && error.jobId) body.jobId = error.jobId;
+      return res.status(status).json(body);
     }
   };
 }

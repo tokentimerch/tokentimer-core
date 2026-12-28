@@ -53,7 +53,7 @@ export default function CertOpsAgents() {
           focusAgentId={focusAgentId || undefined}
           headerAction={
             canManage ? (
-              <HStack spacing={2}>
+              <HStack spacing={2} flexWrap='wrap'>
                 <DashboardActionButton
                   variant='outline'
                   onClick={() => setTokensOpen(true)}

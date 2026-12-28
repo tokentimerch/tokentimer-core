@@ -14,6 +14,7 @@ const {
 } = require("./inventory");
 
 const { resolveListSort } = require("./listSorting");
+const { publicObservedRevocation } = require("./observedRevocationDiagnostics");
 const { classifyCertificateSecurity, observedRevocationKnownSql, observedRevocationPrioritySql, issuerEvidenceSql } = require("./certificateSecurity");
 const { foldWindowsLocations } = require("./windowsLocationProjection");
 
@@ -116,7 +117,7 @@ function identityRecord(row) {
     sourceCount: Number(row.source_count || 0),
     activeSourceCount: Number(row.active_source_count || 0),
     revocationObservable: Boolean(row.revocation_observable),
-    observedRevocation: row.observed_revocation || null,
+    observedRevocation: publicObservedRevocation(row.observed_revocation),
     securityStatus: classifyCertificateSecurity({
       observedRevocation: row.observed_revocation,
       lifecycleStatus: row.lifecycle_status,
@@ -336,8 +337,11 @@ async function listCertificateIdentities({
       ) OR EXISTS (
         SELECT 1 FROM certops_identity_detail_history history
         WHERE kind = 'identity' AND history.workspace_id = $1 AND history.identity_id = candidates.id
-          AND EXISTS (SELECT 1 FROM jsonb_each_text(history.certificate_details) property
-            WHERE ${propertyMatch})
+          AND EXISTS (
+            SELECT 1 FROM jsonb_each_text(history.certificate_details) property
+            WHERE (${propertyMatch})
+              AND (${canReadTopology === true ? "TRUE" : "property.key <> 'commonName'"})
+          )
       )
     )`;
     const textMatch = restrictedSearch === true ? restrictedTextMatch : fullTextMatch;

@@ -94,7 +94,7 @@ describe("certificateFor", () => {
     assert.equal(certificate.commonName, "app.example.com");
   });
 
-  it("falls back to the discovery host only when the certificate has no SAN or subject CN", () => {
+  it("uses only public certificate facts for an observation without a SAN or subject CN", () => {
     const observation = normalizeAgentFilesystemObservation({
       agent: AGENT,
       evidenceItem: {
@@ -110,7 +110,21 @@ describe("certificateFor", () => {
     });
 
     const certificate = _test.certificateFor(observation);
-    assert.equal(certificate.commonName, "edge-01.example");
+    assert.equal(certificate.commonName, "Certificate dddddddddddd");
+    observation.publicCertificate.subject = "C=CH, O=Example Trust";
+    assert.equal(_test.certificateFor(observation).commonName, "Example Trust");
+    for (const subject of [
+      String.raw`C=US, O=Acme\, Incorporated, OU=Devices`,
+      'C=US, O="Acme, Incorporated", OU=Devices',
+      'C=US\nO="Acme, Incorporated"\nOU=Devices',
+    ]) {
+      observation.publicCertificate.subject = subject;
+      const named = _test.certificateFor(observation);
+      assert.equal(named.commonName, "Acme, Incorporated");
+      assert.equal(named.commonNameIsDisplayLabel, true);
+    }
+    observation.publicCertificate.subjectAltNames = ["app.example.com"];
+    assert.equal(_test.certificateFor(observation).commonName, "app.example.com");
   });
 });
 

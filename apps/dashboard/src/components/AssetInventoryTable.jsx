@@ -36,7 +36,7 @@ import {
 } from 'lucide-react';
 import { FiActivity, FiExternalLink } from 'react-icons/fi';
 import { AccessibleSpinner } from './Accessibility';
-import { DashboardState } from './DashboardPrimitives';
+import { DashboardSortButton, DashboardState } from './DashboardPrimitives';
 import TruncatedText from './TruncatedText';
 import {
   isRetiredCertificate,
@@ -145,14 +145,14 @@ export function resolveCategoryVisual(categoryValue, isLight) {
 }
 
 const COLUMN_META = {
-  name: { label: 'Name', minW: '210px', sortable: true },
-  type: { label: 'Type', minW: '160px', sortable: true },
-  location: { label: 'Domain / Location', minW: '190px', sortable: true },
-  owner: { label: 'Owner / Used By', minW: '170px', sortable: true },
+  name: { label: 'Name', minW: '210px', maxW: '14rem', sortable: true },
+  type: { label: 'Type', minW: '7.5rem', maxW: '9rem', sortable: true },
+  location: { label: 'Domain / Location', minW: '8rem', sortable: true },
+  owner: { label: 'Owner / Used By', minW: '8rem', sortable: true },
   used_by: { label: 'Used By', minW: '120px', sortable: true },
   contact_group: {
     label: 'Contact groups',
-    minW: '140px',
+    minW: '7.5rem',
     sortable: true,
   },
   last_used: { label: 'Last Used', minW: '120px', sortable: true },
@@ -161,27 +161,21 @@ const COLUMN_META = {
   privileges: { label: 'Privileges', minW: '130px', sortable: true },
   vendor: { label: 'Vendor', minW: '120px', sortable: true },
   license_type: { label: 'License Type', minW: '130px', sortable: true },
-  expiresAt: { label: 'Expiration', minW: '130px', sortable: true },
+  expiresAt: { label: 'Expiration', minW: '7rem', sortable: true },
   status: { label: 'Status', minW: '110px', sortable: true },
   actions: { label: 'Actions', minW: '116px', sortable: false, align: 'right' },
 };
 
-const SORT_HEADER_BUTTON_PROPS = {
-  variant: 'ghost',
-  size: 'xs',
-  px: 1,
-  h: '24px',
-  minH: '24px',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'flex-start',
-  lineHeight: '1',
-  whiteSpace: 'nowrap',
-  color: 'rgba(148, 163, 184, 0.95)',
-  _hover: {
-    bg: 'rgba(30, 41, 59, 0.72)',
-    color: 'white',
-  },
+// The two additional key/secret columns need room alongside status and actions.
+const KEY_SECRET_COMPACT_WIDTHS = {
+  name: '10rem',
+  type: '7.5rem',
+  location: '6rem',
+  used_by: '6.25rem',
+  contact_group: '6rem',
+  privileges: '7rem',
+  last_used: '5rem',
+  expiresAt: '5.5rem',
 };
 
 /** Column keys per inventory mode. */
@@ -321,10 +315,15 @@ function resolveColumns(mode) {
     };
     if (key === 'location' && (mode === 'key_secret' || mode === 'general')) {
       meta.label = 'Location';
-      meta.minW = mode === 'general' ? '100px' : '100px';
+      meta.minW = '100px';
     }
     if (key === 'used_by' && mode === 'general') {
       meta.minW = '150px';
+    }
+    const width = mode === 'key_secret' && KEY_SECRET_COMPACT_WIDTHS[key];
+    if (width) {
+      meta.minW = { base: width, '2xl': meta.minW };
+      meta.maxW = width;
     }
     return meta;
   });
@@ -358,27 +357,12 @@ function SortableHeader({ column, sort, onSort }) {
       textAlign={column.align || 'left'}
       aria-sort={sortAriaValue(sort, sortKey)}
     >
-      <Button
-        {...SORT_HEADER_BUTTON_PROPS}
+      <DashboardSortButton
+        compact
+        label={column.label}
+        direction={isActive ? sort.direction : undefined}
         onClick={() => onSort(sortKey)}
-        aria-label={`Sort by ${column.label}`}
-      >
-        {column.label}
-        <Text
-          as='span'
-          display='inline-block'
-          minW='30px'
-          ml={2}
-          fontSize='10px'
-          lineHeight='1'
-          textAlign='left'
-          color='rgba(147, 197, 253, 0.96)'
-          visibility={isActive ? 'visible' : 'hidden'}
-          aria-hidden={!isActive}
-        >
-          {isActive && sort.direction === 'desc' ? 'Desc' : 'Asc'}
-        </Text>
-      </Button>
+      />
     </Th>
   );
 }
@@ -600,7 +584,7 @@ function DomainsCell({ token, mutedTextColor }) {
         <Link
           href={domainValueToUrl(domains[0])}
           isExternal
-          color='blue.300'
+          color='dashboard.accent.navActive'
           fontSize='sm'
           noOfLines={1}
           minW={0}
@@ -634,7 +618,7 @@ function LocationCell({ token, getTokenLocation, mutedTextColor }) {
         <Link
           href={domainValueToUrl(location)}
           isExternal
-          color='blue.300'
+          color='dashboard.accent.navActive'
           fontSize='sm'
           noOfLines={1}
           minW={0}
@@ -1318,8 +1302,22 @@ export default function AssetInventoryTable({
             </VStack>
           </Box>
 
-          <Box overflowX='auto' display={{ base: 'none', lg: 'block' }}>
-            <Table variant='simple' size='sm'>
+          <Box
+            overflowX='auto'
+            display={{ base: 'none', lg: 'block' }}
+            role='region'
+            aria-label='Asset inventory'
+            tabIndex={0}
+          >
+            <Table
+              variant='simple'
+              size='sm'
+              sx={{
+                '& th, & td': {
+                  px: { base: mode === 'key_secret' ? 1.5 : 2, '2xl': 4 },
+                },
+              }}
+            >
               <Thead>
                 <Tr>
                   {!isViewer && (
@@ -1373,7 +1371,14 @@ export default function AssetInventoryTable({
                       </Td>
                     )}
                     {dataColumns.map(column => (
-                      <Td key={column.key}>
+                      <Td
+                        key={column.key}
+                        maxW={
+                          column.maxW
+                            ? { base: column.maxW, '2xl': 'none' }
+                            : undefined
+                        }
+                      >
                         {renderDataCell({ column, token, mode, helpers })}
                       </Td>
                     ))}

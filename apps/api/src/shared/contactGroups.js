@@ -42,11 +42,18 @@ function findGroupById(groups, groupId) {
 /**
  * Join-table ids are the membership source of truth. Empty assigned set
  * means workspace default; do not consult the singular column.
+ *
+ * unreachableGroups (Map or Set of ids, see unreachableContactGroups) lists the
+ * groups that cannot alert anybody now. Only reachable groups contribute to
+ * alert routing when the asset has any. If all its groups are unreachable,
+ * the workspace default takes over, unless the default cannot either: then the
+ * asset keeps its own groups, so that the blocked alert names them.
  */
 function resolveContactGroupsForAsset({
   contactGroups,
   assignedIds,
   defaultContactGroupId,
+  unreachableGroups,
 }) {
   const groups = Array.isArray(contactGroups) ? contactGroups : [];
   const assigned = normalizeAssignedGroupIds(assignedIds);
@@ -74,9 +81,12 @@ function resolveContactGroupsForAsset({
   if (valid.length === 0) {
     return pickDefault();
   }
-  valid.sort((left, right) =>
-    compareContactGroupIdsUtf8Bytes(left.id, right.id),
-  );
+  const cannotAlert = (group) => unreachableGroups?.has(String(group.id));
+  const reachable = valid.filter((group) => !cannotAlert(group));
+  if (reachable.length > 0) return reachable;
+
+  const fallback = pickDefault();
+  if (fallback.length > 0 && !fallback.some(cannotAlert)) return fallback;
   return valid;
 }
 

@@ -44,7 +44,7 @@ never holds customer key material. See ADR-0003.
   Kubernetes controller. The agent performs the key-bearing work locally:
   keypair/CSR generation, ACME issuance via external certbot/acme.sh command
   adapters (no embedded ACME client; native DNS-01 TXT solvers are invoked
-  through `certops-dns-hook`), atomic deploy/rollback, and service reload.
+  through `certops-dns-hook`, and HTTP-01 uses Certbot with a local webroot), atomic deploy/rollback, and service reload.
   Its keys, DNS provider credentials, and ACME account material (owned by
   the external ACME tool on the host) never leave the
   agent host. The cert-manager controller never handles a key: it asks cert-manager to reconcile a

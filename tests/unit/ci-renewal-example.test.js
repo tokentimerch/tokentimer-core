@@ -104,6 +104,25 @@ test("an ambiguous submit gives replay instructions even after an HTTP or respon
   await assert.rejects(() => run("submit", env, invalidJson), /^Error: Submit returned invalid JSON.*Replay the same reviewed plan and request ID/);
 });
 
+test("preview and store admission refusals point to the next action without printing response text", async () => {
+  for (const [mode, status, code, guidance] of [
+    ["preview", 404, "NOT_FOUND", /Certificate identity UUID/],
+    ["preview", 409, "OPERATOR_CERTIFICATE_NOT_MANAGED", /managed certificate/],
+    ["preview", 409, "OPERATOR_CERTIFICATE_RETIRED", /active certificate/],
+    ["submit", 400, "CERTOPS_ACME_STORE_INVALID", /agent capabilities/],
+    ["submit", 409, "CERTOPS_ACME_STORE_ORDER_UNCERTAIN", /existing Windows store enrollment/],
+    ["submit", 409, "CERTOPS_PUBLICATION_UNRESOLVED", /previous publication/],
+    ["submit", 409, "CERTOPS_WINDOWS_CONSENT_REFUSED", /IIS binding/],
+  ]) {
+    const transport = fixture([status, { code, error: "private text" }]);
+    await assert.rejects(run(mode, env, transport.fetch), error => {
+      assert.match(error.message, guidance);
+      assert.doesNotMatch(error.message, /private text|review the plan|replay/i);
+      return true;
+    });
+  }
+});
+
 test("renewal conflicts give recovery for known codes without echoing server text", async () => {
   const transport = fixture(
     [409, { code: "OPERATOR_PLAN_EXPIRED", error: "fixture private text" }],
@@ -114,6 +133,18 @@ test("renewal conflicts give recovery for known codes without echoing server tex
   });
   await assert.rejects(() => run("submit", env, transport.fetch), {
     message: "Submit returned HTTP 409. Review the plan, request ID and workspace renewal policy in TokenTimer.",
+  });
+});
+
+test("an active renewal refusal shows only a validated reference", async () => {
+  const jobId = "155f6d5b-f1f9-47d0-a552-51c36a519e1c";
+  const base = { code: "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS", error: "fixture private text" };
+  const transport = fixture([409, { ...base, jobId }], [409, { ...base, jobId: base.error }]);
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: `Submit returned HTTP 409. This certificate already has a renewal in progress. Job reference: ${jobId}.`,
+  });
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: "Submit returned HTTP 409. This certificate already has a renewal in progress.",
   });
 });
 

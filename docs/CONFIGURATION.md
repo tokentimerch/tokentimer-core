@@ -104,10 +104,8 @@ the origins users and integrations actually use in the browser.
 | `DB_PASSWORD`           | PostgreSQL password                     | `password` (dev fallback), `required` (prod) | API, worker |
 | `DB_SSL`                | DB SSL mode (`require` or `verify`)     | `unset (disabled)`                           | API, worker |
 | `PGSSLROOTCERT`         | Path to CA cert for DB SSL verify mode  | `unset`                                      | API, worker |
-| `DB_POOL_MAX`           | Max DB pool connections                 | `10`                                         | API, worker |
-| `DB_POOL_MIN`           | Min DB pool connections                 | `2`                                          | API, worker |
-| `DB_POOL_IDLE_TIMEOUT`  | Idle connection timeout (ms)            | `30000`                                      | API, worker |
-| `DB_CONNECTION_TIMEOUT` | DB connection timeout (ms)              | `5000`                                       | API, worker |
+
+Each API or worker process uses up to 10 database connections. Idle connections close after 30 seconds, with the API retaining up to two idle connections. Connection attempts time out after 30 seconds for the API and 10 seconds for the worker. `DB_POOL_MAX`, `DB_POOL_MIN`, `DB_POOL_IDLE_TIMEOUT` and `DB_CONNECTION_TIMEOUT` have no effect.
 
 ## Authentication and security
 
@@ -299,6 +297,8 @@ Use `OUTBOUND_ALLOWLIST` (Helm `config.outboundAllowlist`) to restrict app-initi
 
 By default the API rejects private, loopback, link-local or other reserved addresses for Vault, GitLab, GitHub and Azure Key Vault inventory scans and ACME directory checks. This includes hostnames that resolve to these addresses. Look for `INTEGRATION_PRIVATE_ADDRESS_BLOCKED` (HTTP 400 for inventory scans or 403 for directory checks). To permit a private service you operate, set `INTEGRATION_ALLOW_PRIVATE_IPS=true` (Helm `config.integrationAllowPrivateIps`) on the API. The general `OUTBOUND_ALLOWLIST` and any integration-specific `*_ADDRESS_ALLOWLIST` still apply. Webhooks use their own `WEBHOOK_ALLOW_PRIVATE_IPS` setting.
 
+For each integration's `*_ADDRESS_ALLOWLIST`, enter comma-separated exact hostnames without schemes, ports or wildcards. An empty list removes that host restriction. For GitHub.com, use `api.github.com` for the default URL and add `github.com` if users enter that host directly. If a manual scan reports “address not allowed” or a scheduled scan returns HTTP 400, check the API's effective list and private address settings. TokenTimer may have refused the host before contacting the provider.
+
 ## Proxy
 
 Corporate proxy support for outbound HTTP(S) calls: the API's `fetch`/undici
@@ -427,6 +427,16 @@ the setting requires a fresh decision on unclaimed jobs whose authorization
 is no longer valid. Deployments to network appliances follow this setting too:
 when off, a deployment starts without another approver.
 
+With **Job approval** on, another manager or admin must approve a renewal
+requested with an automation token. The token creator cannot approve it.
+Turning approval off keeps pending reviews in place. A new renewal can
+queue immediately. If one is already active, check its job ID when shown.
+You can cancel a renewal queued without approval only before an agent takes it.
+
+A preview blocks known conflicts, including an unresolved publication. If no
+eligible agent is available, you can still submit and the job may wait in
+the queue. TokenTimer checks the conditions again when you submit.
+
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or
 `config.certopsDisableJobApprovals: true` in Helm. When workspace **Job approval**
@@ -458,7 +468,7 @@ request awaiting the CA's decision.
 
 ### CertOps maintenance sweeps (worker)
 
-The `certops` worker target runs twelve independent sweeps. Each has an enable
+The `certops` worker target runs independent sweeps. Each has an enable
 flag (default enabled) and a per-sweep timeout (default `120000` ms,
 `DEFAULT_SWEEP_TIMEOUT_MS`). Disabling a sweep is an operational escape hatch,
 not a normal configuration.
@@ -488,6 +498,7 @@ schedule is the CronJob's own `schedule` field. Set
 | Trust-anchor reconciliation | `CERTOPS_SWEEP_TRUST_ANCHOR_RECONCILIATION_ENABLED` | `CERTOPS_SWEEP_TRUST_ANCHOR_RECONCILIATION_TIMEOUT_MS` | Reschedules or marks stale a `certops_trust_anchor_installations` row still pending past its `next_reconcile_at` (ADR-0012 decision 20b/20f/20h) |
 | Agent log close/abandon | `CERTOPS_SWEEP_AGENT_LOG_ABANDON_ENABLED` | `CERTOPS_SWEEP_AGENT_LOG_ABANDON_TIMEOUT_MS` | Closes console streams whose claim ended without a final batch (cancel, requeue, reaped lease), then marks them abandoned once their 5-minute grace window passes, so the panel stops polling |
 | Agent log retention | `CERTOPS_SWEEP_AGENT_LOG_PURGE_ENABLED` | `CERTOPS_SWEEP_AGENT_LOG_PURGE_TIMEOUT_MS` | Deletes console lines older than `CERTOPS_AGENT_LOG_RETENTION_DAYS`, closed stream rows 30 days after that, and old daily quota rows |
+| Issuer revocation checks | `CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_ENABLED` | `CERTOPS_SWEEP_ISSUER_REVOCATION_CHECKS_TIMEOUT_MS` | Schedules read-only OCSP/CRL checks for CA revocation requests until the certificate is confirmed revoked or the deadline passes; never sends a request again |
 | Assistant requests | `CERTOPS_SWEEP_OPERATOR_REQUESTS_ENABLED` | `CERTOPS_SWEEP_OPERATOR_REQUESTS_TIMEOUT_MS` | Ends renewal requests from an assistant connection that can no longer be approved: the approval window closed, the connection expired or was revoked, or the requester lost the required role. Finds nothing until assistant requests exist |
 
 **The outbox drain is not optional if you rely on renewal-failure alerts.** A

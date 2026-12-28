@@ -73,7 +73,7 @@ function startFakeVault(routes) {
         typeof spec === "function"
           ? spec()
           : spec || { status: 404, body: { errors: [] } };
-      const json = JSON.stringify(route.body);
+      const json = route.rawBody ?? JSON.stringify(route.body);
       socket.end(
         `HTTP/1.1 ${route.status} ${route.status === 200 ? "OK" : "Not Found"}\r\n` +
           `Content-Type: application/json\r\n` +
@@ -106,8 +106,8 @@ describe("Vault KV scan behavior", () => {
     const metadata = { status: 200, body: {
       data: {
         current_version: 1,
-        versions: { 1: { destroyed: false, deletion_time: "" } },
-        updated_time: "2026-01-31T23:00:00Z",
+        versions: { 1: { destroyed: false, deletion_time: "", created_time: "2026-01-31T23:00:00Z" } },
+        updated_time: "2026-03-01T23:00:00Z",
         custom_metadata: { last_rotated_at: "2026-01-15", sentinel: "do-not-return-this" },
       },
     } };
@@ -376,7 +376,8 @@ describe("Vault KV scan behavior", () => {
           hasErrors: false,
           permissionDenied: false,
           sourceKind: "vault-kv",
-          dimensions: { mount: "secret/", pathPrefix: null, categories: null },
+          vaultCleanupVerified: true,
+          dimensions: { mount: "secret/", pathPrefix: null, vaultPathPrefixMountRelative: true, categories: null },
         },
       ]);
     });
@@ -388,6 +389,14 @@ describe("Vault KV scan behavior", () => {
         expect(item.category).to.equal("cert");
         expect(item.path).to.equal("common/ca");
       }
+    });
+
+    it("reports the mount-relative scope it actually enumerated", async () => {
+      const result = await scan("secret/common/ca/");
+      expect(result.items).to.have.length(2);
+      expect(result.summary[0].dimensions).to.deep.equal({
+        mount: "secret/", pathPrefix: "common/ca", vaultPathPrefixMountRelative: true, categories: null,
+      });
     });
 
     it("still supports a folder prefix", async () => {
@@ -575,7 +584,9 @@ describe("Vault KV scan behavior", () => {
           hasErrors: false,
           permissionDenied: false,
           sourceKind: "vault-kv",
-          dimensions: { mount: "secret/", pathPrefix: null, categories: ["cert"] },
+          vaultCleanupVerified: true,
+          vaultCleanupExcludedByFilter: true,
+          dimensions: { mount: "secret/", pathPrefix: null, vaultPathPrefixMountRelative: true, categories: ["cert"] },
         },
       ]);
     });
@@ -717,6 +728,215 @@ describe("Vault KV scan behavior", () => {
       } finally {
         await vault.close();
       }
+    });
+  });
+
+  describe("listed KV versions and denied mount listings", () => {
+    const mounts = { data: {
+      "secret/": { type: "kv", options: { version: "2" } },
+      "pki/": { type: "pki" },
+    } };
+    const live = { data: { data: { expires_at: "2030-01-01" } } };
+    async function scan(routes, include = { kv: true, pki: false }, options = {}) {
+      const vault = await startFakeVault({
+        "GET /v1/sys/mounts": { status: 200, body: mounts },
+        "LIST /v1/secret/metadata/": { status: 200, body: { data: { keys: ["live", "other"] } } },
+        "GET /v1/secret/data/live": { status: 200, body: live },
+        ...routes,
+      });
+      try {
+        return await mod.scanVault({ address: vault.address, token: "fixture", include, ...options });
+      } finally {
+        await vault.close();
+      }
+    }
+
+    it("reads the exact listed KV names and folders as path segments", async () => {
+      const result = await scan({
+        "LIST /v1/secret/metadata/": { status: 200, body: { data: { keys: ["release#2", "notes?", "label ", "team#2/"] } } },
+        "LIST /v1/secret/metadata/team%232/": { status: 200, body: { data: { keys: ["service"] } } },
+        "GET /v1/secret/data/release%232": { status: 200, body: live },
+        "GET /v1/secret/data/notes%3F": { status: 200, body: live },
+        "GET /v1/secret/data/label%20": { status: 200, body: live },
+        "GET /v1/secret/data/team%232/service": { status: 200, body: live },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.sourceObjectId)).to.deep.equal([
+        "secret/release%232", "secret/notes?", "secret/label ", "secret/team%232/service",
+      ]);
+      expect(result.items.map(item => item.location)).to.deep.equal([
+        "vault:secret/release#2", "vault:secret/notes?", "vault:secret/label ", "vault:secret/team#2/service",
+      ]);
+    });
+
+    it("skips a listed key whose metadata confirms it has no written versions", async () => {
+      const result = await scan({
+        "GET /v1/secret/metadata/other": { status: 200, body: { data: { current_version: 0 } } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+    });
+
+    it("continues after a confirmed deletion or destruction without extra read privileges", async () => {
+      for (const metadata of [
+        { version: 1, destroyed: false, deletion_time: "2020-01-01T01:02:03Z" },
+        { version: 2, destroyed: true, deletion_time: "" },
+      ]) {
+        const result = await scan({
+          "GET /v1/secret/data/other": { status: 404, body: { data: { data: null, metadata } } },
+          "GET /v1/secret/metadata/other": { status: 403, body: { errors: ["denied"] } },
+        });
+        expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+        expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+      }
+    });
+
+    it("accepts destruction even when a later deletion was scheduled", async () => {
+      const metadata = { version: 2, destroyed: true, deletion_time: "2099-01-01T00:00:00Z" };
+      const result = await scan({
+        "GET /v1/secret/data/other": { status: 404, body: { data: { data: null, metadata } } },
+        "GET /v1/secret/metadata/other": { status: 403, body: { errors: ["denied"] } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+    });
+
+    const destroyed = { version: 2, destroyed: true, deletion_time: "" };
+    for (const [reason, record] of [
+      ["a value is still present", { data: {}, metadata: destroyed }],
+      ["the version is zero", { data: null, metadata: { ...destroyed, version: 0 } }],
+      ["the destruction flag is not a boolean", { data: null, metadata: { ...destroyed, destroyed: "true" } }],
+      ["the deletion time is not a string", { data: null, metadata: { ...destroyed, deletion_time: null } }],
+    ]) {
+      it(`keeps the scan incomplete when ${reason}`, async () => {
+        const result = await scan({
+          "GET /v1/secret/data/other": { status: 404, body: { data: record } },
+          "GET /v1/secret/metadata/other": { status: 404, body: { errors: [] } },
+        });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true });
+        expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+      });
+    }
+
+    it("accepts a deletion confirmed by the current metadata version when the data response is empty", async () => {
+      const result = await scan({
+        "GET /v1/secret/metadata/other": { status: 200, body: {
+          data: { current_version: 2, versions: { 2: { destroyed: true, deletion_time: "" } } },
+        } },
+      });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items).to.have.length(1);
+    });
+
+    it("keeps unconfirmed 404s, future deletions and failed reads ineligible for cleanup", async () => {
+      const missing = { status: 404, body: { errors: [] } };
+      const future = { version: 2, destroyed: false, deletion_time: "2099-01-01T00:00:00Z" };
+      for (const response of [
+        missing,
+        { status: 404, body: { data: { data: null, metadata: future } } },
+        { status: 404, body: { data: { data: null, metadata: { ...future, deletion_time: "1" } } } },
+        { status: 404, body: { data: { metadata: { destroyed: "true" } } } },
+        { status: 500, body: { data: { data: null, metadata: { ...future, destroyed: true } } } },
+      ]) {
+        const result = await scan({ "GET /v1/secret/data/other": response });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true });
+      }
+    });
+
+    it("does not treat a live or unreadable metadata version as a confirmed deletion", async () => {
+      for (const metadata of [
+        { status: 200, body: { data: {
+          current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } },
+        } } },
+        { status: 403, body: { errors: ["denied"] } },
+      ]) {
+        const result = await scan({ "GET /v1/secret/metadata/other": metadata });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true, permissionDenied: metadata.status === 403 });
+      }
+    });
+
+    for (const { name, listedPath, include } of [
+      { name: "KV", listedPath: "/v1/secret/metadata/", include: { kv: true, pki: false } },
+      { name: "KV metadata", listedPath: "/v1/secret/metadata/", include: { kv: false, pki: false, kvMetadata: { mode: "manual" } } },
+      { name: "PKI", listedPath: "/v1/pki/certs", include: { kv: false, pki: true } },
+    ]) {
+      it(`requires a confirmed empty ${name} listing for a complete scan`, async () => {
+        for (const { response, complete } of [
+          { response: { status: 200, body: { data: { keys: [] } } }, complete: true },
+          { response: { status: 404, body: { errors: [] } }, complete: true },
+          { response: { status: 404, rawBody: "Inventory unavailable" }, complete: false },
+          { response: { status: 404, body: { errors: ["inventory unavailable"] } }, complete: false },
+          { response: { status: 404, body: { errors: [], data: { keys: ["unexpected"] } } }, complete: false },
+        ]) {
+          const result = await scan({ [`LIST ${listedPath}`]: response }, include);
+          expect(result.summary[0]).to.include({ complete });
+          if (complete) {
+            expect(result.summary[0]).to.have.property("vaultCleanupVerified", true);
+          } else {
+            expect(result.summary[0]).to.have.property("error");
+            expect(result.summary[0]).to.not.have.property("vaultCleanupVerified");
+          }
+          expect(result.items).to.deep.equal([]);
+        }
+      });
+    }
+
+    it("reports an incomplete scan when a listed KV folder has an unconfirmed inventory", async () => {
+      const result = await scan({
+        "LIST /v1/secret/metadata/": { status: 200, body: { data: { keys: ["child/"] } } },
+        "LIST /v1/secret/metadata/child/": { status: 404, rawBody: "Inventory unavailable" },
+      });
+      expect(result.summary[0]).to.include({ complete: false }).and.have.property("error");
+    });
+
+    it("requires a positive absence result for a metadata scan of an exact prefix", async () => {
+      for (const { response, complete } of [
+        { response: { status: 404, body: { errors: [] } }, complete: true },
+        { response: { status: 404, rawBody: "Inventory unavailable" }, complete: false },
+      ]) {
+        const result = await scan(
+          { "GET /v1/secret/metadata/apps": response },
+          { kv: false, pki: false, kvMetadata: { mode: "manual" } },
+          { pathPrefix: "apps" },
+        );
+        expect(result.summary[0]).to.include({ complete, kvMetadataOnly: true });
+        expect(result.items).to.deep.equal([]);
+      }
+    });
+
+    it("keeps a confirmed deleted KV leaf complete when the prefix matches that leaf", async () => {
+      const result = await scan({
+        "GET /v1/secret/data/apps": { status: 404, body: { data: {
+          data: null, metadata: { version: 2, destroyed: true, deletion_time: "" },
+        } } },
+        "GET /v1/secret/metadata/apps": { status: 403, body: { errors: ["denied"] } },
+      }, { kv: true, pki: false }, { pathPrefix: "apps" });
+      expect(result.summary[0]).to.include({ complete: true, hasErrors: false });
+      expect(result.items).to.deep.equal([]);
+    });
+
+    it("requires each field of a deleted KV version response to be valid", async () => {
+      const metadata = { version: 2, destroyed: true, deletion_time: "2020-01-01T00:00:00Z" };
+      for (const payload of [
+        { data: {}, metadata },
+        { data: null, metadata: { ...metadata, version: 0 } },
+        { data: null, metadata: { ...metadata, destroyed: "true" } },
+        { data: null, metadata: { ...metadata, deletion_time: false } },
+      ]) {
+        const result = await scan({ "GET /v1/secret/data/other": { status: 404, body: { data: payload } } });
+        expect(result.summary[0]).to.include({ complete: false, hasErrors: true });
+        expect(result.items.map(item => item.name)).to.deep.equal(["live"]);
+      }
+    });
+
+    it("reports access denied on both KV and PKI listings", async () => {
+      const denied = { status: 403, body: { errors: ["denied"] } };
+      const result = await scan({
+        "LIST /v1/secret/metadata/": denied,
+        "LIST /v1/pki/certs": denied,
+      }, { kv: true, pki: true });
+      expect(result.summary).to.have.length(2);
+      for (const entry of result.summary) expect(entry).to.include({ complete: false, permissionDenied: true });
     });
   });
 
