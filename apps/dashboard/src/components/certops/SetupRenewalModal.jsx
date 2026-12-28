@@ -153,7 +153,9 @@ export default function SetupRenewalModal({
   const [validation, setValidation] = useState(EMPTY_VALIDATION);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [createdJobId, setCreatedJobId] = useState(null);
+  const [createdJob, setCreatedJob] = useState(null);
+  const createdJobId = createdJob?.id;
+  const awaitingApproval = createdJob?.status === 'pending_approval';
   const [webrootMissing, setWebrootMissing] = useState(false);
 
   useEffect(() => {
@@ -163,7 +165,7 @@ export default function SetupRenewalModal({
     setValidation(EMPTY_VALIDATION);
     setSubmitting(false);
     setError('');
-    setCreatedJobId(null);
+    setCreatedJob(null);
     setManualEntry(false);
     setSelectedPresetId('');
     setPresets([]);
@@ -279,11 +281,24 @@ export default function SetupRenewalModal({
         }),
     ...validationPayload(resolvedValidation),
   };
+  const fileDeployment = certificate?.keyMode !== 'os-store-managed';
   const certificateNames = [
-    certificate?.commonName,
-    ...(Array.isArray(certificate?.subjectAltNames)
-      ? certificate.subjectAltNames
-      : []),
+    ...new Set(
+      [
+        certificate?.commonName,
+        ...(Array.isArray(certificate?.subjectAltNames)
+          ? certificate.subjectAltNames
+          : []),
+      ]
+        .filter(name => typeof name === 'string' && name.trim())
+        .map(name =>
+          name
+            .trim()
+            .replace(/^DNS:\s*/i, '')
+            .replace(/\.$/, '')
+            .toLowerCase()
+        )
+    ),
   ];
   const wildcardConflict = hasWildcardConflict(
     resolvedValidation,
@@ -315,6 +330,7 @@ export default function SetupRenewalModal({
   const canSubmit =
     Boolean(workspaceId) &&
     Boolean(certificate?.id) &&
+    (!fileDeployment || certificateNames.length > 0) &&
     !submitting &&
     !loadingPresets &&
     (usingPreset ? Boolean(selectedPreset) : true) &&
@@ -331,11 +347,16 @@ export default function SetupRenewalModal({
       const { job } = await setUpCertificateRenewal(
         workspaceId,
         certificate.id,
-        { payload: resolvedFields }
+        {
+          payload: {
+            ...resolvedFields,
+            ...(fileDeployment ? { sans: certificateNames } : {}),
+          },
+        }
       );
       onSetUp?.(job);
       if (job?.id) {
-        setCreatedJobId(job.id);
+        setCreatedJob(job);
         setSubmitting(false);
         return;
       }
@@ -370,12 +391,16 @@ export default function SetupRenewalModal({
       >
         <ModalHeader {...headerProps}>
           <DashboardModalTitle>
-            {createdJobId
-              ? 'Renewal job dispatched'
-              : 'Set up automatic renewal'}
+            {awaitingApproval
+              ? 'Renewal awaiting approval'
+              : createdJobId
+                ? 'Renewal job dispatched'
+                : 'Set up automatic renewal'}
           </DashboardModalTitle>
           <DashboardModalDescription>
-            {createdJobId ? (
+            {awaitingApproval ? (
+              'Ask another workspace manager to review this request in Jobs. Automatic renewal starts only after the approved job succeeds.'
+            ) : createdJobId ? (
               'Live agent execution. The console below streams agent output as it arrives. Automatic renewal is configured only if this job succeeds.'
             ) : (
               <>
@@ -390,7 +415,11 @@ export default function SetupRenewalModal({
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} isDisabled={submitting} />
         <ModalBody {...bodyProps}>
-          {createdJobId ? (
+          {awaitingApproval ? (
+            <Text fontSize='sm' overflowWrap='anywhere'>
+              Job ID {createdJobId}
+            </Text>
+          ) : createdJobId ? (
             <AgentShellConsole
               workspaceId={workspaceId}
               jobId={createdJobId}
@@ -399,6 +428,17 @@ export default function SetupRenewalModal({
             />
           ) : (
             <VStack align='stretch' spacing={4}>
+              {fileDeployment ? (
+                <Box>
+                  <Text fontSize='sm' fontWeight='medium'>
+                    Names to renew
+                  </Text>
+                  <Text fontSize='sm' overflowWrap='anywhere'>
+                    {certificateNames.join(', ') ||
+                      'No names recorded. Refresh certificate discovery before setting up renewal.'}
+                  </Text>
+                </Box>
+              ) : null}
               {loadingPresets ? (
                 <HStack spacing={2} color={muted} py={4} justify='center'>
                   <Spinner size='sm' />
@@ -747,7 +787,10 @@ function setupErrorMessage(err) {
     return 'This certificate already has a renewal profile. Detach it before setting renewal up again.';
   }
   if (code === 'CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE') {
-    return "TokenTimer does not hold this certificate's key, so it is monitored only and cannot be renewed by an agent.";
+    return (
+      err?.response?.data?.error ||
+      'Check the deployment agent and key location before setting up renewal.'
+    );
   }
   if (code === 'CERTOPS_RENEWAL_SETUP_NO_DEPLOYED_PATH') {
     return 'No discovered deployment path is recorded for this certificate, so automatic renewal has nowhere to deploy to.';

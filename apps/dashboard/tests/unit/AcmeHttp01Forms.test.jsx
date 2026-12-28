@@ -208,6 +208,7 @@ describe('renewal setup', () => {
     },
   };
   const http01Payload = {
+    sans: ['www.example.com'],
     commandRef: 'certbot-csr',
     caEndpoint: CA,
     challengeType: 'http-01',
@@ -232,9 +233,14 @@ describe('renewal setup', () => {
     );
   });
 
-  it('copies an HTTP-01 profile', async () => {
+  it('copies validation settings while keeping the discovered names', async () => {
     mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
-    setUp();
+    setUp({
+      subjectAltNames: ['DNS:WWW.example.com', 'DNS:api.example.com'],
+    });
+    expect(
+      await screen.findByText('www.example.com, api.example.com')
+    ).toBeInTheDocument();
     expect(await screen.findByText(/HTTP-01 webroot/)).toHaveTextContent(
       'site'
     );
@@ -243,9 +249,30 @@ describe('renewal setup', () => {
       expect(mocks.setUpCertificateRenewal).toHaveBeenCalledWith(
         'ws-1',
         'cert-1',
-        { payload: http01Payload }
+        {
+          payload: {
+            ...http01Payload,
+            sans: ['www.example.com', 'api.example.com'],
+          },
+        }
       )
     );
+  });
+
+  it('directs a pending setup to another manager instead of opening a live console', async () => {
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    mocks.setUpCertificateRenewal.mockResolvedValueOnce({
+      job: { id: 'job-1', status: 'pending_approval' },
+    });
+    setUp();
+    await screen.findByText(/HTTP-01 webroot/);
+    fireEvent.click(confirm());
+    expect(
+      await screen.findByText('Renewal awaiting approval')
+    ).toBeInTheDocument();
+    expect(screen.getByText(/another workspace manager/)).toBeInTheDocument();
+    expect(screen.getByText(/Job ID job-1/)).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-shell-console')).toBeNull();
   });
 
   it('refuses to copy an HTTP-01 profile for a wildcard certificate', async () => {
@@ -265,6 +292,22 @@ describe('renewal setup', () => {
     await act(async () => {});
     expect(screen.queryAllByText(NOT_DECLARED)).toHaveLength(warns ? 1 : 0);
     // Advice only: the operator can configure the agent while the job waits.
+    expect(confirm()).toBeEnabled();
+  });
+
+  it('explains which agent must serve the webroot when setup is refused', async () => {
+    const error = 'Check the recorded deployment agent for this webroot.';
+    mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
+    mocks.setUpCertificateRenewal.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { code: 'CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE', error },
+      },
+    });
+    setUp();
+    await screen.findByText(/HTTP-01 webroot/);
+    fireEvent.click(confirm());
+    expect(await screen.findByText(error)).toBeInTheDocument();
     expect(confirm()).toBeEnabled();
   });
 

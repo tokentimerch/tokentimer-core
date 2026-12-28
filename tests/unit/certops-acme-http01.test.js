@@ -157,6 +157,21 @@ describe("HTTP-01 job requests", () => {
     await assert.rejects(createJob(orphan, "renew", payload), { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" });
     assert.equal(orphan.inserted.length, 0);
   });
+
+  it("refuses a different HTTP-01 owner in previews and job requests", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    const payload = { ...BASE, ...HTTP01 };
+    const error = { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" };
+    for (const deployed_agent_id of [AGENT, null]) {
+      const client = database({ key_mode: "agent-local", status: "active", source: "agent_filesystem", deployed_agent_id });
+      await assert.rejects(preflightManualRenewalRouting({
+        client, workspaceId: WORKSPACE, certificateId: CERTIFICATE, payload: { ...payload, assignedAgentId: other },
+      }), error);
+      await assert.rejects(createJob(client, "renew", payload, { assignedAgentId: other }), error);
+      await assert.rejects(createJob(client, "renew", { ...payload, assignedAgentId: other }, { assignedAgentId: AGENT }), error);
+      assert.equal(client.inserted.length, 0);
+    }
+  });
 });
 
 describe("HTTP-01 renewal profiles", () => {
@@ -233,10 +248,30 @@ describe("HTTP-01 renewal setup", () => {
     assert.equal(job.payload.certPath, BASE.certPath);
   });
 
+  it("keeps the recorded DNS names even when a client omits them or changes their order", async () => {
+    const names = ["DNS:app.example.com", "dns: Alias.Example.com.", "alias.example.com"];
+    for (const validation of [HTTP01, DNS01]) {
+      for (const reviewed of [{}, { sans: ["ALIAS.example.com", "app.example.com"] }]) {
+        const job = await setup(names, { ...validation, ...reviewed });
+        assert.deepEqual(job.payload.sans, ["app.example.com", "alias.example.com"]);
+        assert.equal(job.payload.target.reference, "app.example.com");
+      }
+    }
+  });
+
+  it("refuses requests that change or silently drop recorded names", async () => {
+    const names = ["app.example.com", "alias.example.com"];
+    for (const sans of [null, [], [names[0]], [...names, "extra.example.com"]]) {
+      await assert.rejects(setup(names, { ...DNS01, sans }), { code: "CERTOPS_JOB_EXECUTION_FIELD_INVALID" });
+    }
+    await assert.rejects(setup(["URI:example.com"], DNS01), /valid DNS name/);
+    await assert.rejects(setup(Array.from({ length: 100 }, (_, i) => `host-${i}.example.com`), DNS01), /at most 100/);
+  });
+
   it("refuses a recorded wildcard that the request does not mention", async () => {
     const names = ["app.example.com", "*.example.com"];
     await assert.rejects(setup(names, HTTP01), { code: "CERTOPS_JOB_EXECUTION_FIELD_INVALID", message: /Use DNS-01/ });
-    await assert.doesNotReject(setup(names, DNS01));
+    assert.deepEqual((await setup(names, DNS01)).payload.sans, names);
   });
 });
 

@@ -53,6 +53,8 @@ TokenTimer processes KV v2 values and public certificates in memory and retains 
 
 Under **Advanced scan options**, use **Path filters** to add exact paths or prefixes. Exclusions take priority. Run a separate scan for each path scope if you need different modes.
 
+A key named `app#edge` and the `edge` certificate field of `app` share a display location. Check **Path** and **Field** before importing. TokenTimer keeps matching manual records separate. API clients must send each item's original `sourceObjectId` and the matching `scan_id`. If an old preview returns HTTP 409, scan again.
+
 ## Rotation rules
 
 In **Apply rotation rules**, choose a duration in months and a date source for each prefix. The first matching prefix wins. Add specific paths before broader ones.

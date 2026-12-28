@@ -33,8 +33,9 @@ vi.mock('@chakra-ui/react', async importOriginal => ({
   useBreakpointValue: breakpoint,
 }));
 
+const workspace = vi.hoisted(() => ({ workspaceId: 'ws-1' }));
 vi.mock('../../src/utils/WorkspaceContext.jsx', () => ({
-  useWorkspace: () => ({ workspaceId: 'ws-1' }),
+  useWorkspace: () => workspace,
 }));
 
 vi.mock('../../src/utils/apiClient', async importOriginal => ({
@@ -53,6 +54,7 @@ vi.mock('../../src/utils/toast.js', () => ({
 }));
 
 beforeEach(() => {
+  workspace.workspaceId = 'ws-1';
   toastError.mockClear();
   postRequest.mockReset();
   listMonitors.mockReset();
@@ -76,7 +78,11 @@ function renderMonitor(overrides, props, session = null) {
   listMonitors.mockResolvedValue({
     data: { items: [{ ...monitor, ...overrides }] },
   });
-  render(
+  return render(monitorTree(props, session));
+}
+
+function monitorTree(props, session = null) {
+  return (
     <ChakraProvider>
       <DashboardThemeProvider>
         <SessionContext.Provider value={session}>
@@ -93,21 +99,28 @@ function renderMonitor(overrides, props, session = null) {
   );
 }
 
-it('restores horizontal scroll and keyboard focus after a manual check', async () => {
+it('keeps keyboard focus and ignores repeated clicks during a check', async () => {
   breakpoint.mockReturnValue(true);
   renderMonitor();
+  await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus());
   const check = await screen.findByRole('button', { name: 'Check now' });
   check.closest('table').parentElement.scrollLeft = 170;
-  postRequest.mockResolvedValueOnce({
-    data: { status: 'healthy', responseMs: 84 },
-  });
+  let respond;
+  postRequest.mockReturnValueOnce(
+    new Promise(resolve => {
+      respond = resolve;
+    })
+  );
   check.focus();
   fireEvent.click(check, { detail: 0 });
-  await waitFor(() => {
-    const restored = screen.getByRole('button', { name: 'Check now' });
-    expect(restored).toHaveFocus();
-    expect(restored.closest('table').parentElement.scrollLeft).toBe(170);
-  });
+  expect(check).toHaveAttribute('aria-busy', 'true');
+  expect(check).toHaveFocus();
+  fireEvent.click(check, { detail: 0 });
+  expect(postRequest).toHaveBeenCalledTimes(1);
+  respond({ data: { status: 'healthy', responseMs: 84 } });
+  await waitFor(() => expect(check).toHaveAttribute('aria-busy', 'false'));
+  expect(check).toHaveFocus();
+  expect(check.closest('table').parentElement.scrollLeft).toBe(170);
 });
 
 it('exposes the active endpoint sort and its direction to the keyboard', async () => {
@@ -433,3 +446,141 @@ it.each([
     }
   }
 );
+
+it.each([true, false])(
+  'shows a manual result separately from scheduled health (mobile %s)',
+  async mobile => {
+    breakpoint.mockReturnValue(mobile);
+    renderMonitor({}, { showDiagnostics: true });
+    postRequest.mockResolvedValueOnce({
+      data: {
+        status: 'unhealthy',
+        statusCode: 503,
+        responseMs: 12,
+        checkedAt: '2026-11-19T08:03:00Z',
+      },
+      headers: {},
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    expect(
+      await screen.findByText(/Manual check .*unhealthy .*HTTP 503 .*12ms/)
+    ).toBeVisible();
+    expectHealthVisible(true);
+    expect(
+      screen.getByText(/Health and alerts follow scheduled checks/)
+    ).toBeVisible();
+    expect(screen.getByText(/Monitor reference monitor-1/)).toBeVisible();
+  }
+);
+
+it.each(['reopening', 'switching workspaces'])(
+  'ignores a late manual response after %s',
+  async action => {
+    breakpoint.mockReturnValue(true);
+    const previous = Promise.withResolvers();
+    postRequest.mockReturnValueOnce(previous.promise);
+    const view = renderMonitor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+    if (action === 'reopening') view.rerender(monitorTree({ isOpen: false }));
+    else workspace.workspaceId = 'ws-2';
+    view.rerender(monitorTree());
+    await screen.findByText('healthy');
+    await act(async () => {
+      previous.resolve({ data: { status: 'unhealthy', statusCode: 503 } });
+    });
+    expect(
+      screen.queryByText(/Manual check .*HTTP 503/)
+    ).not.toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
+  }
+);
+
+it('does not let a late policy rejection block a newer check after reopening', async () => {
+  breakpoint.mockReturnValue(false);
+  const previous = Promise.withResolvers();
+  postRequest.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+    data: { status: 'healthy', statusCode: 200, responseMs: 8 },
+  });
+  const view = renderMonitor();
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  view.rerender(monitorTree({ isOpen: false }));
+  view.rerender(monitorTree());
+  const check = await screen.findByRole('button', { name: 'Check now' });
+  expect(check).toBeEnabled();
+  fireEvent.click(check);
+  await screen.findByText(/Manual check .*HTTP 200/);
+  await act(async () => {
+    previous.reject({
+      response: { status: 403, data: { code: 'OUTBOUND_POLICY_DENIED' } },
+    });
+  });
+  expect(screen.getByText(/Manual check .*HTTP 200/)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Check now' })).toBeEnabled();
+  expect(toastError).not.toHaveBeenCalled();
+});
+
+it('keeps the manual result on the current page of monitors', async () => {
+  breakpoint.mockReturnValue(false);
+  listMonitors.mockResolvedValueOnce({
+    data: {
+      items: Array.from({ length: 41 }, (_, n) => ({
+        ...monitor,
+        id: `monitor-${n}`,
+        url: `https://monitor-${String(n).padStart(2, '0')}.example.test`,
+      })),
+    },
+  });
+  postRequest.mockResolvedValueOnce({
+    data: { status: 'healthy', statusCode: 200 },
+  });
+  renderMonitor();
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+  expect(await screen.findByText(/Manual check .*HTTP 200/)).toBeVisible();
+  expect(screen.getByText(/Showing 41–41 of 41/)).toBeVisible();
+});
+
+it('keeps only the new result when a late failure follows a successful retry', async () => {
+  breakpoint.mockReturnValue(true);
+  const previous = Promise.withResolvers();
+  postRequest.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+    data: { status: 'healthy', statusCode: 200, responseMs: 8 },
+  });
+  const view = renderMonitor();
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  view.rerender(monitorTree({ isOpen: false }));
+  view.rerender(monitorTree());
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  await screen.findByText(/Manual check .*HTTP 200/);
+  await act(async () => {
+    previous.resolve({ data: { status: 'unhealthy', statusCode: 503 } });
+  });
+  expect(screen.getByText(/Manual check .*HTTP 200/)).toBeVisible();
+  expect(toastError).not.toHaveBeenCalled();
+});
+
+it('preserves a scheduled outage and its reference after a healthy manual check', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor({ last_health_status: 'unhealthy' }, { showDiagnostics: true });
+  postRequest.mockResolvedValueOnce({
+    data: { status: 'healthy', statusCode: 200 },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  expect(await screen.findByText(/Manual check .*HTTP 200/)).toBeVisible();
+  expect(screen.getByText('unhealthy')).toBeVisible();
+  expect(screen.getByText(/Monitor reference monitor-1/)).toBeVisible();
+});
+
+it('directs a system admin to the API request when only a manual check failed', async () => {
+  breakpoint.mockReturnValue(false);
+  renderMonitor({}, { showDiagnostics: true }, { isAdmin: true });
+  postRequest.mockResolvedValueOnce({
+    data: { status: 'error', error: 'Request timeout' },
+    headers: { 'x-request-id': requestReference },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Check now' }));
+  const hint = await screen.findByText(/Monitor reference monitor-1/);
+  expect(hint).toHaveTextContent('Search the API logs');
+  expect(hint).toHaveTextContent(requestReference);
+  expect(hint).not.toHaveTextContent('worker logs');
+});

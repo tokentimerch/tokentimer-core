@@ -32,6 +32,7 @@ import {
   NumberInput,
   NumberInputField,
   Select,
+  Spinner,
   Stack,
   Switch,
   Table,
@@ -85,27 +86,53 @@ const DOMAIN_CHECKER_LOOKUP_TIMEOUT_MS = 300_000;
 const DOMAIN_CHECKER_IMPORT_CHUNK_SIZE = 25;
 const DOMAIN_CHECKER_IMPORT_CHUNK_TIMEOUT_MS = 300_000;
 
+function ManualCheckResult({ result }) {
+  if (!result) return null;
+  return (
+    <Text role='status' fontSize='xs' mt={1}>
+      Manual check
+      {result.checkedAt
+        ? ` at ${new Date(result.checkedAt).toLocaleTimeString()}`
+        : ''}{' '}
+      · {result.status}
+      {result.statusCode ? ` · HTTP ${result.statusCode}` : ''}
+      {result.responseMs != null ? ` · ${result.responseMs}ms` : ''}. Health and
+      alerts follow scheduled checks.
+    </Text>
+  );
+}
+
 function isManualCheckBlocked(monitor) {
   return Boolean(
     monitor.outbound_policy_blocked || monitor.outbound_manual_check_blocked
   );
 }
 
-function hasFailedCheck(monitor) {
+function failedStatus(status) {
+  return status === 'error' || status === 'unhealthy';
+}
+
+function hasFailedCheck(monitor, manual) {
   return (
     !monitor.outbound_policy_blocked &&
-    ['error', 'unhealthy'].includes(monitor.last_health_status)
+    (failedStatus(monitor.last_health_status) || failedStatus(manual?.status))
   );
 }
 
-function FailedMonitorDetails({ monitor, color }) {
+function FailedMonitorDetails({ monitor, manual, color }) {
   const isSystemAdmin = useIsSystemAdmin();
+  const failedManual = failedStatus(manual?.status);
   return (
     <Text fontSize='xs' color={color} overflowWrap='anywhere'>
       Monitor reference {monitor.id}. Verify the endpoint is reachable from
       TokenTimer.{' '}
+      {failedManual && manual.requestReference && (
+        <>Request reference {manual.requestReference}. </>
+      )}
       {isSystemAdmin
-        ? 'Cause unclear? Search the worker logs for this reference.'
+        ? failedManual
+          ? 'Search the API logs for the manual check.'
+          : 'Cause unclear? Search the worker logs for this reference.'
         : 'Cause unclear? Share this reference and the check time with your administrator.'}
     </Text>
   );
@@ -239,10 +266,19 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
   const [addingDomain, setAddingDomain] = useState(false);
   const [domains, setDomains] = useState([]);
   const lastCheckNotice = useRef(null);
-  const monitorTableRef = useRef(null);
   const { close: closeToast } = useToast();
   const [domainsLoading, setDomainsLoading] = useState(false);
-  const [checkingDomain, setCheckingDomain] = useState(null);
+  const [manualChecks, setManualChecks] = useState({});
+  const manualCheckSession = useRef(0);
+
+  useEffect(() => {
+    setManualChecks({});
+    return () => {
+      // A late response cannot update a different workspace or a reopened dialog.
+      manualCheckSession.current += 1;
+    };
+  }, [isOpen, ctxWorkspaceId]);
+
   const [domainListSort, setDomainListSort] = useState({
     key: 'az',
     direction: 'asc',
@@ -494,8 +530,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
 
   const handleCheckDomain = async (domainId, event) => {
     event?.preventDefault?.();
-    const fromKeyboard = event?.detail === 0;
-    event?.currentTarget?.blur?.();
+    if (event?.detail !== 0) event?.currentTarget?.blur?.();
     const report = (notify, message) => {
       const previous = lastCheckNotice.current;
       if (previous?.domainId === domainId && previous.id != null) {
@@ -503,18 +538,18 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
       }
       lastCheckNotice.current = { domainId, id: notify(message) };
     };
-    const modalBody = document.querySelector(
-      '[data-endpoint-ssl-modal-body="true"]'
-    );
-    const previousScrollTop = modalBody?.scrollTop;
-    const previousScrollLeft = monitorTableRef.current?.scrollLeft;
+    const session = manualCheckSession.current;
+    const setResult = result =>
+      setManualChecks(current => ({ ...current, [domainId]: result }));
     try {
-      setCheckingDomain(domainId);
+      setResult(null);
       const res = await apiClient.post(
         `/api/v1/workspaces/${ctxWorkspaceId}/domains/${domainId}/check`
       );
+      if (session !== manualCheckSession.current) return;
       const { data } = res;
       const reference = getRequestReference(res.headers);
+      setResult({ ...data, requestReference: reference });
       if (data.status === 'healthy') {
         report(showSuccess, `Healthy (${data.responseMs}ms)`);
       } else {
@@ -531,22 +566,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
             .join(' ')
         );
       }
-      await loadDomains();
-      if (modalBody && typeof previousScrollTop === 'number') {
-        window.requestAnimationFrame(() => {
-          modalBody.scrollTop = previousScrollTop;
-          if (monitorTableRef.current && previousScrollLeft != null) {
-            monitorTableRef.current.scrollLeft = previousScrollLeft;
-          }
-          if (fromKeyboard && modalBody.isConnected) {
-            const buttons = modalBody.querySelectorAll('[data-check-monitor]');
-            Array.from(buttons)
-              .find(button => button.dataset.checkMonitor === String(domainId))
-              ?.focus({ preventScroll: true });
-          }
-        });
-      }
     } catch (e) {
+      if (session !== manualCheckSession.current) return;
+      setResult(undefined);
       const reference = getRequestReference(e?.response?.headers);
       if (
         e?.response?.status === 403 &&
@@ -593,10 +615,25 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
           .filter(Boolean)
           .join(' ')
       );
-    } finally {
-      setCheckingDomain(null);
     }
   };
+
+  function checkButtonProps(domain) {
+    const busy = manualChecks[domain.id] === null;
+    const blocked = isManualCheckBlocked(domain);
+    // Native loading would move keyboard focus to the adjacent Delete action.
+    return {
+      'aria-label': 'Check now',
+      'aria-busy': busy,
+      'aria-disabled': busy || blocked,
+      'aria-describedby': blocked
+        ? `endpoint-outbound-policy-${domain.id}`
+        : undefined,
+      isDisabled: blocked,
+      icon: busy ? <Spinner size='xs' /> : <FiRefreshCw />,
+      onClick: busy ? undefined : event => handleCheckDomain(domain.id, event),
+    };
+  }
 
   const handleDomainCheckerLookup = async () => {
     if (!domainCheckerInput.trim() || !ctxWorkspaceId) return;
@@ -1186,6 +1223,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                       aria-label='Open'
                                     />
                                   </HStack>
+                                  <ManualCheckResult
+                                    result={manualChecks[d.id]}
+                                  />
                                   {d.ssl_issuer && (
                                     <Text fontSize='xs' color={muted}>
                                       Issuer: {d.ssl_issuer}
@@ -1195,19 +1235,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                 <HStack spacing={1}>
                                   <IconButton
                                     size='xs'
-                                    icon={<FiRefreshCw />}
-                                    aria-label='Check now'
-                                    data-check-monitor={d.id}
-                                    aria-describedby={
-                                      isManualCheckBlocked(d)
-                                        ? `endpoint-outbound-policy-${d.id}`
-                                        : undefined
-                                    }
-                                    onClick={event =>
-                                      handleCheckDomain(d.id, event)
-                                    }
-                                    isLoading={checkingDomain === d.id}
-                                    isDisabled={isManualCheckBlocked(d)}
+                                    {...checkButtonProps(d)}
                                   />
                                   <IconButton
                                     size='xs'
@@ -1241,12 +1269,14 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   {d.alert_after_failures || 2}x
                                 </Badge>
                               </HStack>
-                              {showDiagnostics && hasFailedCheck(d) && (
-                                <FailedMonitorDetails
-                                  monitor={d}
-                                  color={muted}
-                                />
-                              )}
+                              {showDiagnostics &&
+                                hasFailedCheck(d, manualChecks[d.id]) && (
+                                  <FailedMonitorDetails
+                                    manual={manualChecks[d.id]}
+                                    monitor={d}
+                                    color={muted}
+                                  />
+                                )}
                               <HStack spacing={4} fontSize='xs' color={muted}>
                                 {!d.outbound_policy_blocked &&
                                   d.last_health_response_ms != null && (
@@ -1271,7 +1301,6 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                         border='1px solid'
                         borderColor={border}
                         overflow='auto'
-                        ref={monitorTableRef}
                       >
                         <Table size='sm' variant='simple'>
                           <Thead>
@@ -1328,6 +1357,9 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                       />
                                     </Tooltip>
                                   </HStack>
+                                  <ManualCheckResult
+                                    result={manualChecks[d.id]}
+                                  />
                                   {d.ssl_issuer && (
                                     <Text fontSize='2xs' color={muted}>
                                       Issuer: {d.ssl_issuer}
@@ -1415,19 +1447,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                     >
                                       <IconButton
                                         size='xs'
-                                        icon={<FiRefreshCw />}
-                                        aria-label='Check now'
-                                        data-check-monitor={d.id}
-                                        aria-describedby={
-                                          isManualCheckBlocked(d)
-                                            ? `endpoint-outbound-policy-${d.id}`
-                                            : undefined
-                                        }
-                                        onClick={event =>
-                                          handleCheckDomain(d.id, event)
-                                        }
-                                        isLoading={checkingDomain === d.id}
-                                        isDisabled={isManualCheckBlocked(d)}
+                                        {...checkButtonProps(d)}
                                       />
                                     </Tooltip>
                                     <Tooltip
@@ -1447,16 +1467,18 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                   </HStack>
                                 </Td>
                               </Tr>,
-                              showDiagnostics && hasFailedCheck(d) && (
-                                <Tr key={`${d.id}-details`}>
-                                  <Td colSpan={8}>
-                                    <FailedMonitorDetails
-                                      monitor={d}
-                                      color={muted}
-                                    />
-                                  </Td>
-                                </Tr>
-                              ),
+                              showDiagnostics &&
+                                hasFailedCheck(d, manualChecks[d.id]) && (
+                                  <Tr key={`${d.id}-details`}>
+                                    <Td colSpan={8}>
+                                      <FailedMonitorDetails
+                                        manual={manualChecks[d.id]}
+                                        monitor={d}
+                                        color={muted}
+                                      />
+                                    </Td>
+                                  </Tr>
+                                ),
                             ])}
                           </Tbody>
                         </Table>

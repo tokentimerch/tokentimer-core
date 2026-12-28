@@ -421,9 +421,17 @@ function resolveCertName({ subject, pathName, field, multipleCerts }) {
   return { cn, isGenericCN, name: useCN ? cn : fallbackName };
 }
 
+// The first raw # separates a multi-certificate field. Escape only path
+// delimiters, leaving ordinary paths and field names unchanged. Vault reads
+// and operator filters still use the original mount and path.
+function kvPathId(mount, path) {
+  return (mount + path).replaceAll("%", "%25").replaceAll("#", "%23");
+}
+
 // Builds one scan item per certificate found in the secret's key/value
 // pairs, or a single non-cert item when no value parses as a certificate.
 function buildKvSecretItems({ mountPath, key, secret }) {
+  const pathId = kvPathId(mountPath, key);
   const data = secret.data || {};
   const keyCount = Object.keys(data).length;
   const inferred = inferKindFromData(`${mountPath}${key}`, data);
@@ -485,7 +493,7 @@ function buildKvSecretItems({ mountPath, key, secret }) {
         // a KV secret can legally live at a path shaped like a PKI cert path
         // (e.g. ".../cert/my-secret") without being one.
         sourceKind: "vault-kv",
-        sourceObjectId: `${mountPath}${key}`,
+        sourceObjectId: pathId,
       },
     ];
   }
@@ -511,6 +519,7 @@ function buildKvSecretItems({ mountPath, key, secret }) {
       field,
     });
 
+    const sourceObjectId = multipleCerts ? `${pathId}#${field}` : pathId;
     const location = multipleCerts
       ? `vault:${mountPath}${key}#${field}`
       : `vault:${mountPath}${key}`;
@@ -532,9 +541,7 @@ function buildKvSecretItems({ mountPath, key, secret }) {
       // not a PKI-engine-issued certificate (vault-pki is reserved for
       // /pki mount-issued certs enumerated via scanPki below).
       sourceKind: "vault-kv",
-      sourceObjectId: multipleCerts
-        ? `${mountPath}${key}#${field}`
-        : `${mountPath}${key}`,
+      sourceObjectId,
     };
   });
 }
@@ -572,6 +579,7 @@ async function recordKvV2InventoryReadFailure(error, readOptions, readState, all
 }
 
 function buildKvMetadataItem(mount, path, metadata, rotationRules) {
+  const sourceObjectId = kvPathId(mount, path);
   const rotation = rotationRules && vaultRotationDeadline(mount + path, metadata, rotationRules);
   return {
     source: "vault-kv",
@@ -583,7 +591,7 @@ function buildKvMetadataItem(mount, path, metadata, rotationRules) {
     expiration: rotation?.deadline ?? null,
     location: `vault:${mount}${path}`,
     sourceKind: "vault-kv",
-    sourceObjectId: `${mount}${path}`,
+    sourceObjectId,
     kvDeadline: rotation?.deadline ? "rotation_policy" : "needed",
     ...(rotation ? { kvRotation: rotation } : {}),
   };
@@ -1024,6 +1032,15 @@ async function scanVault({
         });
       }
     }
+  }
+
+  const kvIdentities = new Set();
+  for (const item of results) {
+    if (item.sourceKind !== "vault-kv") continue;
+    if (kvIdentities.has(item.sourceObjectId)) {
+      throw new Error("Vault KV returned duplicate item identities. Check the selected mounts and scan again.");
+    }
+    kvIdentities.add(item.sourceObjectId);
   }
 
   logger.info("Vault scan completed", {
