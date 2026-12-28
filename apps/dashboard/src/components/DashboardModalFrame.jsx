@@ -102,10 +102,16 @@ export function DashboardModalFrame({
 }
 
 /** Stable shell shared by every Dashboard/CertOps asset Details modal. */
-export function DashboardDetailsModalFrame({ children, sx, ...rest }) {
+export function DashboardDetailsModalFrame({
+  children,
+  containerProps,
+  sx,
+  ...rest
+}) {
   return (
     <DashboardModalFrame
       data-dashboard-details-modal
+      containerProps={{ py: { base: 2, md: 8 }, ...containerProps }}
       w={{ base: 'calc(100vw - 16px)', md: 'calc(100vw - 48px)' }}
       maxW='1150px'
       maxH={{

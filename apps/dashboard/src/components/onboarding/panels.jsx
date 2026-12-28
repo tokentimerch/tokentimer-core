@@ -289,7 +289,7 @@ export function Callout({ kind = 'next', title, items, children, testId }) {
         fontWeight='bold'
         letterSpacing='0.02em'
         color={muted}
-        _light={{ color: muted }}
+        _light={{ color: 'dashboard.text.secondary' }}
         mb={1}
       >
         {title || def.label}

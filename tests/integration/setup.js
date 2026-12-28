@@ -461,7 +461,15 @@ const TestUtils = {
         DB_PASSWORD: process.env.DB_PASSWORD || (env && env.DB_PASSWORD) || "password",
         DB_NAME: process.env.DB_NAME || (env && env.DB_NAME) || "tokentimer",
       };
-      const p = spawn(cmd, args, { stdio: "inherit", cwd, env: mergedEnv });
+      const p = spawn(cmd, args, {
+        stdio: options.captureOutput ? ["ignore", "pipe", "inherit"] : "inherit",
+        cwd,
+        env: mergedEnv,
+      });
+      let stdout = "";
+      p.stdout?.setEncoding("utf8").on("data", (chunk) => {
+        stdout += chunk;
+      });
       let timeoutTimer;
       let killTimer;
       let stopTimer;
@@ -510,7 +518,7 @@ const TestUtils = {
           return;
         }
         if (allowExitCodes.includes(code)) {
-          resolve({ code });
+          resolve(options.captureOutput ? { code, stdout } : { code });
           return;
         }
         reject(new Error(`${cmd} ${args.join(" ")} exited ${code}`));

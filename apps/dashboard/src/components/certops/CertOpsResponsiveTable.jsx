@@ -1,22 +1,5 @@
-import { Button, Text, Th, Tooltip, useColorModeValue } from '@chakra-ui/react';
-
-const SORT_HEADER_BUTTON_PROPS = {
-  variant: 'ghost',
-  size: 'xs',
-  px: 1,
-  h: '24px',
-  minH: '24px',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'flex-start',
-  lineHeight: '1',
-  whiteSpace: 'nowrap',
-  color: 'rgba(148, 163, 184, 0.95)',
-  _hover: {
-    bg: 'rgba(30, 41, 59, 0.72)',
-    color: 'white',
-  },
-};
+import { Text, Th, Tooltip, useColorModeValue } from '@chakra-ui/react';
+import { DashboardSortButton } from '../DashboardPrimitives';
 
 export function CertOpsSortableHeader({
   label,
@@ -51,36 +34,14 @@ export function CertOpsSortableHeader({
           : 'none'
       }
     >
-      <Button
-        {...SORT_HEADER_BUTTON_PROPS}
-        {...(compact
-          ? { whiteSpace: 'normal', maxW: '100%', h: 'auto', flexWrap: 'wrap' }
-          : {})}
+      <DashboardSortButton
+        label={label}
+        direction={isActive ? sort.direction : undefined}
+        compact={compact}
         onClick={() => onSort(sortKey)}
-        aria-label={`Sort by ${label}`}
       >
         {labelNode}
-        <Text
-          as='span'
-          minW={compact ? '0' : '30px'}
-          ml={compact ? 1 : 2}
-          fontSize='10px'
-          lineHeight='1'
-          textAlign='left'
-          color='rgba(147, 197, 253, 0.96)'
-          visibility={isActive ? 'visible' : 'hidden'}
-          display={compact && !isActive ? 'none' : 'inline-block'}
-          aria-hidden={!isActive}
-        >
-          {compact
-            ? sort?.direction === 'desc'
-              ? '↓'
-              : '↑'
-            : isActive && sort.direction === 'desc'
-              ? 'Desc'
-              : 'Asc'}
-        </Text>
-      </Button>
+      </DashboardSortButton>
     </Th>
   );
 }

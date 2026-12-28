@@ -199,11 +199,15 @@ async function withFencedImport(context, work) {
 
 async function upsertImportedToken({ context, payload, workspaceId, userId, manual, assignMembership, legacyLocation = null }) {
   const Token = require("../db/models/Token");
-  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible, isVaultKvMetadataDeadline } = require("./vaultKvMetadata");
+  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible, isVaultKvMetadataDeadline, vaultKvMetadataLocation } = require("./vaultKvMetadata");
   return withFencedImport(context, async (client, config) => {
     if (context && !payload.source_object_id) throw new Error("Auto-sync item is not part of its persisted scan");
+    // Only a signed-in user or an authenticated worker can adopt an unlinked row.
+    // Workspace automation credentials can update only their matched source identity.
+    const canAdopt = userId != null || manual === false;
+    if (!canAdopt && !payload.source_object_id) throw new Error("Automation imports require a source identity");
     const metadataOnly = payload.source_provider === "vault" && isVaultKvMetadataDeadline(payload.source_dimensions?.kvDeadline);
-    if (metadataOnly) payload.location = `vault:${payload.source_object_id}`;
+    if (metadataOnly) payload.location = vaultKvMetadataLocation(payload);
     const keys = [JSON.stringify([workspaceId, "name", payload.name, payload.location])];
     if (legacyLocation) {
       keys.push(JSON.stringify([workspaceId, "entra-location", legacyLocation]));
@@ -220,10 +224,12 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       sourceOwnerKey: payload.source_owner_key, sourceKind: payload.source_kind,
       sourceObjectId: payload.source_object_id,
     }, { client }) : await Token.findByNameLocationAndWorkspace(payload.name, payload.location, workspaceId, { client });
-    if (!existing && payload.source_object_id) {
+    // A manual row cannot identify which side of a Vault path/field alias owns its notes.
+    const ambiguousVault = payload.source_kind === "vault-kv" && /#|%23/.test(payload.source_object_id);
+    if (canAdopt && !ambiguousVault && !existing && payload.source_object_id) {
       existing = await Token.findUnattributedByNameLocation(payload.name, payload.location, workspaceId, { client });
     }
-    if (!existing && legacyLocation) {
+    if (canAdopt && !existing && legacyLocation) {
       const legacy = await client.query(
         `SELECT * FROM tokens WHERE workspace_id = $1 AND location = ANY($2::text[])
            AND source_object_id IS NULL ORDER BY id LIMIT 2 FOR UPDATE`,
@@ -245,6 +251,14 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       inventoryPayload.source_dimensions = dimensions;
     }
     applyVaultKvImportDeadline(inventoryPayload, existing);
+    if (existing) {
+      // Scan payloads use null for fields the provider does not supply.
+      // Omit them from the update so operator edits survive reimports.
+      for (const key of ["description", "contacts", "used_by", "cost", "renewal_url", "renewal_date"]) {
+        const value = inventoryPayload[key];
+        if (value == null || (typeof value === "string" && !value.trim())) delete inventoryPayload[key];
+      }
+    }
     const token = existing ? await Token.update(existing.id, {
       ...inventoryPayload, ...(manual ? { auto_sync_managed: false } : {}),
     }, { client }) : await Token.create({ ...inventoryPayload, userId, workspaceId,

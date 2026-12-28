@@ -1,0 +1,30 @@
+# scripts/run-accessibility-gate.cjs assigns a unique Compose project per run.
+# The database lives in memory and is discarded at teardown.
+
+services:
+  accessibility-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:?}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+      POSTGRES_DB: ${DB_NAME:?}
+    ports:
+      - "127.0.0.1:${DB_PORT:?}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks:
+      - accessibility
+    healthcheck:
+      # The image runs a temporary server on the socket while it initializes.
+      # Asking over TCP waits for the final one.
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB",
+        ]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+networks:
+  accessibility:

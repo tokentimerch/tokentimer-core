@@ -1033,7 +1033,7 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
    * report stays schema-minimal (the results route falls back to attemptId
    * when claimId is absent).
    */
-  async function reportResult({ jobId, attemptId, status: jobStatus, rejectionReason = null, keyRotated = null, errorMessage = null, claimId = null, nonce = null, clockOffsetMs = null, trustResult = null, enrollmentResult = null, preflightResult = null, publicationReceipt = null, publicationCertificatePem = null, deploymentReceipt = null, cleanupReceipt = null, reconciliationReceipt = null, deploymentDestinationValidation = null, deploymentDestinationObservationReceipt = null, deploymentDestinationExecutionReceipt = null } = {}, options) {
+  async function reportResult({ jobId, attemptId, status: jobStatus, rejectionReason = null, keyRotated = null, errorMessage = null, claimId = null, nonce = null, clockOffsetMs = null, trustResult = null, enrollmentResult = null, preflightResult = null, publicationReceipt = null, publicationCertificatePem = null, deploymentReceipt = null, cleanupReceipt = null, reconciliationReceipt = null, deploymentDestinationValidation = null, deploymentDestinationObservationReceipt = null, deploymentDestinationExecutionReceipt = null, fileAcmeIssuanceReceipt = null, issuerRevocationResult = null, issuerRevocationStatus = null } = {}, options) {
     if (deploymentDestinationExecutionReceipt !== null && claimId !== attemptId) {
       throw new AgentProtocolError("Execution receipt claim must match its attempt", AGENT_PROTOCOL_ERROR_CODES.INVALID_MESSAGE);
     }
@@ -1049,6 +1049,9 @@ function createProtocolClient({ serverUrl, agentId, protocolVersion, getCredenti
       // Only the job family that produced each object sets it. Other result
       // bodies stay byte-identical: the property is omitted, not sent as null.
       ...(trustResult !== null ? { trustResult } : {}),
+      ...(fileAcmeIssuanceReceipt !== null ? { fileAcmeIssuanceReceipt } : {}),
+      ...(issuerRevocationResult !== null ? { issuerRevocationResult } : {}),
+      ...(issuerRevocationStatus !== null ? { issuerRevocationStatus } : {}),
       ...(publicationReceipt !== null ? { publicationReceipt, publicationCertificatePem } : {}),
       ...(deploymentReceipt !== null ? { deploymentReceipt } : {}),
       ...(cleanupReceipt !== null ? { cleanupReceipt } : {}),

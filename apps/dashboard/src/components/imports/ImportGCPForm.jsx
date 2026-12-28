@@ -339,7 +339,7 @@ const ImportGCPForm = React.forwardRef(function ImportGCPForm(
         )}
       </Box>
       <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-        <Box minW='240px'>
+        <Box minW={{ base: 'full', sm: '240px' }}>
           <Text fontSize='sm' mb={1}>
             Project ID
           </Text>
@@ -349,7 +349,7 @@ const ImportGCPForm = React.forwardRef(function ImportGCPForm(
             onChange={e => setGcpProjectId(e.target.value)}
           />
         </Box>
-        <Box minW='320px'>
+        <Box minW={{ base: 'full', sm: '320px' }}>
           <Text fontSize='sm' mb={1}>
             Access Token
           </Text>

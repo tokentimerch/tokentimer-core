@@ -1525,7 +1525,7 @@ function handleExecutorEventError(res, error) {
         error.code === CERTOPS_EXECUTOR_EVENT_CONFLICT
           ? "Executor event conflicts with a previously accepted event"
           : error.code === CERTOPS_EXECUTOR_JOB_AGENT_CLAIMED
-            ? "Certificate job is claimed by a CertOps agent; executor events cannot drive its terminal status"
+            ? error.message
             : error.code === CERTOPS_JOB_MODE_TERMINAL_INVALID
               ? "Executor event's terminal status is invalid for this job's mode"
               : "Executor event conflicts with the current certificate job status",
@@ -1642,6 +1642,15 @@ async function executorEventsHandler(req, res, options = {}) {
           throw executorEventError(
             "Certificate job not found",
             CERTOPS_JOB_NOT_FOUND,
+          );
+        }
+        // Dispatch authorizes these jobs for one agent and records the send. An
+        // event from this lane would leave them running with no owner, or done
+        // although nothing was sent.
+        if (["revoke-from-issuer", "verify-issuer-revocation"].includes(job.operation)) {
+          throw executorEventError(
+            "Only the assigned CertOps agent can report on this certificate job",
+            CERTOPS_EXECUTOR_JOB_AGENT_CLAIMED,
           );
         }
 

@@ -190,7 +190,11 @@ function IssuerChoice({ profile, issuers, saving, onSave, saveError }) {
   const known = !value || issuers.some(issuer => issuer.id === value);
   if (!editing) {
     return (
-      <HStack spacing={2} maxW='240px'>
+      <HStack
+        spacing={2}
+        maxW='15rem'
+        justify={{ base: 'space-between', lg: 'start' }}
+      >
         <CertOpsTruncatedText
           value={issuerLabel(value, issuers)}
           fontSize='sm'
@@ -208,7 +212,7 @@ function IssuerChoice({ profile, issuers, saving, onSave, saveError }) {
   }
   return (
     <>
-      <HStack spacing={2}>
+      <HStack spacing={2} maxW='15rem'>
         <Select
           size='xs'
           aria-label={`Issuer for ${profile.name}`}
@@ -354,8 +358,8 @@ export function LeadTimeEditor({ profile, onSave, saving, disabled }) {
 
   if (!editing) {
     return (
-      <HStack spacing={2}>
-        <Text fontSize='sm' noOfLines={1}>
+      <HStack spacing={2} justify={{ base: 'space-between', lg: 'start' }}>
+        <Text fontSize='sm' whiteSpace='normal'>
           {profile.renewBeforeDays == null
             ? 'Deployment default'
             : `${profile.renewBeforeDays} days`}
@@ -378,10 +382,12 @@ export function LeadTimeEditor({ profile, onSave, saving, disabled }) {
   const valid = Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 365;
 
   return (
-    <VStack align='stretch' spacing={1}>
-      <HStack spacing={2}>
+    <VStack align='stretch' spacing={1} maxW='15rem' whiteSpace='normal'>
+      <Flex gap={2} wrap='wrap' align='center'>
         <NumberInput
           size='xs'
+          isInvalid={!valid}
+          flexShrink={0}
           maxW='5.5rem'
           min={1}
           max={365}
@@ -427,7 +433,7 @@ export function LeadTimeEditor({ profile, onSave, saving, disabled }) {
         >
           Cancel
         </Button>
-      </HStack>
+      </Flex>
       <Text fontSize='xs' color={valid ? muted : dashboard.state.danger}>
         {valid
           ? 'Days before expiry to start renewing.'
@@ -582,7 +588,11 @@ export default function RenewalProfilesPanel({
       {canManage || (!loading && profiles.length > 0 && pagination) ? (
         <Flex align='center' justify='flex-end' gap={3} mb={4} wrap='wrap'>
           {canManage ? (
-            <Button size='sm' onClick={() => setStoreIssueOpen(true)}>
+            <Button
+              size='sm'
+              w={{ base: 'full', sm: 'auto' }}
+              onClick={() => setStoreIssueOpen(true)}
+            >
               {storeIssueAttempt
                 ? 'Resume Microsoft CA request'
                 : 'Issue from Microsoft CA'}
@@ -592,6 +602,7 @@ export default function RenewalProfilesPanel({
             <Button
               size='sm'
               colorScheme='blue'
+              w={{ base: 'full', sm: 'auto' }}
               onClick={() => setProfileWizardOpen(true)}
             >
               New AD CS profile
@@ -651,6 +662,7 @@ export default function RenewalProfilesPanel({
                   {PROFILE_COLUMNS.flatMap(([key, label]) => {
                     const header = (
                       <CertOpsSortableHeader
+                        compact
                         key={key}
                         label={label}
                         sortKey={key}
@@ -687,7 +699,10 @@ export default function RenewalProfilesPanel({
                   const archived = profile.status === 'archived';
                   return (
                     <Tr key={profile.id} {...tableStyles.rowProps}>
-                      <Td {...tableStyles.primaryCellProps}>
+                      <Td
+                        {...tableStyles.primaryCellProps}
+                        maxW={{ lg: '16rem', '2xl': '24rem' }}
+                      >
                         <CertOpsTruncatedText
                           value={profile.name}
                           fontSize='sm'
@@ -712,16 +727,20 @@ export default function RenewalProfilesPanel({
                               fontSize='xs'
                               color={muted}
                             />
-                          ) : renewal.dns?.provider ? (
+                          ) : renewal.challenge || renewal.dns?.provider ? (
                             <CertOpsTruncatedText
-                              value={renewal.dns.provider}
+                              value={
+                                renewal.challenge
+                                  ? `HTTP-01: ${renewal.challenge.webrootRef}`
+                                  : renewal.dns.provider
+                              }
                               fontSize='xs'
                               color={muted}
                             />
                           ) : null}
                         </HStack>
                       </Td>
-                      <Td {...tableStyles.cellProps}>
+                      <Td {...tableStyles.fullWidthCellProps}>
                         <CertOpsMobileFieldLabel color={muted}>
                           Issuer
                         </CertOpsMobileFieldLabel>
@@ -762,7 +781,7 @@ export default function RenewalProfilesPanel({
                           {badge.label}
                         </CertOpsBadge>
                       </Td>
-                      <Td {...tableStyles.cellProps}>
+                      <Td {...tableStyles.fullWidthCellProps}>
                         <CertOpsMobileFieldLabel color={muted}>
                           Lead time
                         </CertOpsMobileFieldLabel>

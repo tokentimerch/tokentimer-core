@@ -136,7 +136,9 @@ For `renew` (`executeRenewJob`):
    `<keysDir>/<jobId>.cert.pem`. **Scope (current):** external command
    adapters only — there is no embedded ACME client, no step-ca
    integration, and no CA/profile model beyond the allowlisted `caEndpoint`
-   URL, optional EAB refs, and the tool's own on-host account state. DNS-01 is wired through the shipped
+   URL, optional EAB refs, and the tool's own on-host account state. HTTP-01 uses
+   Certbot's `--webroot` mode with a [locally configured directory](dns-and-acme.md#use-http-01-through-a-webroot).
+   DNS-01 is wired through the shipped
    `certops-dns-hook` (certbot `--manual-auth-hook` /
    `--manual-cleanup-hook`, acme.sh `--dns` pointing at `dns_certops.sh`).
    No private key and no DNS/EAB credentials ever appear in argv; credentials
@@ -212,12 +214,24 @@ For `renew` (`executeRenewJob`):
    fingerprinted (sha256, lowercase hex, no colons). A live TLS probe
    against the endpoint runs only when the job provides `verifyHost`
    (port from `verifyPort`, default 443); the probe compares the served
-   certificate's DER sha256 against the deployed fingerprint. The probe
-   requests `verifyHost` by name (SNI), so a server with several sites answers
-   for the right one. When `verifyHost` is an IP address or a name the
-   certificate does not cover, the agent still connects there but requests the
-   job's target name, or else the first DNS name in the certificate (for a
-   wildcard, a host under it). The probe
+   certificate's DER sha256 against the deployed fingerprint. Authorize
+   off-target or loopback destinations in [`policy.allowedVerifyHosts`](configuration.md#local-policy).
+   The Linux agent requests the first name the certificate covers, preferring
+   `verifyHost` over the target (SNI). For a wildcard target it tries a name
+   under that wildcard. Otherwise it uses the first exact DNS name in the
+   certificate, or a name under its first wildcard. If the certificate has no
+   usable DNS name for SNI, the check uses the default TLS site. For a shared
+   endpoint, use a certificate with an exact DNS SAN or a wildcard below a
+   multi-label suffix, such as `*.example.test`, and set `verifyHost` to the
+   exact hostname. A mismatch on a guessed name also allows one check of the
+   default site. For manual deploy
+   or renewal jobs, put `verifyHost` and, if needed, `verifyPort` in the JSON
+   payload under **Create manual job**. For automatic renewals, a workspace
+   admin can check the profile's `editableFields` for `verification`, then send
+   `PATCH /api/v1/workspaces/{id}/certops/profiles/{profileId}` with
+   `{"renewalProfile":{"verification":{"host":"app.example.test","requireMatch":true}}}`.
+   Include `port` in `verification` when it differs from 443. The same local
+   policy applies to either method. The probe
    deliberately uses `rejectUnauthorized: false`: fingerprint byte-identity
    is the verification, and chain trust would wrongly fail private CAs and
    staging CAs.

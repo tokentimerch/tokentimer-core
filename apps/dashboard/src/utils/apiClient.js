@@ -6,6 +6,7 @@ import {
 } from './toast.js';
 import { logger, redactLogValue } from './logger.js';
 import { resetIdentity } from './analytics.js';
+import { clearAccessReview } from './accessReview.js';
 import { clearSessionLastWorkspaceId } from './lastWorkspacePreference.js';
 import { integrationImportWarning } from './integrationImportWarning.js';
 
@@ -348,7 +349,7 @@ const invalidateCache = urlPrefix => {
   }
 };
 
-function getRequestReference(headers) {
+export function getRequestReference(headers) {
   const requestId =
     typeof headers?.get === 'function'
       ? headers.get('x-request-id')
@@ -579,11 +580,12 @@ export const handleApiError = (error, customMessage = null) => {
     !isIntegrationScan &&
     !isWebhookTest
   ) {
-    const shortMessage = `${
-      message.split(
+    const sentence = message
+      .split(
         /\. (Clear cache|Generate|If this persists|Reference:|Verify|Ensure|Wait)/
       )[0]
-    }.`;
+      .trimEnd();
+    const shortMessage = /[.!?…]$/.test(sentence) ? sentence : `${sentence}.`;
     showErrorToastOnce(
       reference ? `${shortMessage} Reference: ${reference}` : shortMessage,
       shortMessage
@@ -741,6 +743,7 @@ export const authAPI = {
       hasObservedLoggedInSession = false;
       resetCsrfToken();
       clearSessionLastWorkspaceId();
+      clearAccessReview();
     }
   },
 
@@ -1309,6 +1312,25 @@ export const workspaceAPI = {
       } catch (_) {}
       return res.data;
     } catch (e) {
+      const { status, data } = e.response || {};
+      if (
+        status === 409 &&
+        data?.code === 'TRANSFER_CONFLICT' &&
+        Array.isArray(data.details)
+      ) {
+        const expiryIds = data.details
+          .filter(
+            item =>
+              item?.code === 'AUTOMATION_TOKEN_EXPIRY' &&
+              Number.isInteger(item.tokenId)
+          )
+          .map(item => item.tokenId);
+        if (expiryIds.length)
+          throw Object.assign(
+            new Error('Automation token expiry records cannot be transferred.'),
+            { expiryIds }
+          );
+      }
       throw new Error(handleApiError(e));
     }
   },

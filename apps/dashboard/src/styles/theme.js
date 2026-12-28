@@ -103,8 +103,8 @@ export const dashboardThemeColors = {
     warningText: { light: '#9a3412', dark: '#fde68a' },
     dangerSurface: { light: '#fef2f2', dark: 'rgba(127, 29, 29, 0.14)' },
     dangerBorder: { light: '#fecaca', dark: 'rgba(248, 113, 113, 0.28)' },
-    dangerButton: { light: '#dc2626', dark: '#ef4444' },
-    dangerButtonHover: { light: '#b91c1c', dark: '#dc2626' },
+    dangerButton: { light: '#dc2626', dark: '#dc2626' },
+    dangerButtonHover: { light: '#b91c1c', dark: '#b91c1c' },
   },
   table: {
     rowHover: {
@@ -220,10 +220,6 @@ export const dashboardDialogBodyControlSx = {
     py: 2,
     px: 3,
   },
-  '.chakra-input::placeholder, .chakra-textarea::placeholder': {
-    color: 'dashboard.modal.muted',
-    opacity: 1,
-  },
   '.chakra-input:hover, .chakra-select:hover, .chakra-textarea:hover': {
     borderColor: 'dashboard.modal.focusBorder',
   },
@@ -337,6 +333,8 @@ const dashboardDialogBaseStyle = {
     overflow: 'hidden',
     borderRadius: { base: '14px', md: '18px' },
     border: '1px solid',
+    // The container already reserves both vertical gutters in maxH.
+    my: 0,
     mx: { base: 3, md: 0 },
     maxH: { base: 'calc(100dvh - 32px)', md: 'calc(100vh - 64px)' },
     minH: 0,
@@ -398,6 +396,11 @@ const dashboardDialogBaseStyle = {
     _dark: {
       bg: 'dashboard.modal.surface',
       color: 'dashboard.modal.text',
+    },
+    '.chakra-input::placeholder, .chakra-textarea::placeholder': {
+      color: 'dashboard.modal.muted',
+      opacity: 1,
+      fontSize: { base: 'xs', sm: 'inherit' },
     },
     sx: {
       ...dashboardDialogBodyControlSx,
@@ -626,16 +629,18 @@ const components = {
       },
     },
     variants: {
-      solid: props => ({
-        bg: `${props.colorScheme}.500`,
-        color: 'white',
-        _hover: {
-          bg: `${props.colorScheme}.600`,
-        },
-        _active: {
-          bg: `${props.colorScheme}.700`,
-        },
-      }),
+      solid: ({ colorScheme }) => {
+        // Keep small white labels legible across the dashboard palette.
+        const shade =
+          { green: 700, orange: 700, yellow: 700, cyan: 800 }[colorScheme] ??
+          600;
+        return {
+          bg: `${colorScheme}.${shade}`,
+          color: 'white',
+          _hover: { bg: `${colorScheme}.${shade + 100}` },
+          _active: { bg: `${colorScheme}.${Math.min(shade + 200, 900)}` },
+        };
+      },
       outline: props => ({
         borderWidth: '1px',
         borderStyle: 'solid',
@@ -711,6 +716,9 @@ const components = {
       animation: 'spin 0.65s linear infinite',
     },
   },
+  FormError: {
+    baseStyle: { text: { color: 'dashboard.state.danger' } },
+  },
   Input: {
     baseStyle: {
       field: {
@@ -764,6 +772,10 @@ const components = {
   Badge: dashboardBadgeTheme,
   Alert: {
     variants: {
+      solid: ({ colorMode, colorScheme }) =>
+        colorMode === 'light' && ['green', 'orange'].includes(colorScheme)
+          ? { container: { bg: `${colorScheme}.700` } }
+          : {},
       info: {
         container: {
           bg: 'blue.50',
@@ -935,6 +947,8 @@ const components = {
   Select: {
     parts: ['field', 'icon'],
     baseStyle: {
+      // Chakra raises the focused field above its siblings.
+      icon: { zIndex: 1 },
       field: {
         _light: {
           borderColor: 'gray.400',

@@ -30,7 +30,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { assertNotLastLoginMethod, hasUsableLocalAdmin } = require("./login-reachability.js");
 const { writeAudit } = require("../services/audit");
 const { recomputeSystemAdmin } = require("./system-admin-sync.js");
-const { lockSystemAdminMutation } = require("../services/systemAdmin.js");
+const { lockSystemAdminMutation, lockWorkspaces } = require("../services/systemAdmin.js");
 const { SECRET_NAMES } = require("./secret-names.js");
 
 async function lockProviderChanges(client) {
@@ -580,6 +580,27 @@ async function deleteProvider(pool, slug, opts = {}) {
     if (used) {
       await lockSystemAdminMutation(client);
       await requireLocalAdmin(client);
+      // A sign-in locks the person before their memberships. The other order could deadlock.
+      await client.query(
+        `SELECT id FROM users
+          WHERE id IN (
+            SELECT user_id FROM workspace_memberships
+             WHERE source = 'sso' AND source_provider_slug = $1
+            UNION
+            SELECT user_id FROM sso_system_admin_grants WHERE provider_slug = $1
+          )
+          ORDER BY id
+          FOR NO KEY UPDATE`,
+        [slug],
+      );
+      await lockWorkspaces(
+        client,
+        `SELECT workspace_id FROM workspace_memberships
+          WHERE (source = 'sso' AND source_provider_slug = $1)
+             OR (system_admin_grant IS NOT NULL
+               AND user_id IN (SELECT user_id FROM sso_system_admin_grants WHERE provider_slug = $1))`,
+        [slug],
+      );
     }
     if (dependencies.identities_count > 0 && identityPolicy === "archive") {
       await client.query(
@@ -600,10 +621,25 @@ async function deleteProvider(pool, slug, opts = {}) {
     }
     if (dependencies.admin_grants_count > 0) {
       const { rows } = await client.query(
-        "DELETE FROM sso_system_admin_grants WHERE provider_slug = $1 RETURNING user_id",
+        `DELETE FROM sso_system_admin_grants g USING users u
+          WHERE g.provider_slug = $1 AND u.id = g.user_id
+          RETURNING g.user_id, u.is_admin AS was_admin`,
         [slug],
       );
-      for (const grant of rows) await recomputeSystemAdmin(client, grant.user_id);
+      for (const grant of rows) {
+        const updated = await recomputeSystemAdmin(client, grant.user_id, { actorUserId: userId ?? null });
+        if (grant.was_admin && updated?.is_admin === false) {
+          await writeAudit({
+            client,
+            actorUserId: userId ?? null,
+            subjectUserId: grant.user_id,
+            action: "SYSTEM_ADMIN_CHANGED",
+            targetType: "user",
+            targetId: grant.user_id,
+            metadata: { is_admin: false, ...updated.workspaceAccess },
+          });
+        }
+      }
       // The retiring provider cannot be the source of the recovery account's admin rights.
       await requireLocalAdmin(client);
     }

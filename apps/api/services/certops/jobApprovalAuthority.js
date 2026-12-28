@@ -50,9 +50,9 @@ function isSoloConfirmationEnabled(env) {
 
 function isSoloConfirmationEligible(job) {
   const payload = job.payload;
-  return !job.requestedByConnectionId && !job.requestedByApiTokenId &&
+  return !job.requestedViaAutomationToken && !job.requestedByConnectionId && !job.requestedByApiTokenId &&
     ["api", "automation", "control-plane"].includes(job.source) &&
-    !["protocol_smoke", "cleanup-from-store", "reconcile-from-store", "execute-deployment-destination"].includes(job.operation) &&
+    !["protocol_smoke", "cleanup-from-store", "reconcile-from-store", "execute-deployment-destination", "revoke-from-issuer"].includes(job.operation) &&
     !payload?.distributionPolicyApproval && !payload?.materialDeployment &&
     !payload?.distributionRollout?.bindings?.some(
       binding => binding.activationPolicy?.requiresApproval || binding.activationPolicy?.disruptive,

@@ -61,6 +61,7 @@
     "check:certops:catalog": "node scripts/certops-qualification-catalog.js",
     "check:certops:skip-qualification": "node scripts/certops-skip-qualification.js",
     "test:e2e:recipient-verification": "node scripts/run-recipient-verification-browser.cjs",
+    "test:accessibility": "node scripts/run-accessibility-gate.cjs",
     "test:baseline": "node scripts/run-baseline.js",
     "test:proxy-smoke": "node scripts/proxy-smoke-test.js",
     "test:ci": "pnpm run test:core",
@@ -130,6 +131,7 @@
   "devDependencies": {
     "ajv": "8.18.0",
     "ajv-formats": "3.0.1",
+    "axe-core": "4.11.1",
     "bcryptjs": "3.0.3",
     "c8": "10.1.3",
     "chai": "4.5.0",

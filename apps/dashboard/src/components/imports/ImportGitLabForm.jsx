@@ -481,7 +481,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         </Box>
       ) : null}
       <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-        <Box minW='280px' flex='1'>
+        <Box minW={{ base: 'full', sm: '280px' }} flex='1'>
           <Text fontSize='sm' mb={1}>
             GitLab URL
           </Text>
@@ -491,7 +491,7 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
             onChange={e => setGitlabBaseUrl(e.target.value)}
           />
         </Box>
-        <Box minW='280px' flex='1'>
+        <Box minW={{ base: 'full', sm: '280px' }} flex='1'>
           <Text fontSize='sm' mb={1}>
             Personal access token
           </Text>
@@ -531,7 +531,12 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
         </Text>
         <VStack align='stretch' spacing={3}>
           <Box>
-            <Text fontSize='xs' fontWeight='medium' mb={2} color='gray.600'>
+            <Text
+              fontSize='xs'
+              fontWeight='medium'
+              mb={2}
+              color={helpTextColor}
+            >
               Token Types
             </Text>
             <VStack align='stretch' spacing={1.5}>
@@ -581,7 +586,12 @@ const ImportGitLabForm = React.forwardRef(function ImportGitLabForm(
           </Box>
 
           <Box pt={2} borderTop='1px solid' borderColor={borderColor}>
-            <Text fontSize='xs' fontWeight='medium' mb={2} color='gray.600'>
+            <Text
+              fontSize='xs'
+              fontWeight='medium'
+              mb={2}
+              color={helpTextColor}
+            >
               Additional Filters
             </Text>
             <VStack align='stretch' spacing={1.5}>

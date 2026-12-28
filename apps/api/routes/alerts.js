@@ -29,9 +29,28 @@ const {
 const {
   normalizeAlertThresholdsList,
 } = require("../src/shared/alertThresholds");
+const {
+  hasEmailContacts,
+  hasWhatsAppContacts,
+  hasWebhookNames,
+} = require("../src/shared/contactGroups");
 
 
 const router = require("express").Router();
+
+function selectDefaultContactGroupId(groups, requestedId) {
+  const requested = requestedId ? String(requestedId) : null;
+  if (requested && groups.some((group) => String(group?.id) === requested)) {
+    return requested;
+  }
+  const replacement = groups.find(
+    (group) =>
+      hasEmailContacts(group) ||
+      hasWhatsAppContacts(group) ||
+      hasWebhookNames(group),
+  );
+  return replacement?.id || null;
+}
 
 function intEnv(name, fallback) {
   const raw = process.env[name];
@@ -595,14 +614,6 @@ router.put(
         });
       }
 
-      // Ensure settings row exists, with defaults for delivery window if creating
-      await pool.query(
-        `INSERT INTO workspace_settings (workspace_id, delivery_window_start, delivery_window_end, delivery_window_tz)
-         VALUES ($1, '00:00', '23:59', 'UTC')
-         ON CONFLICT (workspace_id) DO NOTHING`,
-        [workspaceId],
-      );
-
       // Load current settings to build before/after summaries
       let currentGroups = [];
       try {
@@ -615,6 +626,8 @@ router.put(
           ? row.contact_groups
           : [];
       } catch (_err) {
+        // A group update needs the saved IDs to distinguish repairs from new groups.
+        if (Array.isArray(contact_groups)) throw _err;
         logger.warn("DB operation failed", { error: _err.message });
       }
 
@@ -622,6 +635,7 @@ router.put(
       const params = [];
       let p = 1;
       let updatedGroupIds = null; // Track new group IDs for stale token cleanup
+      let savedGroups = currentGroups;
       if (Array.isArray(alert_thresholds)) {
         const norm = normalizeAlertThresholdsList(alert_thresholds);
         fields.push(`alert_thresholds = $${p++}`);
@@ -755,11 +769,18 @@ router.put(
         Infinity;
 
       if (Array.isArray(contact_groups)) {
+        const savedIds = new Set(currentGroups.map((g) => String(g.id)));
         // Normalize groups: id, name, email_contact_ids[], whatsapp_contact_ids[], optional webhook_names[], optional thresholds[] override
         const normGroups = [];
         for (const g of contact_groups) {
           const id = g && g.id ? String(g.id) : null;
           const name = g && typeof g.name === "string" ? g.name.trim() : "";
+          if (!name && savedIds.has(id)) {
+            return res.status(400).json({
+              error: "An existing contact group needs a name.",
+              code: "VALIDATION_ERROR",
+            });
+          }
           if (!id || !name) continue;
 
           // Process new format: email_contact_ids and whatsapp_contact_ids
@@ -881,12 +902,19 @@ router.put(
             });
           }
 
-          // Disallow empty groups: must have at least one contact or webhook
+          // Removing the last contact leaves a group to repair. Keep its assignments
+          // until the operator removes the group from the submitted list.
           const hasEmailContacts = trimmedEmailContactIds.length > 0;
           const hasWhatsappContacts = trimmedWhatsappContactIds.length > 0;
           const hasWebhook = webhookNames.length > 0;
-          if (!hasEmailContacts && !hasWhatsappContacts && !hasWebhook)
+          if (
+            !hasEmailContacts &&
+            !hasWhatsappContacts &&
+            !hasWebhook &&
+            !savedIds.has(id)
+          ) {
             continue;
+          }
 
           const weeklyDigestEmail =
             typeof g.weekly_digest_email === "boolean"
@@ -926,16 +954,15 @@ router.put(
         }
         fields.push(`contact_groups = $${p++}`);
         params.push(JSON.stringify(normGroups));
+        savedGroups = normGroups;
         updatedGroupIds = normGroups.map((g) => g.id);
 
         // Validate default group if provided
         if (default_contact_group_id !== undefined) {
-          const defId = default_contact_group_id
-            ? String(default_contact_group_id)
-            : null;
-          const exists = defId && normGroups.some((g) => g.id === defId);
           fields.push(`default_contact_group_id = $${p++}`);
-          params.push(exists ? defId : normGroups[0]?.id || null);
+          params.push(
+            selectDefaultContactGroupId(normGroups, default_contact_group_id),
+          );
         }
       } else if (
         Object.prototype.hasOwnProperty.call(
@@ -953,13 +980,19 @@ router.put(
         )
           ? currentRes.rows[0].contact_groups
           : [];
-        const defId = default_contact_group_id
-          ? String(default_contact_group_id)
-          : null;
-        const exists = defId && currentGroups.some((g) => g.id === defId);
         fields.push(`default_contact_group_id = $${p++}`);
-        params.push(exists ? defId : currentGroups[0]?.id || null);
+        params.push(
+          selectDefaultContactGroupId(currentGroups, default_contact_group_id),
+        );
       }
+
+      // Initialize settings after validating the request and reading any groups it replaces.
+      await pool.query(
+        `INSERT INTO workspace_settings (workspace_id, delivery_window_start, delivery_window_end, delivery_window_tz)
+         VALUES ($1, '00:00', '23:59', 'UTC')
+         ON CONFLICT (workspace_id) DO NOTHING`,
+        [workspaceId],
+      );
 
       if (fields.length > 0) {
         await pool.query(
@@ -1097,12 +1130,8 @@ router.put(
 
               // Build detailed change description by comparing groups
               const describeChanges = async () => {
-                const before = Array.isArray(currentGroups)
-                  ? currentGroups
-                  : [];
-                const after = Array.isArray(contact_groups)
-                  ? contact_groups
-                  : before;
+                const before = currentGroups;
+                const after = savedGroups;
 
                 // Fetch contact details for readable names
                 const contactMap = new Map();
@@ -1254,64 +1283,6 @@ router.put(
                 cgTo = "Error describing changes";
               }
 
-              // After lists: use updated values if provided, else current
-              const _afterGroups = Array.isArray(contact_groups)
-                ? (function computeNorm() {
-                    const norm = [];
-                    for (const g of contact_groups) {
-                      const id = g && g.id ? String(g.id) : null;
-                      const name =
-                        g && typeof g.name === "string" ? g.name.trim() : "";
-                      if (!id || !name) continue;
-                      let emails = [];
-                      try {
-                        if (Array.isArray(g.emails)) {
-                          emails = g.emails
-                            .map((e) =>
-                              String(e || "")
-                                .trim()
-                                .toLowerCase(),
-                            )
-                            .filter((e) => isValidEmail(e));
-                        }
-                      } catch (_err) {
-                        logger.debug("Non-critical operation failed", {
-                          error: _err.message,
-                        });
-                      }
-                      const uniqueEmails = Array.from(new Set(emails));
-                      let webhookNames = [];
-                      try {
-                        if (Array.isArray(g.webhook_names)) {
-                          webhookNames = Array.from(
-                            new Set(
-                              g.webhook_names
-                                .map((n) => String(n || "").trim())
-                                .filter(Boolean),
-                            ),
-                          );
-                        } else if (g && g.webhook_name) {
-                          const single = String(g.webhook_name).trim();
-                          if (single) webhookNames = [single];
-                        }
-                      } catch (_err) {
-                        logger.debug("Non-critical operation failed", {
-                          error: _err.message,
-                        });
-                      }
-                      const hasEmails = uniqueEmails.length > 0;
-                      const hasWebhook = webhookNames.length > 0;
-                      if (!hasEmails && !hasWebhook) continue;
-                      norm.push({
-                        id,
-                        name,
-                        emails: uniqueEmails,
-                        ...(hasWebhook ? { webhook_names: webhookNames } : {}),
-                      });
-                    }
-                    return norm;
-                  })()
-                : currentGroups;
             }
           } catch (_err) {
             logger.debug("Non-critical operation failed", {
@@ -2399,8 +2370,8 @@ router.patch(
   requireAnyAdmin,
   async (req, res) => {
     try {
-      const targetUserId = parseInt(String(req.params.userId || ""), 10);
-      if (!Number.isFinite(targetUserId)) {
+      const targetUserId = Number(req.params.userId);
+      if (!/^[0-9]+$/.test(req.params.userId) || targetUserId < 1 || targetUserId > 2147483647) {
         return res.status(400).json({
           error: "Invalid user id",
           code: "VALIDATION_ERROR",
@@ -2418,8 +2389,9 @@ router.patch(
       try {
         await client.query("BEGIN");
         await lockSystemAdminMutation(client);
+        // NO KEY lets a member change that holds the membership finish its audit event.
         const target = await client.query(
-          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR UPDATE",
+          "SELECT email, display_name, is_admin FROM users WHERE id = $1 FOR NO KEY UPDATE",
           [targetUserId],
         );
         if (target.rowCount === 0) {
@@ -2434,7 +2406,18 @@ router.patch(
           await client.query("ROLLBACK");
           return res.status(403).json({ error: "Cannot demote the last system admin", code: "FORBIDDEN" });
         }
-        updated = await applyManualSystemAdmin(client, { userId: targetUserId, isAdminManual: nextIsAdmin });
+        updated = await applyManualSystemAdmin(client, {
+          userId: targetUserId, isAdminManual: nextIsAdmin, actorUserId: req.user.id,
+        });
+        await writeAudit({
+          client,
+          actorUserId: req.user.id,
+          subjectUserId: targetUserId,
+          action: "SYSTEM_ADMIN_CHANGED",
+          targetType: "user",
+          targetId: targetUserId,
+          metadata: { is_admin: updated.is_admin, ...updated.workspaceAccess },
+        });
         await client.query("COMMIT");
       } catch (err) {
         try {
@@ -2446,19 +2429,10 @@ router.patch(
       } finally {
         client.release();
       }
-      await writeAudit({
-        actorUserId: req.user.id,
-        subjectUserId: targetUserId,
-        action: "SYSTEM_ADMIN_CHANGED",
-        targetType: "user",
-        targetId: targetUserId,
-        channel: null,
-        workspaceId: null,
-        metadata: { is_admin: nextIsAdmin },
-      });
       return res.json({
         user_id: targetUserId,
         is_admin: updated?.is_admin === true,
+        manager_access_to_review: updated?.accessToReview || [],
       });
     } catch (err) {
       logger.error("Failed to update system admin flag", {

@@ -2,21 +2,22 @@
 "use strict";
 
 /**
- * Make a person the admin (owner) of a workspace that no longer has one, for
- * example after its owner deleted their account.
+ * Give an existing ownerless workspace an admin. Deleted workspaces cannot
+ * be recovered with this command.
  *
  * There is no HTTP route for this. The command refuses to run while the
  * workspace still has an active admin, and records the reason in the audit
  * history of the workspace. All changes share one transaction.
  *
  * Usage, inside the API container:
- * node /app/apps/api/scripts/recover-workspace-admin.js \
+ * node apps/api/scripts/recover-workspace-admin.js \
  *   --workspace <workspace ID> --user <user ID or email> --reason "<text>"
  */
 
 const { pool } = require("../db/database");
 const { logger } = require("../utils/logger");
 const { writeAudit } = require("../services/audit");
+const { canonicalizeEmail } = require("../db/models/User");
 
 const USAGE =
   'recover-workspace-admin.js --workspace <workspace ID> --user <user ID or email> --reason "<text>"';
@@ -31,11 +32,11 @@ function parseArguments(argv) {
   for (let index = 0; index < argv.length; index += 2) {
     const name = /^--(workspace|user|reason)$/.exec(argv[index])?.[1];
     const value = argv[index + 1];
-    if (!name || name in values || typeof value !== "string" || value.startsWith("--")) throw refuse("USAGE", `Usage: ${USAGE}`);
+    if (!name || name in values || typeof value !== "string" || value.startsWith("--")) throw refuse("USAGE", USAGE);
     values[name] = value.trim();
   }
   const { workspace = "", user = "", reason = "" } = values;
-  if (!workspace || !user || !reason) throw refuse("USAGE", `Usage: ${USAGE}`);
+  if (!workspace || !user || !reason) throw refuse("USAGE", USAGE);
   if (!UUID.test(workspace)) throw refuse("USAGE", "--workspace must be a workspace ID.");
   const isId = /^[1-9]\d*$/.test(user) && Number(user) <= MAX_USER_ID;
   if (!isId && !/^[^\s@]+@[^\s@]+$/.test(user)) {
@@ -56,12 +57,13 @@ const isDeleted = (user) =>
   user.email.endsWith("@example.invalid") || user.display_name === "Deleted Account";
 
 async function lockTargetUser(client, { id = null, email = null }) {
+  const addresses = email ? [email, canonicalizeEmail(email)] : [];
   const { rows } = await client.query(
     `SELECT id, email, display_name, auth_method, email_verified
        FROM users
-      WHERE ($1::int IS NOT NULL AND id = $1) OR ($2::text IS NOT NULL AND LOWER(email) = $2)
-        FOR SHARE`,
-    [id, email],
+      WHERE id = $1 OR LOWER(email) = ANY($2::text[])
+      ORDER BY id FOR SHARE`,
+    [id, addresses],
   );
   if (rows.length > 1) throw refuse("USER_AMBIGUOUS", "Several accounts use this email. Pass the user ID.");
   const [user] = rows;
@@ -75,6 +77,8 @@ async function lockTargetUser(client, { id = null, email = null }) {
 async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
   const client = await database.connect();
   let releaseError;
+  const onError = (error) => { releaseError = error; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
     await client.query("SET LOCAL lock_timeout = '10s'");
@@ -124,8 +128,34 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
          SET role = 'admin', source = 'manual', source_provider_slug = NULL`,
       [target.id, workspaceId],
     );
-    if (!creatorActive) {
+    // A creator without a membership is an implicit admin. Tie that authority
+    // to the recovered owner so removing a former member cannot restore it.
+    const creatorChanged = workspace.created_by !== target.id;
+    if (creatorChanged) {
       await client.query("UPDATE workspaces SET created_by = $2 WHERE id = $1", [workspaceId, target.id]);
+      await client.query(
+        `UPDATE alert_queue q SET user_id = $3
+          WHERE q.user_id = $2 AND $1 = COALESCE(
+            (SELECT workspace_id FROM tokens WHERE id = q.token_id),
+            (SELECT workspace_id FROM certops_agents WHERE id = q.certops_agent_id)
+          )`,
+        [workspaceId, workspace.created_by, target.id],
+      );
+      await client.query(
+        `WITH retained AS (
+           SELECT d.id
+             FROM alert_delivery_log d
+             LEFT JOIN alert_queue q ON q.id = d.alert_queue_id
+             LEFT JOIN tokens t ON t.id = COALESCE(d.token_id, q.token_id)
+             LEFT JOIN certops_agents a ON a.id = q.certops_agent_id
+            WHERE d.user_id = $2 AND $1 = COALESCE(t.workspace_id, a.workspace_id, d.workspace_id)
+              AND date_trunc('month', d.sent_at AT TIME ZONE 'UTC') =
+                  date_trunc('month', NOW() AT TIME ZONE 'UTC')
+         )
+         UPDATE alert_delivery_log d SET user_id = $3
+           FROM retained r WHERE d.id = r.id AND d.user_id = $2`,
+        [workspaceId, workspace.created_by, target.id],
+      );
     }
     await writeAudit({
       client,
@@ -137,7 +167,7 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
       metadata: {
         role: "admin",
         previous_role: previousRole,
-        creator_changed: !creatorActive,
+        creator_changed: creatorChanged,
         reason,
         via: "server_command",
       },
@@ -148,7 +178,7 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
       user_id: target.id,
       role: "admin",
       previous_role: previousRole,
-      creator_changed: !creatorActive,
+      creator_changed: creatorChanged,
     };
   } catch (error) {
     try {
@@ -158,6 +188,7 @@ async function recoverWorkspaceAdmin(database, { workspaceId, user, reason }) {
     }
     throw error;
   } finally {
+    client.off("error", onError);
     client.release(releaseError);
   }
 }
@@ -176,11 +207,13 @@ async function main(argv = process.argv.slice(2)) {
 if (require.main === module) {
   main().catch((error) => {
     // Driver messages can contain the host, user or database name.
-    console.error(
-      error.expected
-        ? `${error.code}: ${error.message}${error.code === "USAGE" ? "" : " Nothing was changed."}`
-        : `Workspace admin recovery failed (${error.code || "unknown error"}). Check the workspace members before you try again.`,
-    );
+    if (error.code === "55P03" || error.code === "40P01") {
+      console.error(`${error.code}: The workspace is busy. Nothing was changed. Try again.`);
+    } else if (error.expected) {
+      console.error(`${error.code}: ${error.message}${error.code === "USAGE" ? "" : " Nothing was changed."}`);
+    } else {
+      console.error(`Workspace admin recovery failed (${error.code || "unknown error"}). Check the workspace members before you try again.`);
+    }
     process.exitCode = 1;
   });
 }

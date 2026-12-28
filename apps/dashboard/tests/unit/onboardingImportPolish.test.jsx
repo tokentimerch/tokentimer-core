@@ -47,6 +47,16 @@ describe('contact group note in the import dialog', () => {
     );
   });
 
+  it('describes the section and its counter through the same field', () => {
+    const { rerender } = render(wrap(<BulkIntegrationAssignment {...props} />));
+    const field = screen.getByLabelText('Section (optional)');
+    expect(field).toHaveAccessibleDescription(/Defaults to the import source/);
+    rerender(
+      wrap(<BulkIntegrationAssignment {...props} section={'a'.repeat(109)} />)
+    );
+    expect(field).toHaveAccessibleDescription('109/120 characters');
+  });
+
   it('leaves the standalone dialog untouched', () => {
     render(wrap(<BulkIntegrationAssignment {...props} />));
     expect(screen.queryByTestId('embedded-groups-note')).toBeNull();

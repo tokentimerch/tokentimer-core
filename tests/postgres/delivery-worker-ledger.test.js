@@ -774,7 +774,13 @@ test("bulk requeue retries a repaired webhook without resending its successful s
   };
   const { deliveryWorkerJob } = await import("../../apps/worker/src/delivery-worker.js");
   const { logger } = await import("../../apps/worker/src/logger.js");
-  const info = t.mock.method(logger, "info");
+  const records = [];
+  const write = logger.write;
+  t.mock.method(logger, "write", function (record, ...args) {
+    const result = write.call(this, record, ...args);
+    records.push({ ...record });
+    return result;
+  });
   const run = () => deliveryWorkerJob({ closePool: false, incidentEmailSender: async () => ({ success: true }), webhookSender });
   await run();
   const blocked = await loadAlert(alertId);
@@ -798,16 +804,25 @@ test("bulk requeue retries a repaired webhook without resending its successful s
   const resolved = await loadAlert(alertId);
   assert.equal(resolved.status, "sent");
   assert.deepEqual(hits, { good: 1, repair: 2 });
-  assert.deepEqual(
-    info.mock.calls
-      .filter(({ arguments: [message, fields] }) =>
-        message === "Alert delivery status saved" && fields.alertId === alertId)
-      .map(({ arguments: [, fields] }) => fields),
-    [
-      { alertId, status: "partial" },
-      { alertId, status: "sent" },
-    ],
+  const statuses = records.filter(record =>
+    record.message === "Alert delivery status saved" && record.alertId === alertId
   );
+  assert.deepEqual(statuses.map(record => record.status), ["partial", "sent"]);
+  const claims = records.filter(record =>
+    record.message === "Alert claimed for delivery" && record.alertId === alertId
+  );
+  assert.deepEqual(claims.map(record => record.runId), statuses.map(record => record.runId));
+  const failures = records.filter(record =>
+    record.message === "webhook-send-failed" && record.alertId === alertId
+  );
+  assert.deepEqual(
+    failures.map(({ workspaceId, kind, statusCode, runId }) => ({ workspaceId, kind, statusCode, runId })),
+    [{ workspaceId: fixture.workspaceId, kind: "generic", statusCode: 401, runId: statuses[0].runId }],
+  );
+  assert.doesNotMatch(JSON.stringify(failures), /example\.test|HTTP 401/);
+  assert.match(statuses[0].runId, /^[0-9a-f-]{36}$/);
+  assert.match(statuses[1].runId, /^[0-9a-f-]{36}$/);
+  assert.notEqual(statuses[0].runId, statuses[1].runId);
   const partialAuditAfterRetry = await pool.query(
     `SELECT COUNT(*)::int AS n FROM audit_events
       WHERE workspace_id = $1 AND target_id = $2 AND action = 'ALERT_PARTIAL_SUCCESS'`,
@@ -838,6 +853,35 @@ test("a webhook failure with no successful endpoint does not record partial succ
   assert.equal(partialAudit.rows[0].n, 0);
 });
 
+test("an unexpected delivery error keeps its cause in the logs without its message", async (t) => {
+  migrate();
+  const fixture = await createWorkspace("webhook-unexpected-error", {
+    contact: {}, group: { webhook_names: ["Broken"] },
+    webhooks: [{ name: "Broken", kind: "generic", url: "https://broken.example.test/hook" }],
+  });
+  const alertId = await enqueue(fixture, ["webhooks"]);
+  const { deliveryWorkerJob } = await import("../../apps/worker/src/delivery-worker.js");
+  const { logger } = await import("../../apps/worker/src/logger.js");
+  const records = [];
+  const write = logger.write;
+  t.mock.method(logger, "write", function (record, ...args) {
+    const result = write.call(this, record, ...args);
+    records.push({ ...record });
+    return result;
+  });
+  await deliveryWorkerJob({
+    closePool: false,
+    incidentEmailSender: async () => ({ success: true }),
+    webhookSender: async () => { throw new TypeError("https://user:hunter2@broken.example.test/hook"); },
+  });
+  const failures = records.filter(record => record.message === "Alert channel delivery failed");
+  assert.deepEqual(
+    failures.map(({ alertId, workspaceId, channel, errorType }) => ({ alertId, workspaceId, channel, errorType })),
+    [{ alertId, workspaceId: fixture.workspaceId, channel: "webhooks", errorType: "TypeError" }],
+  );
+  assert.doesNotMatch(JSON.stringify(records), /hunter2|broken\.example/);
+});
+
 test("email worker reuses member proof without consent and blocks after membership removal", async () => {
   migrate();
   const fixture = await createWorkspace("verified-member", {
@@ -858,6 +902,79 @@ test("email worker reuses member proof without consent and blocks after membersh
   const blocked = await enqueue(fixture, ["email"]);
   await run();
   assert.equal((await loadAlert(blocked)).status, "blocked");
+});
+
+test("overlapping delivery runs retain their own references across workspaces", { timeout: 30000 }, async (t) => {
+  migrate();
+  // Keep the worker's normal claim-time gate enabled for this overlap.
+  process.env.NODE_ENV = "development";
+  t.after(() => { process.env.NODE_ENV = "test"; });
+  const firstUrl = "https://first.example.test/hook";
+  const secondUrl = "https://second.example.test/hook";
+  const fixture = (label, url) => createWorkspace(label, {
+    contact: {},
+    group: { webhook_names: ["Test"] },
+    webhooks: [{ name: "Test", kind: "generic", url }],
+  });
+  const first = await fixture("correlation-first", firstUrl);
+  const second = await fixture("correlation-second", secondUrl);
+  const firstId = await enqueue(first, ["webhooks"]);
+  const { deliveryWorkerJob } = await import("../../apps/worker/src/delivery-worker.js");
+  const { logger } = await import("../../apps/worker/src/logger.js");
+  const records = [];
+  const write = logger.write;
+  t.mock.method(logger, "write", function (record, ...args) {
+    const result = write.call(this, record, ...args);
+    records.push({ ...record });
+    return result;
+  });
+
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const run = (webhookSender) => deliveryWorkerJob({
+    closePool: false,
+    incidentEmailSender: async () => ({ success: true }),
+    webhookSender,
+  });
+  const firstRun = run(async (url) => {
+    if (url === firstUrl) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return { success: true, status: 200 };
+  });
+  try {
+    await Promise.race([
+      entered.promise,
+      firstRun.then(() => assert.fail("First run finished before sending its webhook")),
+    ]);
+    const secondId = await enqueue(second, ["webhooks"]);
+    await run(async () => ({ success: true, status: 200 }));
+    assert.equal((await loadAlert(secondId)).status, "sent");
+    assert.notEqual((await loadAlert(firstId)).status, "sent");
+    resume.resolve();
+    await firstRun;
+
+    const claimFor = id => records.find(record =>
+      record.message === "Alert claimed for delivery" && record.alertId === id
+    );
+    const firstClaim = claimFor(firstId);
+    const secondClaim = claimFor(secondId);
+    assert.equal(firstClaim.workspaceId, first.workspaceId);
+    assert.equal(secondClaim.workspaceId, second.workspaceId);
+    assert.match(firstClaim.runId, /^[0-9a-f-]{36}$/);
+    assert.match(secondClaim.runId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(firstClaim.runId, secondClaim.runId);
+    for (const claim of [firstClaim, secondClaim]) {
+      assert.ok(records.some(record => record.message === "Alert delivery status saved" &&
+        record.alertId === claim.alertId && record.runId === claim.runId && record.status === "sent"));
+    }
+    logger.info("Outside the worker run");
+    assert.equal(records.at(-1).runId, undefined);
+  } finally {
+    resume.resolve();
+    await firstRun;
+  }
 });
 
 test.after(async () => {

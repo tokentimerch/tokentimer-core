@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
+import IntegrationImportTable from '../../src/components/IntegrationImportTable';
 import ImportVaultForm from '../../src/components/imports/ImportVaultForm.jsx';
 import {
   restoreVaultFilters,
@@ -44,9 +45,9 @@ vi.mock('../../src/utils/apiClient', async () => ({
   },
 }));
 vi.mock('../../src/components/IntegrationImportTable', () => ({
-  default: ({ items, onToggleRow }) => (
+  default: vi.fn(({ items, onToggleRow }) => (
     <button onClick={() => onToggleRow(0)}>select-first-{items.length}</button>
-  ),
+  )),
 }));
 vi.mock('../../src/components/BulkIntegrationAssignment', () => ({
   default: () => null,
@@ -138,6 +139,71 @@ beforeEach(() => {
 });
 
 describe('Import preview freshness', () => {
+  it('marks only the tracked Vault identity when name and location collide', async () => {
+    const same = {
+      name: 'Edge certificate',
+      category: 'cert',
+      type: 'ssl_cert',
+      mount: 'secret/',
+      location: 'vault:secret/app#edge',
+    };
+    const literal = {
+      ...same,
+      path: 'app#edge',
+      secret_key: 'certificate',
+      sourceObjectId: 'secret/app%23edge',
+    };
+    const field = {
+      ...same,
+      path: 'app',
+      secret_key: 'edge',
+      sourceObjectId: 'secret/app#edge',
+    };
+    const legacy = { name: 'Older item', location: 'vault:secret/old' };
+    mocks.vaultScan.mockResolvedValueOnce({
+      scan_id: 'fresh-scan',
+      items: [
+        { ...literal, alreadyTracked: false },
+        { ...field, alreadyTracked: true },
+        legacy,
+      ],
+    });
+    mocks.checkDuplicates.mockResolvedValueOnce({
+      duplicate_count: 1,
+      duplicates: [legacy],
+    });
+    mocks.import.mockResolvedValueOnce({ created_count: 1, updated_count: 0 });
+    const { ref } = renderForm(ImportVaultForm);
+    await connect('Vault', 'https://vault.your-org.com');
+    fireEvent.click(screen.getByRole('radio', { name: /Read secret values/ }));
+    fireEvent.click(scanButton('Vault'));
+    await waitFor(() =>
+      expect(mocks.checkDuplicates).toHaveBeenCalledWith(
+        expect.objectContaining({ items: [legacy] })
+      )
+    );
+    await waitFor(() =>
+      expect(IntegrationImportTable.mock.lastCall[0].duplicateIndices).toEqual(
+        new Set([1, 2])
+      )
+    );
+    const table = IntegrationImportTable.mock.lastCall[0];
+    expect(table.getDetailsForItem(field)).toContainEqual({
+      label: 'Field',
+      value: 'edge',
+      minWidth: '9rem',
+    });
+    expect(table.getDetailsForItem(literal)).toContainEqual({
+      label: 'Path',
+      value: 'secret/app#edge',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'select-first-3' }));
+    await act(() => ref.current.importSelected());
+    const { items } = mocks.import.mock.lastCall[0];
+    expect(items).toEqual([expect.objectContaining(literal)]);
+    expect(items[0]).not.toHaveProperty('alreadyTracked');
+  });
+
   it('only applies asset kind filters to content scans and their scheduled settings', async () => {
     const { ref } = renderForm(ImportVaultForm);
     await connect('Vault', 'https://vault.your-org.com');
@@ -202,10 +268,10 @@ describe('Import preview freshness', () => {
     const rules = screen.getByRole('group', { name: 'Rules by path prefix' });
     expect(rules).toBeInTheDocument();
     expect(rules).toHaveTextContent(
-      /updated_time.*even if the credential stays the same/
+      /current version’s creation date.*even if the credential stays the same/
     );
     expect(rules).toHaveTextContent(
-      /actual rotations.*custom_metadata\.last_rotated_at/
+      /actual rotations.*custom_metadata\.last_rotated_at.*YYYY-MM-DD.*seconds and a time zone.*UTC/
     );
     fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
     expect(

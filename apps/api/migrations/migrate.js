@@ -5502,6 +5502,12 @@ migrations.push({
 });
 
 migrations.push({
+  version: 140,
+  name: "certops_acme_file_issuance_receipts",
+  sql: fs.readFileSync(require("path").join(__dirname, "140-certops-acme-file-issuance-receipts.sql"), "utf8"),
+});
+
+migrations.push({
   version: 141,
   name: "workspace_automation_tokens",
   sql: fs.readFileSync(require("path").join(__dirname, "141-workspace-automation-tokens.sql"), "utf8"),
@@ -5541,6 +5547,18 @@ migrations.push({
   version: 147,
   name: "certops_destination_ownership_transition",
   sql: fs.readFileSync(require("path").join(__dirname, "147-certops-destination-ownership-transition.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 148,
+  name: "system_admin_membership_origin",
+  sql: fs.readFileSync(require("path").join(__dirname, "148-system-admin-membership-origin.sql"), "utf8"),
+});
+
+migrations.push({
+  version: 150,
+  name: "workspace_automatic_owner_contact",
+  sql: fs.readFileSync(require("path").join(__dirname, "150-workspace-automatic-owner-contact.sql"), "utf8"),
 });
 
 // Main may already contain v60 when PR #140's v58-v59 migrations arrive.

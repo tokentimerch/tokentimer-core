@@ -9,6 +9,7 @@ import {
   Circle,
   Flex,
   HStack,
+  Stack,
   Link,
   SimpleGrid,
   Spinner,
@@ -570,7 +571,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
   const { text, muted } = useDashboardTheme();
 
   return (
-    <HStack
+    <Stack
       spacing={5}
       align='center'
       flexShrink={0}
@@ -601,7 +602,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
           </Flex>
         ))}
       </VStack>
-    </HStack>
+    </Stack>
   );
 }
 
@@ -2179,7 +2180,7 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                           >
                             <VStack align='stretch' spacing={4}>
                               <SimpleGrid
-                                columns={{ base: 1, sm: 3 }}
+                                columns={{ base: 1, sm: 2, xl: 4 }}
                                 spacing={3}
                               >
                                 <ControlStatCard
@@ -2194,6 +2195,14 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                                   label='Due'
                                   value={alertData.eligibilitySummary.due || 0}
                                   help='Eligible to generate an alert'
+                                />
+                                <ControlStatCard
+                                  label='Blocked'
+                                  value={
+                                    alertData.eligibilitySummary.blocked || 0
+                                  }
+                                  help='Threshold reached, but nobody can be alerted'
+                                  color={blockedValueColor}
                                 />
                                 <ControlStatCard
                                   label='Suppressed'

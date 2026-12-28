@@ -1016,6 +1016,15 @@ export default function CertOpsCertificates() {
                       borderColor={mobileCardBorder}
                       borderRadius={{ base: 'md', lg: 0 }}
                       overflow='hidden'
+                      sx={{
+                        '@media screen and (max-width: 61.99em)': {
+                          '& .chakra-badge': {
+                            maxWidth: '100%',
+                            whiteSpace: 'normal',
+                            overflowWrap: 'anywhere',
+                          },
+                        },
+                      }}
                       boxShadow={{
                         base: '0 14px 32px rgba(0, 0, 0, 0.18)',
                         lg: 'none',
@@ -1096,39 +1105,39 @@ export default function CertOpsCertificates() {
                         <MobileFieldLabel color={muted}>
                           Status
                         </MobileFieldLabel>
-                        {certificate.stillObserved && retired ? (
-                          <Tooltip label='Retired, and a recent scan still saw this certificate deployed.'>
+                        <Flex align='center' flexWrap='wrap' gap={2}>
+                          {certificate.stillObserved && retired ? (
+                            <Tooltip label='Retired, and a recent scan still saw this certificate deployed.'>
+                              <CertificateLifecycleBadge
+                                certificate={certificate}
+                              />
+                            </Tooltip>
+                          ) : (
                             <CertificateLifecycleBadge
                               certificate={certificate}
                             />
-                          </Tooltip>
-                        ) : (
-                          <CertificateLifecycleBadge
-                            certificate={certificate}
-                          />
-                        )}
-                        {hasObservedRevocationContext(certificate) ? (
-                          <ObservedRevocationBadge
-                            result={certificate.observedRevocation}
-                            list
-                            ml={2}
-                          />
-                        ) : null}
-                        {certificate.reconciliationReason ? (
-                          <Tooltip
-                            label={`Facts on this certificate may be stale: ${certificate.reconciliationReason}`}
-                          >
-                            <CertOpsBadge
-                              ml={2}
-                              colorScheme='orange'
-                              variant='subtle'
-                              textTransform='none'
-                              fontSize='xs'
+                          )}
+                          {hasObservedRevocationContext(certificate) ? (
+                            <ObservedRevocationBadge
+                              result={certificate.observedRevocation}
+                              list
+                            />
+                          ) : null}
+                          {certificate.reconciliationReason ? (
+                            <Tooltip
+                              label={`Facts on this certificate may be stale: ${certificate.reconciliationReason}`}
                             >
-                              Unreconciled
-                            </CertOpsBadge>
-                          </Tooltip>
-                        ) : null}
+                              <CertOpsBadge
+                                colorScheme='orange'
+                                variant='subtle'
+                                textTransform='none'
+                                fontSize='xs'
+                              >
+                                Unreconciled
+                              </CertOpsBadge>
+                            </Tooltip>
+                          ) : null}
+                        </Flex>
                       </Td>
                       <Td
                         px={{ base: 3.5, lg: 4 }}
@@ -1153,6 +1162,7 @@ export default function CertOpsCertificates() {
                         </Box>
                       </Td>
                       <Td
+                        gridColumn={{ base: '1 / -1', lg: 'auto' }}
                         px={{ base: 3.5, lg: 4 }}
                         py={{ base: 2.5, lg: '0.55rem' }}
                         bg={{ base: mobileMetaBg, lg: 'transparent' }}
@@ -1192,6 +1202,7 @@ export default function CertOpsCertificates() {
                           </MobileFieldLabel>
                         </Tooltip>
                         <KeyLocalityPlaces
+                          empty='--'
                           keyMode={certificate.keyMode}
                           keyReference={certificate.keyReference}
                           locations={certificate.locations}
@@ -1229,7 +1240,10 @@ export default function CertOpsCertificates() {
                         </Td>
                       ) : null}
                       <Td
-                        gridColumn={{ base: '1 / -1', lg: 'auto' }}
+                        gridColumn={{
+                          base: hasPublishedVersion ? '1 / -1' : 'auto',
+                          lg: 'auto',
+                        }}
                         px={{ base: 3.5, lg: 4 }}
                         py={{ base: 2.5, lg: '0.55rem' }}
                         bg={{ base: mobileMetaBg, lg: 'transparent' }}
@@ -1414,11 +1428,13 @@ export default function CertOpsCertificates() {
         onClose={() => setSetupTarget(null)}
         workspaceId={workspaceId}
         certificate={setupTarget}
-        onSetUp={() => {
-          showSuccess(
-            'Renewing now',
-            'Automatic renewal will be configured once this renewal job succeeds.'
-          );
+        onSetUp={job => {
+          if (job?.status !== 'pending_approval') {
+            showSuccess(
+              'Renewing now',
+              'Automatic renewal will be configured once this renewal job succeeds.'
+            );
+          }
           refresh();
         }}
       />

@@ -361,6 +361,7 @@ app.use((error, req, res, next) => {
 // ahead of the global limiter so unauthenticated Twilio callbacks are not
 // delayed by speedLimiter or double-counted against GLOBAL_RATE_LIMIT_MAX.
 app.use(require("./routes/contacts"));
+app.use(require("./routes/contactGroupImpact"));
 app.use(require("./routes/whatsapp"));
 app.use(require("./routes/recipientVerification"));
 
@@ -706,6 +707,7 @@ app.post(
         });
       }
       const workspaceId = updated.rows[0].workspace_id;
+      logger.info("Alert channel retry queued", { alertId, workspaceId, channel });
       await resolveRequeuedNotifications([
         { id: alertId, workspace_id: workspaceId },
       ]);

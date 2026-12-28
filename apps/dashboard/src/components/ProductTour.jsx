@@ -9,6 +9,7 @@ import {
   Box,
 } from '@chakra-ui/react';
 import { useNavigate } from 'react-router';
+import { useDashboardModalProps } from './DashboardModalFrame';
 import { trackEvent } from '../utils/analytics';
 import { logger } from '../utils/logger';
 import { readSessionLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
@@ -54,6 +55,9 @@ const findVisibleTourTarget = selector => {
 };
 
 const ADD_CONTACT_MODAL_TARGET = '[data-tour="preferences-contacts-add"]';
+// One webhook (or its empty state) leaves room for the tour controls on long lists.
+const WEBHOOK_LIST_TARGET =
+  '[data-tour="preferences-webhooks-list"] > :first-child';
 const ADD_WEBHOOK_TRIGGER_TARGET =
   '[data-tour="preferences-webhooks-add-trigger"]';
 const ADD_WEBHOOK_MODAL_TARGET = '[data-tour="preferences-webhooks-editor"]';
@@ -274,14 +278,18 @@ const isWorkspaceAlertSubStepTourId = tourId =>
     tourId && tourId.startsWith('preferences-') && tourId !== 'preferences-nav'
   );
 
-const buildDashboardTourUrl = () => {
+// Dropping the workspace during navigation remounts the tour while the
+// dashboard refreshes permissions, taking the operator back to step one.
+const buildTourUrl = path => {
   const search = new URLSearchParams();
   try {
-    const last = readSessionLastWorkspaceId();
+    const last =
+      new URLSearchParams(window.location.search).get('workspace') ||
+      readSessionLastWorkspaceId();
     if (last) search.set('workspace', last);
   } catch (_) {}
   const qs = search.toString();
-  return `/dashboard${qs ? `?${qs}` : ''}`;
+  return `${path}${qs ? `?${qs}` : ''}`;
 };
 
 /** Full page load so dashboard is not a stale SPA snapshot under Joyride. */
@@ -292,7 +300,7 @@ const hardNavigateDashboardForTourResume = (resumeIndex, tourType) => {
       JSON.stringify({ stepIndex: resumeIndex, tourType })
     );
   } catch (_) {}
-  window.location.assign(buildDashboardTourUrl());
+  window.location.assign(buildTourUrl('/dashboard'));
 };
 
 /** Resolve a clickable tour target from Joyride step data (string or HTMLElement). */
@@ -325,23 +333,45 @@ const CustomTooltip = ({
   _size,
   isLastStep,
 }) => {
-  const { colorMode: _colorMode } = useColorMode();
-  const [brand500, brand400, gray700, gray200, gray800, gray600, white] =
-    useToken('colors', [
-      'blue.500',
-      'blue.400',
-      'gray.700',
-      'gray.200',
-      'gray.800',
-      'gray.600',
-      'white',
-    ]);
-
-  const tooltipBg = useColorModeValue(white, gray800);
-  const tooltipBorder = useColorModeValue('rgba(0,0,0,0.08)', gray600);
-  const textColor = useColorModeValue(gray700, gray200);
-  const buttonBg = useColorModeValue(brand500, brand400);
+  const {
+    tokens: { surfaceBg: tooltipBg, border: tooltipBorder, text: textColor },
+    primaryButtonProps,
+  } = useDashboardModalProps();
   const hoverBg = useColorModeValue('gray.50', 'gray.700');
+  const contentRef = useRef(null);
+
+  useEffect(() => {
+    if (!isModalBackedTourTarget(step.target)) return undefined;
+    const floater = contentRef.current?.closest('.__floater');
+    if (!floater || typeof MutationObserver === 'undefined') return undefined;
+
+    // Popper can reposition the tooltip after the modal finishes opening.
+    // Keep its transform intact and adjust only the remaining overflow.
+    const margin = TOUR_TOOLTIP_VIEWPORT_MARGIN_PX;
+    const initial = floater.style.translate;
+    const adjust = () => {
+      observer.disconnect();
+      floater.style.translate = initial;
+      const { left, right, top, bottom } = floater.getBoundingClientRect();
+      const x =
+        Math.max(0, margin - left) +
+        Math.min(0, window.innerWidth - margin - right);
+      const y =
+        Math.max(0, margin - top) +
+        Math.min(0, window.innerHeight - margin - bottom);
+      if (x || y) floater.style.translate = `${x}px ${y}px`;
+      observer.observe(floater, {
+        attributes: true,
+        attributeFilter: ['style'],
+      });
+    };
+    const observer = new MutationObserver(adjust);
+    adjust();
+    return () => {
+      observer.disconnect();
+      floater.style.translate = initial;
+    };
+  }, [step.target]);
 
   const handleGetStarted = e => {
     e?.preventDefault?.();
@@ -385,7 +415,13 @@ const CustomTooltip = ({
           {step.title}
         </Box>
       )}
-      <Box mb={4} color={textColor} fontSize='sm' lineHeight='1.6'>
+      <Box
+        ref={contentRef}
+        mb={4}
+        color={textColor}
+        fontSize='sm'
+        lineHeight='1.6'
+      >
         {step.content}
       </Box>
       <HStack spacing={2} justify='flex-end'>
@@ -405,9 +441,7 @@ const CustomTooltip = ({
             <Button
               onClick={handleGetStarted}
               size='sm'
-              bg={buttonBg}
-              color='white'
-              _hover={{ opacity: 0.9 }}
+              {...primaryButtonProps}
               fontSize='sm'
               fontWeight={500}
             >
@@ -442,9 +476,7 @@ const CustomTooltip = ({
             <Button
               {...primaryProps}
               size='sm'
-              bg={buttonBg}
-              color='white'
-              _hover={{ opacity: 0.9 }}
+              {...primaryButtonProps}
               fontSize='sm'
               fontWeight={500}
             >
@@ -469,30 +501,22 @@ export default function ProductTour({
   canManageWorkspaceAlerts = true,
 }) {
   const { colorMode } = useColorMode();
-  const navigate = useNavigate();
+  const routerNavigate = useNavigate();
+  const navigate = useCallback(
+    (path, options) => routerNavigate(buildTourUrl(path), options),
+    [routerNavigate]
+  );
   const [stepIndex, setStepIndex] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [joyrideSessionKey, setJoyrideSessionKey] = useState(0);
   const preparedModalTourTargetRef = useRef(null);
 
-  // Resolve exact color tokens (hex) for libraries that expect computed values
-  const [brand500, brand400, gray700, gray200, gray800, gray600, white] =
-    useToken('colors', [
-      'blue.500',
-      'blue.400',
-      'gray.700',
-      'gray.200',
-      'gray.800',
-      'gray.600',
-      'white',
-    ]);
-
-  // Theme colors that match Chakra UI - properly handle dark/light themes
-  const tooltipBg = useColorModeValue(white, gray800);
-  const tooltipBorder = useColorModeValue('rgba(0,0,0,0.08)', gray600);
-  const primaryColor = useColorModeValue(brand500, 'blue.300');
-  const textColor = useColorModeValue(gray700, gray200);
-  const buttonBg = useColorModeValue(brand500, brand400);
+  const {
+    tokens: { surfaceBg: tooltipBg, border: tooltipBorder, text: textColor },
+  } = useDashboardModalProps();
+  // Joyride uses raw CSS values for its arrow, beacon and fallback controls.
+  const [buttonBg, lightBlue] = useToken('colors', ['blue.600', 'blue.300']);
+  const primaryColor = useColorModeValue(buttonBg, lightBlue);
 
   // Helper to detect mobile
   const _isMobile = useMemo(() => {
@@ -522,7 +546,7 @@ export default function ProductTour({
         target: '[data-tour="tokens-nav"]',
         content:
           'The Tokens page is the dashboard where you manage all your certificates, API keys, secrets, documents and licenses. (aka "Tokens")',
-        placement: 'bottom',
+        placement: 'right',
         disableBeacon: true,
         mobileTarget: '[data-tour="mobile-tokens-nav"]',
         mobilePlacement: 'right', // Drawer is on left
@@ -668,7 +692,7 @@ export default function ProductTour({
         isManagerOnly: true,
       },
       {
-        target: '[data-tour="preferences-webhooks-list"]',
+        target: WEBHOOK_LIST_TARGET,
         content:
           'View and manage your existing webhooks here. Each webhook can be configured for Slack, Teams, Discord, PagerDuty, or generic services.',
         placement: 'top',
@@ -734,7 +758,8 @@ export default function ProductTour({
         target: '[data-tour="usage-nav"]',
         content:
           'Open Control center to monitor alert delivery, token health, and queue status across your workspaces. Available for managers and admins.',
-        placement: 'bottom',
+        placement: 'right',
+        disableScrolling: true,
         isDesktopOnly: true,
         isManagerOnly: true,
       },
@@ -760,7 +785,7 @@ export default function ProductTour({
         target: '[data-tour="control-center-metrics"]',
         content:
           'Review delivery metrics by channel, token counts, expiry buckets, and monthly alert usage for the selected workspace or organization.',
-        placement: 'top',
+        placement: 'bottom',
         mobilePlacement: 'bottom',
         spotlightPadding: 0,
         isManagerOnly: true,
@@ -777,7 +802,8 @@ export default function ProductTour({
         target: '[data-tour="docs-nav"]',
         content:
           'Access comprehensive documentation: API reference, token management, alerts, teams, and more.',
-        placement: 'bottom',
+        placement: 'right',
+        disableScrolling: true,
         mobileTarget: '[data-tour="mobile-docs-nav"]',
         mobilePlacement: 'right',
       },
@@ -859,7 +885,7 @@ export default function ProductTour({
     const floaterSteps = [
       '[data-tour="preferences-contacts-list"]',
       '[data-tour="preferences-contacts-add"]',
-      '[data-tour="preferences-webhooks-list"]',
+      WEBHOOK_LIST_TARGET,
       ADD_WEBHOOK_TRIGGER_TARGET,
       ADD_WEBHOOK_MODAL_TARGET,
       '[data-tour="preferences-contact-groups-selector"]',
@@ -920,7 +946,11 @@ export default function ProductTour({
           : step.placement || 'bottom';
       let resolvedTarget = selector;
 
-      if (typeof selector === 'string' && !isModalBackedTourTarget(selector)) {
+      if (
+        typeof selector === 'string' &&
+        selector !== WEBHOOK_LIST_TARGET &&
+        !isModalBackedTourTarget(selector)
+      ) {
         const visible = findVisibleTourTarget(selector);
         if (visible) resolvedTarget = visible;
       }
@@ -968,7 +998,7 @@ export default function ProductTour({
         const usageNavEl = findVisibleTourTarget('[data-tour="usage-nav"]');
         if (usageNavEl) {
           resolvedTarget = usageNavEl;
-          placement = isMobileView ? 'right' : 'bottom';
+          placement = 'right';
         }
       }
 
@@ -989,7 +1019,11 @@ export default function ProductTour({
 
     const target = activeSteps[stepIndex]?.target;
     const selector = tourTargetSelector(target);
-    if (!selector || !isModalBackedTourTarget(selector)) return undefined;
+    // The fixed sidebar stays put when the Control Center scrolls.
+    const sidebarTarget = selector === '[data-tour="docs-nav"]';
+    if (!selector || (!sidebarTarget && !isModalBackedTourTarget(selector))) {
+      return undefined;
+    }
 
     let cancelled = false;
     const timeouts = [];
@@ -1020,62 +1054,18 @@ export default function ProductTour({
       spotlight.style.setProperty('height', `${rect.height + padding * 2}px`);
     };
 
-    const clampTooltipToViewport = () => {
-      if (cancelled) return;
-
-      const tooltip = document.querySelector('[data-tour-tooltip="active"]');
-      const floater = tooltip?.closest('.__floater');
-      if (!(floater instanceof HTMLElement)) return;
-
-      if (
-        floater.dataset.tourViewportClampTransform &&
-        floater.style.transform !== floater.dataset.tourViewportClampTransform
-      ) {
-        delete floater.dataset.tourViewportClampTransform;
-      }
-
-      const rect = floater.getBoundingClientRect();
-      const margin = TOUR_TOOLTIP_VIEWPORT_MARGIN_PX;
-      let shiftX = 0;
-      let shiftY = 0;
-
-      if (rect.left < margin) {
-        shiftX = margin - rect.left;
-      } else if (rect.right > window.innerWidth - margin) {
-        shiftX = window.innerWidth - margin - rect.right;
-      }
-
-      if (rect.top < margin) {
-        shiftY = margin - rect.top;
-      } else if (rect.bottom > window.innerHeight - margin) {
-        shiftY = window.innerHeight - margin - rect.bottom;
-      }
-
-      if (!shiftX && !shiftY) {
-        return;
-      }
-
-      const baseTransform = floater.style.transform || '';
-      const correctedTransform =
-        `${baseTransform} translate(${shiftX}px, ${shiftY}px)`.trim();
-      if (floater.style.transform === correctedTransform) return;
-
-      floater.dataset.tourViewportClampTransform = correctedTransform;
-      floater.style.transform = correctedTransform;
+    let frameId = window.requestAnimationFrame(alignSpotlight);
+    const queueSync = () => {
+      window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(alignSpotlight);
     };
-
-    const syncModalTourLayer = () => {
-      alignSpotlight();
-      clampTooltipToViewport();
-    };
-
-    const frameId = window.requestAnimationFrame(syncModalTourLayer);
-    const timeoutId = window.setTimeout(syncModalTourLayer, 120);
-    timeouts.push(timeoutId);
+    timeouts.push(window.setTimeout(alignSpotlight, 120));
+    if (sidebarTarget) window.addEventListener('resize', queueSync);
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frameId);
+      window.removeEventListener('resize', queueSync);
       timeouts.forEach(timeoutId => window.clearTimeout(timeoutId));
     };
   }, [activeSteps, isRunning, stepIndex]);
@@ -2051,10 +2041,7 @@ export default function ProductTour({
                 step,
                 '[data-tour="preferences-contacts-list"]'
               ) ||
-              tourStepMatches(
-                step,
-                '[data-tour="preferences-webhooks-list"]'
-              ) ||
+              tourStepMatches(step, WEBHOOK_LIST_TARGET) ||
               tourStepMatches(step, ADD_WEBHOOK_TRIGGER_TARGET)
             ) {
               window.dispatchEvent(
@@ -2070,7 +2057,7 @@ export default function ProductTour({
             const preferencesSubSteps = [
               '[data-tour="preferences-contacts-list"]',
               '[data-tour="preferences-contacts-add"]',
-              '[data-tour="preferences-webhooks-list"]',
+              WEBHOOK_LIST_TARGET,
               ADD_WEBHOOK_TRIGGER_TARGET,
               ADD_WEBHOOK_MODAL_TARGET,
               '[data-tour="preferences-contact-groups-selector"]',
@@ -3037,7 +3024,7 @@ export default function ProductTour({
 
         // Special case: If going BACK from preferences-webhooks-list (first webhooks step) to preferences-contacts-add (last contacts step)
         if (
-          step?.target === '[data-tour="preferences-webhooks-list"]' &&
+          step?.target === WEBHOOK_LIST_TARGET &&
           nextStep?.target === '[data-tour="preferences-contacts-add"]' &&
           action === ACTIONS.PREV
         ) {
@@ -3219,15 +3206,7 @@ export default function ProductTour({
 
           const goToUserPreferences = async () => {
             try {
-              const preferencesItem = resolveTourClickTarget(
-                step,
-                '[data-tour="preferences-nav"]'
-              );
-              if (preferencesItem) {
-                preferencesItem.click();
-                await wait(200);
-              }
-
+              closeDashboardShellMenus();
               if (!isUserPreferencesPath()) {
                 navigate(USER_PREFERENCES_PATH);
               }
@@ -3446,15 +3425,7 @@ export default function ProductTour({
 
           const goToWorkspaceAlerts = async () => {
             try {
-              const alertNavItem = resolveTourClickTarget(
-                step,
-                '[data-tour="workspace-alert-settings-nav"]'
-              );
-              if (alertNavItem) {
-                alertNavItem.click();
-                await wait(200);
-              }
-
+              closeDashboardShellMenus();
               if (!isWorkspaceAlertsPath()) {
                 navigate(WORKSPACE_ALERTS_PATH);
               }

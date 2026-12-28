@@ -542,7 +542,7 @@ function EditAlertingModal({ isOpen, onClose, agent, onSaved }) {
         <ModalHeader {...headerProps}>
           <DashboardModalTitle>Edit alerting</DashboardModalTitle>
           <DashboardModalDescription>
-            {agentLabel ? `Downtime alert settings for ${agentLabel}.` : ''}
+            {agentLabel ? `Alert settings for ${agentLabel}.` : ''}
           </DashboardModalDescription>
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} />
@@ -559,7 +559,7 @@ function EditAlertingModal({ isOpen, onClose, agent, onSaved }) {
             </Checkbox>
             <FormControl
               as='fieldset'
-              isDisabled={!alertsEnabled || loadingGroups}
+              isDisabled={loadingGroups}
               minW={0}
               overflow='hidden'
             >
@@ -570,14 +570,16 @@ function EditAlertingModal({ isOpen, onClose, agent, onSaved }) {
                 contactGroups={contactGroups}
                 value={contactGroupIds}
                 onChange={setContactGroupIds}
-                isDisabled={!alertsEnabled || loadingGroups}
+                isDisabled={loadingGroups}
                 defaultContactGroupId={defaultContactGroupId}
                 helperText=''
                 maxH='160px'
               />
               <FormHelperText>
-                Down and recovery alerts go to the selected groups. Leave as
-                workspace default when empty.
+                New certificates this agent discovers start with these groups.
+                Its down and recovery alerts use them too. Certificates already
+                in the inventory keep their groups. Leave empty to use the
+                workspace default.
               </FormHelperText>
             </FormControl>
             {error ? (
@@ -1249,7 +1251,11 @@ export default function AgentFleetPanel({
             Agent fleet
           </Text>
         </Box>
-        {headerAction ? <Box flexShrink={0}>{headerAction}</Box> : null}
+        {headerAction ? (
+          <Box minW={0} maxW='full'>
+            {headerAction}
+          </Box>
+        ) : null}
       </HStack>
 
       {/* Outside the header row so the banner spans the panel instead of
@@ -1368,7 +1374,7 @@ export default function AgentFleetPanel({
             <Table {...agentTableProps} aria-label='Agent fleet'>
               <colgroup>
                 {/* Keep identity and diagnostic fields bounded so actions remain visible. */}
-                {[17.5, 7.5, 9, 6, 5.5, 9, 8, 7, 9, 8, 8].map(
+                {[15.5, 7.5, 8, 5.5, 6, 9, 8, 7, 8, 12, 8].map(
                   (width, index) => (
                     <col key={index} style={{ width: `${width}%` }} />
                   )

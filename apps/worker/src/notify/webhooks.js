@@ -248,7 +248,13 @@ export async function postJson(webhookUrl, body, kind = "generic") {
       const msg = e.message || `HTTP ${e.status}`;
       return { success: false, status: e.status, code, error: msg };
     }
-    return { success: false, code, error: e && e.message ? e.message : "Webhook request failed" };
+    return {
+      success: false,
+      code,
+      // The network or TLS code, such as CERT_HAS_EXPIRED, that code replaces.
+      ...(e?.causeCode ? { causeCode: e.causeCode } : {}),
+      error: e && e.message ? e.message : "Webhook request failed",
+    };
   }
 }
 

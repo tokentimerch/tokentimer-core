@@ -46,6 +46,8 @@
  * a second one.
  */
 
+const ISSUER_REVOCATION_PAYLOAD_SCHEMA = require("./issuer-revocation-payload.schema.json");
+const ISSUER_REVOCATION_CHECK_PAYLOAD_SCHEMA = require("./issuer-revocation-check-payload.schema.json");
 const JOB_PAYLOAD_SCHEMA = require("./job-payload.schema.json");
 const DEPLOYMENT_DESTINATION_SCHEMA = require("./deployment-destination.schema.json");
 const DEPLOYMENT_DESTINATION_JOB_SCHEMA = require("./deployment-destination-job-payload.schema.json");
@@ -109,6 +111,8 @@ function getAjv() {
   ajv.addSchema(SIGNED_DISPATCH_PAYLOAD_SCHEMA);
   ajv.addSchema(SIGNED_DISPATCH_WIRE_V1_SCHEMA);
   ajv.addSchema(SIGNED_DISPATCH_WIRE_V2_SCHEMA);
+  ajv.addSchema(ISSUER_REVOCATION_PAYLOAD_SCHEMA);
+  ajv.addSchema(ISSUER_REVOCATION_CHECK_PAYLOAD_SCHEMA);
   ajv.addSchema(JOB_PAYLOAD_SCHEMA);
   ajv.addSchema(DEPLOYMENT_DESTINATION_SCHEMA);
   ajv.addSchema(DEPLOYMENT_DESTINATION_JOB_SCHEMA);
@@ -133,6 +137,12 @@ function selectSchemaForAction(action) {
   if (typeof action !== "string") return null;
   if (isDeploymentDestinationAction(action)) {
     return { schema: DEPLOYMENT_DESTINATION_JOB_SCHEMA, schemaId: DEPLOYMENT_DESTINATION_JOB_SCHEMA.$id };
+  }
+  if (action === "revoke-from-issuer") {
+    return { schema: ISSUER_REVOCATION_PAYLOAD_SCHEMA, schemaId: ISSUER_REVOCATION_PAYLOAD_SCHEMA.$id };
+  }
+  if (action === "verify-issuer-revocation") {
+    return { schema: ISSUER_REVOCATION_CHECK_PAYLOAD_SCHEMA, schemaId: ISSUER_REVOCATION_CHECK_PAYLOAD_SCHEMA.$id };
   }
   if (action === PROTOCOL_SMOKE_ACTION) {
     return {
@@ -202,6 +212,12 @@ function validateSignedJob(job) {
   }
 
   const valid = validateFn(job);
+  if (valid && ["revoke-from-issuer", "verify-issuer-revocation"].includes(action)) {
+    const snapshot = job.payload.issuerRevocation || job.payload.issuerRevocationCheck;
+    if (snapshot.workspaceId !== job.workspaceId || snapshot.agentId !== job.agentId) {
+      return { valid: false, schemaId: selection.schemaId, errors: [{ message: "issuer revocation snapshot identity does not match envelope" }] };
+    }
+  }
   return {
     valid,
     schemaId: selection.schemaId,

@@ -1,6 +1,7 @@
 const { pool } = require("../db/database");
 const { logger } = require("../utils/logger");
 const { writeAudit, normalizeAuditAction, auditActionSql } = require("../services/audit");
+const { loadPersonalAuditRows } = require("../services/certops/auditVisibility");
 const { requireAuth } = require("../middleware/auth");
 const { getApiLimiter } = require("../middleware/rateLimit");
 const {
@@ -609,7 +610,7 @@ router.get(
       } else if (scope === "workspace" && workspaceIdParam) {
         // Check membership and role
         const m = await pool.query(
-          "SELECT wm.role, w.created_by FROM workspace_memberships wm JOIN workspaces w ON w.id = wm.workspace_id WHERE wm.workspace_id=$1 AND wm.user_id=$2",
+          "SELECT role FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2",
           [workspaceIdParam, req.user.id],
         );
         if (m.rowCount === 0)
@@ -617,10 +618,7 @@ router.get(
             .status(403)
             .json({ error: "Forbidden: not a member of requested workspace" });
         const role = String(m.rows[0].role || "").toLowerCase();
-        const isOwner =
-          String(m.rows[0].created_by || "") === String(req.user.id);
-        const canExport =
-          role === "admin" || role === "workspace_manager" || isOwner;
+        const canExport = role === "admin" || role === "workspace_manager";
         if (!canExport)
           return res.status(403).json({
             error: "Forbidden: insufficient role to export workspace audit",
@@ -680,60 +678,12 @@ router.get(
         );
         items = rows;
       } else {
-        // Default: user-only export (their subject events)
-        const params = [req.user.id, limit];
-        const whereClauses = [];
-        let paramIndex = 3;
-
-        if (since) {
-          whereClauses.push(`ae.occurred_at >= $${paramIndex}`);
-          params.push(since);
-          paramIndex++;
-        }
-        if (until) {
-          whereClauses.push(`ae.occurred_at <= $${paramIndex}`);
-          params.push(until);
-          paramIndex++;
-        }
-        if (actionFilter) {
-          whereClauses.push(`${auditActionSql("ae.action")} = $${paramIndex}`);
-          params.push(actionFilter);
-          paramIndex++;
-        }
-        if (searchQuery) {
-          whereClauses.push(
-            `(${auditActionSql("ae.action")} ILIKE $${paramIndex} OR ae.metadata::text ILIKE $${paramIndex})`,
-          );
-          const escapedSearch = searchQuery.replace(/[%_\\]/g, "\\$&");
-          params.push(`%${escapedSearch}%`);
-          paramIndex++;
-        }
-
-        const whereClause =
-          whereClauses.length > 0 ? ` AND ${whereClauses.join(" AND ")}` : "";
-
-        const { rows } = await pool.query(
-          `SELECT ae.id,
-                  ae.occurred_at AS occurred_at,
-                  ae.actor_user_id,
-                  u.display_name AS actor_display_name,
-                  ae.subject_user_id,
-                  ${auditActionSql("ae.action")} AS action,
-                  ae.target_type,
-                  ae.target_id,
-                  ae.channel,
-                  ae.metadata,
-                  COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid) AS workspace_id,
-                  w.name AS workspace_name
-             FROM audit_events ae
-             LEFT JOIN users u ON u.id = ae.actor_user_id
-             LEFT JOIN workspaces w ON w.id = COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid)
-            WHERE ae.subject_user_id = $1${whereClause}
-            ORDER BY ae.occurred_at DESC
-            LIMIT $2`,
-          params,
-        );
-        items = rows;
+        items = await loadPersonalAuditRows({
+          db: pool,
+          userId: req.user.id,
+          systemAdmin: isSystemAdminUser(req.user),
+          limit, since, until, actionFilter, searchQuery,
+        });
       }
 
       const exportData = {
@@ -1094,49 +1044,13 @@ router.get(
         return res.json(rows);
       }
 
-      // Default: user-only view (backwards-compatible)
-      let query = `SELECT ae.id, ae.occurred_at, ae.actor_user_id, ae.subject_user_id, ${auditActionSql("ae.action")} AS action,
-              ae.target_type, ae.target_id, ae.channel, ae.metadata,
-              u.display_name AS actor_display_name,
-              COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid) AS workspace_id,
-              w.name AS workspace_name
-       FROM audit_events ae
-       LEFT JOIN users u ON u.id = ae.actor_user_id
-       LEFT JOIN workspaces w ON w.id = COALESCE(ae.workspace_id, (ae.metadata->>'workspaceId')::uuid)
-       WHERE ae.subject_user_id = $1`;
-
-      const params = [req.user.id, limit, offset];
-      let paramIndex = 4;
-
-      if (actionFilter) {
-        query += ` AND ${auditActionSql("ae.action")} = $${paramIndex}`;
-        params.push(actionFilter);
-        paramIndex++;
-      }
-
-      if (since) {
-        query += ` AND ae.occurred_at >= $${paramIndex}`;
-        params.push(since);
-        paramIndex++;
-      }
-
-      if (until) {
-        query += ` AND ae.occurred_at <= $${paramIndex}`;
-        params.push(until);
-        paramIndex++;
-      }
-
-      if (searchQuery) {
-        query += ` AND (${auditActionSql("ae.action")} ILIKE $${paramIndex} OR ae.metadata::text ILIKE $${paramIndex})`;
-        const escapedSearch = searchQuery.replace(/[%_\\]/g, "\\$&");
-        params.push(`%${escapedSearch}%`);
-        paramIndex++;
-      }
-
-      query += ` ORDER BY ae.occurred_at DESC LIMIT $2 OFFSET $3`;
-
-      const rows = await pool.query(query, params);
-      res.json(rows.rows);
+      const rows = await loadPersonalAuditRows({
+        db: pool,
+        userId: req.user.id,
+        systemAdmin: isSystemAdminUser(req.user),
+        limit, offset, since, until, actionFilter, searchQuery,
+      });
+      res.json(rows);
     } catch (err) {
       logger.error("Audit events endpoint error", {
         error: err.message,

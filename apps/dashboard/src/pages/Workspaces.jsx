@@ -21,6 +21,8 @@ import {
   Alert,
   AlertIcon,
   AlertDescription,
+  AlertTitle,
+  CloseButton,
   AlertDialog,
   AlertDialogBody,
   AlertDialogCloseButton,
@@ -29,6 +31,7 @@ import {
   AlertDialogHeader,
   AlertDialogOverlay,
   Flex,
+  Link,
   SimpleGrid,
 } from '@chakra-ui/react';
 import { FiEdit2, FiCheck, FiX } from 'react-icons/fi';
@@ -53,9 +56,17 @@ import apiClient, {
 } from '../utils/apiClient';
 import { logger } from '../utils/logger';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
-import { writeLastWorkspaceId } from '../utils/lastWorkspacePreference.js';
+import { readAccessReview, saveAccessReview } from '../utils/accessReview.js';
+import {
+  isWorkspaceAccessible,
+  writeLastWorkspaceId,
+} from '../utils/lastWorkspacePreference.js';
 import { showWarning, showError } from '../utils/toast.js';
 import { isValidEmail } from '../utils/emailAddress.js';
+import {
+  FORMER_SYSTEM_ADMIN_DOCS,
+  SYSTEM_ADMIN_DOCS,
+} from '../utils/docsUrls.js';
 
 const MEMBER_ROLE_LABELS = {
   admin: 'Workspace owner',
@@ -67,6 +78,18 @@ const MEMBER_ROLE_OPTIONS = [
   { value: 'viewer', label: MEMBER_ROLE_LABELS.viewer },
   { value: 'workspace_manager', label: MEMBER_ROLE_LABELS.workspace_manager },
 ];
+
+async function listManagedWorkspaces() {
+  const limit = 50;
+  const all = new Map();
+  for (let offset = 0; ; offset += limit) {
+    const { items = [] } = await workspaceAPI.list(limit, offset);
+    const previousSize = all.size;
+    for (const item of items) all.set(item.id, item);
+    if (items.length < limit || all.size === previousSize) break;
+  }
+  return Array.from(all.values()).filter(isWorkspaceAccessible);
+}
 
 function findWorkspaceById(items, id) {
   if (id == null || id === '' || !Array.isArray(items)) return null;
@@ -120,6 +143,18 @@ function getMemberName(member) {
 }
 
 function getWorkspaceActionCopy(action) {
+  if (action?.type === 'remove-system-admin') {
+    return {
+      title: 'Remove System Admin',
+      description: 'Review what this person loses before removing the role.',
+      warning: `${getMemberName(action.member)} will no longer administer this installation, and will lose the Manager access this role gave them since version 0.24.0. Older access may stay: this page will show where.`,
+      kept: 'They keep access they were given another way. People they invited keep theirs.',
+      note: 'If no workspace is left, their next sign-in can add them to the Default workspace as Manager.',
+      guide: { label: 'Read the role guide', url: SYSTEM_ADMIN_DOCS },
+      confirmLabel: 'Remove role',
+      sectionTitle: 'Member Information',
+    };
+  }
   const isMemberRemoval = action?.type === 'remove-member';
   return {
     title: isMemberRemoval ? 'Remove Member' : 'Cancel Invite',
@@ -141,6 +176,7 @@ function WorkspaceActionConfirmModal({
   action,
   isLoading,
   onClose,
+  finalFocusRef,
   onConfirm,
 }) {
   const {
@@ -158,6 +194,7 @@ function WorkspaceActionConfirmModal({
   const copy = getWorkspaceActionCopy(action);
   const member = action?.member;
   const invitation = action?.invitation;
+  const affectsOneWorkspace = action?.type !== 'remove-system-admin';
   const role = member?.role || invitation?.role;
   const roleLabel = MEMBER_ROLE_LABELS[role] || role || '-';
 
@@ -166,6 +203,7 @@ function WorkspaceActionConfirmModal({
       isOpen={isOpen}
       leastDestructiveRef={cancelButtonRef}
       onClose={onClose}
+      finalFocusRef={finalFocusRef}
       isCentered
       scrollBehavior='inside'
     >
@@ -192,8 +230,27 @@ function WorkspaceActionConfirmModal({
               borderRadius='12px'
             >
               <AlertIcon />
-              <AlertDescription>{copy.warning}</AlertDescription>
+              <AlertDescription overflowWrap='anywhere'>
+                {copy.warning}
+                {copy.kept ? (
+                  <Text mt={2} color='inherit'>
+                    {copy.kept}
+                  </Text>
+                ) : null}
+              </AlertDescription>
             </Alert>
+            {copy.note ? (
+              <Text fontSize='sm' color={tokens.muted}>
+                {copy.note}{' '}
+                <Link
+                  href={copy.guide.url}
+                  isExternal
+                  textDecoration='underline'
+                >
+                  {copy.guide.label}
+                </Link>
+              </Text>
+            ) : null}
 
             {action ? (
               <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
@@ -213,19 +270,26 @@ function WorkspaceActionConfirmModal({
                     {member?.email || invitation?.email}
                   </WorkspaceConfirmValue>
                 </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard label='Workspace' tokens={tokens}>
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {action.workspaceName}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
-                <WorkspaceConfirmFieldCard
-                  label={member ? 'Workspace Role' : 'Invited Role'}
-                  tokens={tokens}
-                >
-                  <WorkspaceConfirmValue tokens={tokens}>
-                    {roleLabel}
-                  </WorkspaceConfirmValue>
-                </WorkspaceConfirmFieldCard>
+                {affectsOneWorkspace ? (
+                  <>
+                    <WorkspaceConfirmFieldCard
+                      label='Workspace'
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {action.workspaceName}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                    <WorkspaceConfirmFieldCard
+                      label={member ? 'Workspace Role' : 'Invited Role'}
+                      tokens={tokens}
+                    >
+                      <WorkspaceConfirmValue tokens={tokens}>
+                        {roleLabel}
+                      </WorkspaceConfirmValue>
+                    </WorkspaceConfirmFieldCard>
+                  </>
+                ) : null}
                 {!member && invitation?.created_at ? (
                   <WorkspaceConfirmFieldCard label='Sent' tokens={tokens}>
                     <WorkspaceConfirmValue tokens={tokens}>
@@ -265,6 +329,53 @@ function WorkspaceActionConfirmModal({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+// Stays until it is closed, so that the operator can open each workspace.
+function RemainingAccessAlert({ access, alertRef, onClose }) {
+  const { dashboard } = useDashboardTheme();
+  // An API older than this dashboard does not list the workspaces.
+  const { count, shown } = access;
+  const others = count - 5;
+  return (
+    <Alert
+      ref={alertRef}
+      tabIndex={-1}
+      status='warning'
+      alignItems='flex-start'
+      bg={dashboard.callout.warningSurface}
+      border='1px solid'
+      borderColor={dashboard.callout.warningBorder}
+      borderRadius='12px'
+      fontSize='sm'
+      mb={4}
+    >
+      <AlertIcon />
+      <Box flex='1' minW={0} overflowWrap='anywhere'>
+        <AlertTitle>
+          {count
+            ? `${access.name} still has Manager access in ${count} ${count === 1 ? 'workspace' : 'workspaces'}`
+            : `${access.name} may still have Manager access`}
+        </AlertTitle>
+        <AlertDescription>
+          {count
+            ? `${others > 0 ? `${shown} and ${others} more` : shown}. No record shows who gave this access, usually because it is from before version 0.24.0. For SSO access, check the group mappings first. If it is no longer needed, change their role to Viewer in each workspace. If you remove them from every workspace, their next sign-in can make them Manager of the Default workspace.`
+            : 'The API did not say where, usually because it runs an older version than this page.'}{' '}
+          <Link
+            href={FORMER_SYSTEM_ADMIN_DOCS}
+            isExternal
+            textDecoration='underline'
+          >
+            List all remaining access with a command
+          </Link>
+        </AlertDescription>
+      </Box>
+      <CloseButton
+        aria-label={`Close the message about ${access.name}`}
+        onClick={onClose}
+      />
+    </Alert>
   );
 }
 
@@ -313,6 +424,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     loading: false,
   });
   const [authorized, setAuthorized] = React.useState(null);
+  const [listFailed, setListFailed] = React.useState(false);
   const [manualInvitesDisabled, setManualInvitesDisabled] =
     React.useState(false);
   const [renaming, setRenaming] = React.useState(false);
@@ -322,6 +434,27 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     React.useState(null);
   const [workspaceActionSubmitting, setWorkspaceActionSubmitting] =
     React.useState(false);
+  const reviewAccount = session?.isAdmin ? session.id : null;
+  const [review, setReview] = React.useState(() => ({
+    accountId: reviewAccount,
+    notices: readAccessReview(reviewAccount),
+  }));
+  const remainingAccess =
+    review.accountId === reviewAccount ? review.notices : [];
+  React.useEffect(() => {
+    setReview({
+      accountId: reviewAccount,
+      notices: readAccessReview(reviewAccount),
+    });
+  }, [reviewAccount]);
+
+  function setRemainingAccess(update) {
+    const notices = update(remainingAccess);
+    saveAccessReview(reviewAccount, notices);
+    setReview({ accountId: reviewAccount, notices });
+  }
+  const remainingAccessRef = React.useRef(null);
+  const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
   // Fetch all tokens for a workspace by paging to avoid missing items (incl. duplicates by name)
   const fetchAllTokensForWorkspace = React.useCallback(async workspaceId => {
@@ -434,7 +567,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     currentWorkspace &&
     (currentWorkspace.role === 'admin' ||
       currentWorkspace.role === 'workspace_manager');
-  const contextWorkspace = workspaces.find(w => w.id === workspaceId);
+  const contextWorkspace = findWorkspaceById(workspaces, workspaceId);
   const isViewer = (contextWorkspace || currentWorkspace)?.role === 'viewer';
   const isAdmin = currentWorkspace && currentWorkspace.role === 'admin';
   const isSystemAdmin = session?.isAdmin === true;
@@ -475,34 +608,31 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     };
   }, []);
 
-  // Authorization: who can access Workspaces
+  // Use the same paginated list for access checks and selection.
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const _planRes = await apiClient
-          .get(API_ENDPOINTS.ACCOUNT_PLAN)
-          .catch(() => ({ data: { plan: 'oss' } }));
+        const items = await listManagedWorkspaces();
         if (cancelled) return;
-        const ws = await workspaceAPI.list(50, 0).catch(() => ({ items: [] }));
-        if (cancelled) return;
-        const items = ws?.items || [];
-        const roles = items.map(w => String(w.role || '').toLowerCase());
-        const adminAny = roles.includes('admin');
-        // Core: authorize by role. When list empty allow access (bootstrap admin / list not loaded yet).
-        const managerAny = adminAny || roles.includes('workspace_manager');
-        const allow = items.length === 0 ? true : managerAny;
+        const allow =
+          items.length === 0 ||
+          items.some(w =>
+            ['admin', 'workspace_manager'].includes(
+              String(w.role || '').toLowerCase()
+            )
+          );
+        setWorkspaces(items);
+        setListFailed(false);
         setAuthorized(allow);
-        if (!allow) {
-          try {
-            navigate('/dashboard', { replace: true });
-          } catch (_) {}
-        }
+        if (!allow) navigate('/dashboard', { replace: true });
       } catch (_) {
-        setAuthorized(false);
-        try {
-          navigate('/dashboard', { replace: true });
-        } catch (_) {}
+        if (!cancelled) {
+          setWorkspaces([]);
+          setCurrentWorkspace(null);
+          setListFailed(true);
+          setAuthorized(false);
+        }
       }
     })();
     return () => {
@@ -511,36 +641,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   }, [navigate]);
 
   React.useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const ws = await workspaceAPI.list(50, 0);
-        if (cancelled) return;
-        setWorkspaces(ws?.items || []);
-      } catch (_) {
-        if (!cancelled) {
-          setWorkspaces([]);
-          setMembers([]);
-          setPendingInvitations([]);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  React.useEffect(() => {
-    if (!workspaces.length) return;
     if (!workspaceId) return;
-    const selected =
-      findWorkspaceById(workspaces, workspaceId) ||
-      workspaces.find(w => w.role === 'admin') ||
-      workspaces.find(w => w.role === 'workspace_manager') ||
-      workspaces[0] ||
-      null;
-    if (!selected || selected.id === currentWorkspace?.id) return;
-
+    const selected = findWorkspaceById(workspaces, workspaceId);
+    if (!selected) {
+      setCurrentWorkspace(null);
+      return;
+    }
+    if (selected.id === currentWorkspace?.id) return;
+    writeLastWorkspaceId(session?.id, selected.id);
     setCurrentWorkspace(selected);
     setRenaming(false);
     setTransferState(prev => ({
@@ -551,13 +659,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           ? prev.toId
           : workspaces.find(w => w.id !== selected.id)?.id || '',
     }));
-
-    if (String(selected.id) !== String(workspaceId)) {
-      try {
-        selectWorkspace(selected.id, { replace: true });
-      } catch (_) {}
-    }
-  }, [workspaceId, workspaces, currentWorkspace?.id, selectWorkspace]);
+  }, [workspaceId, workspaces, currentWorkspace?.id, session?.id]);
 
   // Selecting a workspace triggers a render. Keep request ownership separate
   // so that render cannot cancel the initial members request without replacing it.
@@ -666,6 +768,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   }
 
   function openWorkspaceActionConfirm(type, payload) {
+    setFocusRemainingAccess(false);
     if (!currentWorkspace) return;
     setWorkspaceActionConfirm({
       type,
@@ -680,6 +783,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     setWorkspaceActionConfirm(null);
   }
 
+  async function changeSystemAdmin(member, isAdmin) {
+    if (!isAdmin) {
+      openWorkspaceActionConfirm('remove-system-admin', { member });
+      return;
+    }
+    try {
+      await adminAPI.setSystemAdmin(member.user_id, true);
+      await reloadMembers(currentWorkspace.id);
+    } catch (err) {
+      showError('Failed to update system admin', err.message);
+    }
+  }
+
   async function confirmWorkspaceAction() {
     if (!workspaceActionConfirm) return;
 
@@ -690,6 +806,27 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           workspaceActionConfirm.workspaceId,
           workspaceActionConfirm.member.user_id
         );
+        await reloadMembers(workspaceActionConfirm.workspaceId);
+      } else if (workspaceActionConfirm.type === 'remove-system-admin') {
+        const { member } = workspaceActionConfirm;
+        const result = await adminAPI.setSystemAdmin(member.user_id, false);
+        const workspaces = result?.manager_access_to_review;
+        const nothingRemains = workspaces?.length === 0;
+        const id = member.user_id;
+        const latest = {
+          id,
+          name: getMemberName(member),
+          count: workspaces?.length,
+          shown: workspaces
+            ?.slice(0, 5)
+            .map(item => item.workspace_name)
+            .join(', '),
+        };
+        setRemainingAccess(current => [
+          ...(nothingRemains ? [] : [latest]),
+          ...current.filter(item => item.id !== id),
+        ]);
+        setFocusRemainingAccess(!nothingRemains);
         await reloadMembers(workspaceActionConfirm.workspaceId);
       } else if (workspaceActionConfirm.type === 'cancel-invite') {
         await workspaceAPI.cancelInvitation(
@@ -719,13 +856,21 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         onLogout={onLogout}
         onAccountClick={onAccountClick}
         pageTitle='Workspaces'
+        dashboardWorkspaces={workspaces}
+        dashboardWorkspace={currentWorkspace}
+        dashboardCanSeeManagerNav={isSystemAdmin || authorized === true}
+        onWorkspaceSelect={workspace => selectWorkspace(workspace.id)}
         isViewer={isViewer}
       >
         {authorized === false ? (
           <DashboardPanel>
             <DashboardState
               title='Workspace management is unavailable'
-              description='Only workspace admins and managers can manage members and workspace settings.'
+              description={
+                listFailed
+                  ? 'The workspace list could not be loaded. Reload the page to try again.'
+                  : 'Only workspace admins and managers can manage members and workspace settings.'
+              }
             />
           </DashboardPanel>
         ) : (
@@ -738,6 +883,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               />
               <HStack spacing={3} align='center' flexWrap='wrap'>
                 <Input
+                  aria-label='Workspace name'
                   placeholder='Workspace name'
                   value={newWorkspaceName}
                   onChange={e => setNewWorkspaceName(e.target.value)}
@@ -762,8 +908,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       let items = [];
                       let sel = null;
                       while (attempts < 15) {
-                        const ws = await workspaceAPI.list(50, 0);
-                        items = ws?.items || [];
+                        items = await listManagedWorkspaces();
                         sel =
                           (created?.id &&
                             items.find(w => w.id === created.id)) ||
@@ -851,9 +996,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 mb={3}
               />
               <HStack spacing={3} mb={4} align='center' flexWrap='wrap'>
+                {authorized && workspaceId && !contextWorkspace && (
+                  <Alert status='warning' borderRadius='md' fontSize='sm'>
+                    <AlertIcon />
+                    This workspace is unavailable. Check the link or choose
+                    another workspace.
+                  </Alert>
+                )}
                 <Text fontWeight='semibold'>Workspace:</Text>
                 <Select
                   aria-label='Workspace'
+                  placeholder={
+                    currentWorkspace ? undefined : 'Choose a workspace'
+                  }
                   maxW={{ base: '100%', sm: '300px' }}
                   value={currentWorkspace?.id || ''}
                   onChange={e => {
@@ -1029,7 +1184,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       </DashboardActionButton>
                     )}
                   {isAdmin && (
-                    <Button
+                    <DashboardActionButton
                       colorScheme='red'
                       variant='outline'
                       isLoading={deleting}
@@ -1039,11 +1194,11 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       }}
                     >
                       Delete workspace
-                    </Button>
+                    </DashboardActionButton>
                   )}
                   {/* Transfer Tokens button: admin only */}
                   {currentWorkspace.role === 'admin' && (
-                    <Button
+                    <DashboardActionButton
                       colorScheme='blue'
                       onClick={async () => {
                         // Load tokens for current "from" workspace
@@ -1055,6 +1210,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                           ...prev,
                           fromId,
                           toId,
+                          expiryIds: null,
                           loading: true,
                           search: '',
                           selected: new Set(),
@@ -1073,16 +1229,23 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       }}
                     >
                       Transfer tokens
-                    </Button>
+                    </DashboardActionButton>
                   )}
                 </HStack>
               )}
 
-              <Text fontSize='sm' color={muted} mb={3}>
-                Workspace roles are viewer or manager. System admins
-                (installation-wide, System Settings access) can be granted
-                below; that is separate from workspace manager.
-              </Text>
+              {remainingAccess.map((access, index) => (
+                <RemainingAccessAlert
+                  key={access.id}
+                  access={access}
+                  alertRef={index === 0 ? remainingAccessRef : undefined}
+                  onClose={() =>
+                    setRemainingAccess(current =>
+                      current.filter(item => item.id !== access.id)
+                    )
+                  }
+                />
+              ))}
 
               {manualInvitesDisabled && (
                 <Alert status='info' borderRadius='md' mb={4} fontSize='sm'>
@@ -1098,6 +1261,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               {!manualInvitesDisabled && (
                 <HStack spacing={3} mb={4} flexWrap='wrap' w='full'>
                   <Input
+                    aria-label='Invite by email'
                     placeholder='Invite by email'
                     value={inviteEmail}
                     onChange={e => setInviteEmail(e.target.value)}
@@ -1106,6 +1270,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     minW='200px'
                   />
                   <Select
+                    aria-label='Invitation role'
                     value={inviteRole}
                     onChange={e => setInviteRole(e.target.value)}
                     maxW={{ base: '100%', sm: '220px' }}
@@ -1190,20 +1355,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               size='sm'
                               isChecked={m.is_admin === true}
                               isDisabled={m.user_id === session?.id}
-                              onChange={async e => {
-                                try {
-                                  await adminAPI.setSystemAdmin(
-                                    m.user_id,
-                                    e.target.checked
-                                  );
-                                  await reloadMembers(currentWorkspace.id);
-                                } catch (err) {
-                                  showError(
-                                    'Failed to update system admin',
-                                    err.message
-                                  );
-                                }
-                              }}
+                              aria-label={`System admin for ${m.display_name || m.email}`}
+                              onChange={e =>
+                                changeSystemAdmin(m, e.target.checked)
+                              }
                             />
                           </Td>
                         ) : null}
@@ -1295,20 +1450,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                             size='sm'
                             isChecked={m.is_admin === true}
                             isDisabled={m.user_id === session?.id}
-                            onChange={async e => {
-                              try {
-                                await adminAPI.setSystemAdmin(
-                                  m.user_id,
-                                  e.target.checked
-                                );
-                                await reloadMembers(currentWorkspace.id);
-                              } catch (err) {
-                                showError(
-                                  'Failed to update system admin',
-                                  err.message
-                                );
-                              }
-                            }}
+                            aria-label={`System admin for ${m.display_name || m.email}`}
+                            onChange={e =>
+                              changeSystemAdmin(m, e.target.checked)
+                            }
                           />
                         </HStack>
                       ) : null}
@@ -1446,6 +1591,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         action={workspaceActionConfirm}
         isLoading={workspaceActionSubmitting}
         onClose={closeWorkspaceActionConfirm}
+        // On a phone, the member list can be far below the message.
+        finalFocusRef={focusRemainingAccess ? remainingAccessRef : undefined}
         onConfirm={confirmWorkspaceAction}
       />
 
@@ -1474,8 +1621,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               Move selected assets from one workspace to another.
             </DashboardModalDescription>
           </AlertDialogHeader>
-          <AlertDialogBody {...bodyProps} flex='1' minH={0} overflow='hidden'>
-            <VStack align='stretch' spacing={4} h='100%' minH={0}>
+          <AlertDialogBody {...bodyProps} flex='1' minH={0} overflowY='auto'>
+            <VStack align='stretch' spacing={4} minH='100%'>
               <HStack
                 align='flex-end'
                 flexWrap={{ base: 'wrap', md: 'nowrap' }}
@@ -1486,6 +1633,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     From workspace
                   </Text>
                   <Select
+                    aria-label='From workspace'
                     value={transferState.fromId}
                     onChange={async e => {
                       const fromId = e.target.value;
@@ -1497,6 +1645,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                         ...prev,
                         fromId,
                         toId,
+                        expiryIds: null,
                         loading: true,
                         tokens: [],
                         selected: new Set(),
@@ -1522,6 +1671,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     To workspace
                   </Text>
                   <Select
+                    aria-label='To workspace'
                     value={transferState.toId}
                     onChange={e =>
                       setTransferState(prev => ({
@@ -1547,6 +1697,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 spacing={3}
               >
                 <Input
+                  aria-label='Search by name'
                   placeholder='Search by name'
                   value={transferState.search}
                   onChange={e =>
@@ -1559,6 +1710,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   minW={{ base: '100%', lg: '260px' }}
                 />
                 <Select
+                  aria-label='Filter by category'
                   placeholder='Filter by category'
                   onChange={e =>
                     setTransferState(prev => ({
@@ -1580,6 +1732,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   ))}
                 </Select>
                 <Select
+                  aria-label='Filter by section'
                   placeholder='Filter by section'
                   onChange={e =>
                     setTransferState(prev => ({
@@ -1604,7 +1757,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
 
               <Box
                 {...fieldProps}
-                borderRadius='0'
+                borderRadius='md'
+                role='region'
+                aria-label='Transferable assets'
+                tabIndex={0}
                 maxH={{ base: '320px', md: '420px' }}
                 overflowX='auto'
                 overflowY='auto'
@@ -1615,6 +1771,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       <Th width='40px'>
                         <Checkbox
                           colorScheme='blue'
+                          aria-label='Select all filtered assets'
                           isChecked={(() => {
                             const filtered = (
                               transferState.tokens || []
@@ -1733,6 +1890,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                           <Td>
                             <Checkbox
                               colorScheme='blue'
+                              aria-label={'Select ' + t.name}
                               isChecked={transferState.selected.has(t.id)}
                               onChange={e => {
                                 const { checked } = e.target;
@@ -1745,7 +1903,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               }}
                             />
                           </Td>
-                          <Td>{t.name}</Td>
+                          <Td overflowWrap='anywhere' minW='10rem'>
+                            {t.name}
+                            {transferState.expiryIds?.has(Number(t.id)) && (
+                              <Text fontSize='sm' fontWeight='semibold'>
+                                Automation token expiry · stays here
+                              </Text>
+                            )}
+                          </Td>
                           <Td>{t.category}</Td>
                           <Td>{t.type}</Td>
                           <Td>
@@ -1807,6 +1972,14 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
           </AlertDialogBody>
           <AlertDialogFooter {...footerProps}>
             <HStack w='full' justify='flex-end' flexWrap='wrap' spacing={3}>
+              {Array.from(transferState.selected).some(id =>
+                transferState.expiryIds?.has(Number(id))
+              ) && (
+                <Text role='alert' fontSize='sm' flex='1'>
+                  Deselect the marked expiry records before transferring.
+                  Nothing moved.
+                </Text>
+              )}
               <Button
                 ref={cancelRef}
                 onClick={() => setTransferOpen(false)}
@@ -1861,7 +2034,18 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                         new CustomEvent('tt:tokens-updated')
                       );
                     } catch (_) {}
-                  } catch (_) {}
+                  } catch (failure) {
+                    if (failure?.expiryIds?.length) {
+                      setTransferState(prev =>
+                        prev.fromId === transferState.fromId
+                          ? {
+                              ...prev,
+                              expiryIds: new Set(failure.expiryIds),
+                            }
+                          : prev
+                      );
+                    }
+                  }
                 }}
               >
                 Transfer selected
@@ -1946,8 +2130,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   try {
                     setDeleting(true);
                     await workspaceAPI.remove(currentWorkspace.id);
-                    const ws = await workspaceAPI.list(50, 0);
-                    const items = ws?.items || [];
+                    const items = await listManagedWorkspaces();
                     setWorkspaces(items);
                     const next = items[0] || null;
                     setCurrentWorkspace(next);

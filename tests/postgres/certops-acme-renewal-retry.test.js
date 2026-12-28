@@ -18,6 +18,8 @@ const { queueCertRenewalFailedAlert } = require("../../apps/api/services/certops
 const { listRenewalAlertTimeline } = require("../../apps/api/services/certops/renewalAlertTimeline");
 const { createAutomationToken, transaction } = require("../../apps/api/services/automationTokens");
 const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
+const { webrootRefusal } = require("../../packages/agent/src/issuers");
+const { endLapsedWindows } = require("../../apps/api/services/operator/requestMaintenance");
 
 const hex = (bytes) => crypto.randomBytes(bytes).toString("hex");
 const TARGET = { type: "endpoint", reference: "host/web", certPath: "/etc/ssl/certs/app.pem", reloadService: "nginx" };
@@ -77,7 +79,7 @@ async function claim(job) {
 }
 
 // The step the agent reports tells an order failure from a later one.
-async function agentReports(job, { status = "failed", step = "acme", exitCode = 1 } = {}) {
+async function agentReports(job, { status = "failed", step = "acme", exitCode = 1, code, evidence } = {}) {
   const claimId = await claim(job);
   const deps = { assertCurrentAgentCredential: async () => {}, enforceAgentSequence: async () => {} };
   if (step) {
@@ -87,13 +89,16 @@ async function agentReports(job, { status = "failed", step = "acme", exitCode = 
       jobId: job.id,
       claimId,
       envelope: {},
-      evidenceItems: [{
-        evidenceId: `evidence:${hex(6)}`,
+      evidenceItems: (evidence ?? [{
         eventType: "validation.failed",
         observedAt: new Date().toISOString(),
         summary: `Step ${step} failed.`,
-        metadata: [{ name: "step", value: step }, { name: "exitCode", value: exitCode }],
-      }],
+        metadata: [
+          { name: "step", value: step },
+          { name: "exitCode", value: exitCode },
+          ...(code ? [{ name: "code", value: code }] : []),
+        ],
+      }]).map((item) => ({ ...item, evidenceId: `evidence:${hex(6)}` })),
       deps,
     });
   }
@@ -237,6 +242,11 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
 
     assert.equal(alerts[0].queued, true, "the first failure alerts");
     assert.equal(alerts.at(-1).queued, true, "the last failure alerts");
+    const stages = await pool.query(
+      `SELECT metadata->>'retryStage' AS stage FROM certificate_job_log
+        WHERE workspace_id=$1 AND message='Renewal alert queued' ORDER BY created_at`, [workspaceId],
+    );
+    assert.deepEqual(stages.rows.map(row => row.stage), ["eligible", "exhausted"]);
     for (const alert of alerts.slice(1, -1)) {
       assert.equal(alert.reason, "automatic_retry_scheduled");
     }
@@ -276,9 +286,40 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     await newestJob(3);
   });
 
+  it("retries an HTTP-01 renewal, except when Certbot was killed", async () => {
+    const { dns: _dns, ...profile } = renewalProfile({ challenge: { type: "http-01", webrootRef: "site" } });
+    await pool.query("UPDATE certificate_profiles SET public_metadata=$2::jsonb WHERE id=$1",
+      [profileId, JSON.stringify({ renewalProfile: profile })]);
+    await pool.query("UPDATE managed_certificates SET deployed_agent_id=$2 WHERE id=$1", [certificateId, agent.id]);
+    await sweep();
+    let job = await newestJob(1);
+    assert.equal(job.payload.challengeType, "http-01");
+    // The CA refused, then the agent found a problem before it started Certbot.
+    const refusals = ["HTTP01_WEBROOT_READ_ONLY", "HTTP01_CLIENT_BUSY"].map((code) => ({
+      evidence: webrootRefusal({ code, detail: code }, job.id).evidence,
+    }));
+    const reports = [{ code: "HTTP01_PORT80_UNREACHABLE" }, ...refusals];
+    for (const [index, report] of reports.entries()) {
+      await agentReports(job, report);
+      await endedHoursAgo(job, RETRY_DELAYS_HOURS[index]);
+      await sweep();
+      const next = await newestJob(index + 2);
+      assert.deepEqual(next.payload, job.payload);
+      assert.equal(next.assigned_agent_id, agent.id, "the webroot belongs to this host");
+      job = next;
+    }
+    await agentReports(job, { code: "HTTP01_PORT80_UNREACHABLE", exitCode: null });
+    await endedHoursAgo(job, 24 * 30);
+    await sweep();
+    await newestJob(reports.length + 1);
+  });
+
   it("does not order again once a certificate was issued or the cause is unknown", async () => {
     // No exit code: the ACME client was killed or timed out.
-    for (const report of [{ step: "deploy" }, { step: "reload" }, { step: "verify" }, { step: null }, { exitCode: null }]) {
+    for (const report of [
+      { step: "deploy" }, { step: "reload" }, { step: "verify" }, { step: null },
+      ...[null, 0, 128, 137, 255, 3221225477].map(exitCode => ({ exitCode })),
+    ]) {
       await sweep();
       const job = (await jobs()).at(-1);
       await agentReports(job, report);
@@ -331,6 +372,22 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     await endedHoursAgo(retry, 24 * 30);
     await sweep();
     await newestJob(3);
+  });
+
+  it("continues a failed renewal after an unapproved CI request expires", async () => {
+    await sweep();
+    const first = await newestJob(1);
+    await agentReports(first, { exitCode: 127 });
+    await endedHoursAgo(first, 30);
+    await pool.query("UPDATE workspaces SET certops_require_approval_always=TRUE WHERE id=$1", [workspaceId]);
+    const request = await ciRenews();
+    assert.equal(request.status, "pending_approval");
+    await pool.query("UPDATE operator_action_requests SET approval_expires_at=NOW()-INTERVAL '1 minute' WHERE job_id=$1", [request.id]);
+    assert.equal(await transaction((client) => endLapsedWindows(client, workspaceId)), 1);
+    await sweep();
+    const next = await newestJob(3);
+    assert.equal(next.idempotency_key, first.idempotency_key + ":retry:1");
+    assert.equal(next.status, "pending_approval", "retries still honor the workspace approval setting");
   });
 
   it("restarts the current delay when a CI renewal fails during a series", async () => {
@@ -432,6 +489,33 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     await endedHoursAgo(held, 24 * 30);
     await sweep();
     await newestJob(2);
+  });
+
+  it("finds a due retry beyond a full page of earlier incomplete profiles", async () => {
+    await sweep();
+    const failed = await newestJob(1);
+    await agentReports(failed);
+    await endedHoursAgo(failed, 3);
+    const { rows: [incomplete] } = await pool.query(
+      `INSERT INTO certificate_profiles(workspace_id,name,status,source,source_ref,renew_before_days,key_mode,public_metadata,created_by)
+       VALUES($1,'incomplete','active','manual',$2,30,'agent-local','{}',$3) RETURNING id`,
+      [workspaceId, hex(4), userId],
+    );
+    const blocked = await pool.query(
+      `INSERT INTO managed_certificates(workspace_id,source,source_ref,fingerprint_sha256,name,common_name,
+           subject_alt_names,not_after,key_mode,profile_id,status)
+       SELECT $1,'agent_filesystem','blocked-'||i,repeat(md5(i::text),2),'blocked','blocked.example.test',
+              ARRAY['blocked.example.test'],NOW()+INTERVAL '2 days','agent-local',$2,'active'
+         FROM generate_series(1,201) i RETURNING id`, [workspaceId, incomplete.id],
+    );
+    try {
+      const result = await runRenewalSchedulerSweep({ dbPool: pool, env: { ...process.env, CERTOPS_ENABLED: "true" } });
+      assert.deepEqual(result.errors, []);
+      assert.ok(result.skippedIncompleteProfile >= 201, JSON.stringify(result));
+      assert.equal((await newestJob(2)).idempotency_key, failed.idempotency_key + ":retry:1");
+    } finally {
+      await pool.query("DELETE FROM managed_certificates WHERE id=ANY($1::uuid[])", [blocked.rows.map(row => row.id)]);
+    }
   });
 
   it("creates one retry when two schedulers run together", async () => {

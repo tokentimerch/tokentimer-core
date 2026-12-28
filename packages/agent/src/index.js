@@ -133,7 +133,9 @@ const {
   resolveJobIssuerKind,
   assertIssuanceOutcome,
   createAcmeIssuer,
+  webrootRefusal,
 } = require("./issuers");
+const { HTTP01_CAPABILITY, findChallengeProblem, hasUsableWebroot, selectWebroot } = require("./acme/http01-job");
 const { createAdcsWindowsIisExecutors } = require("./adcs-windows-iis");
 const { executeAdcsPreflight } = require("./issuers/adcs-preflight");
 const {
@@ -157,7 +159,7 @@ const {
 } = require("./job-journal");
 const { reloadService } = require("./reload");
 const {
-  resolveCheckServername,
+  resolveCheckSite,
   verifyDeployedCertificate,
   computeCertificateFingerprint,
   describeDeployedCertificate,
@@ -485,8 +487,8 @@ const AGENT_CANDIDATE_CAPABILITIES = Object.freeze(
         "adcs-store-proof-only-v1",
       ]
     : AGENT_TRUST_STORE_PREREQUISITES.candidate
-      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1"]
-      : ["evidence-claim-binding-v1", "job-log-stream-v1"],
+      ? ["evidence-claim-binding-v1", "job-log-stream-v1", "trust-anchor-deploy-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1", HTTP01_CAPABILITY] : [])]
+      : ["evidence-claim-binding-v1", "job-log-stream-v1", ...(process.platform === "linux" ? ["certbot-account-evidence-v1", "issuer-acme-revocation-v1", HTTP01_CAPABILITY] : [])],
 );
 
 /**
@@ -533,13 +535,15 @@ function agentLogStreamEnabled(env = process.env) {
  * job-log-stream-v1 follows the same rule for TT_AGENT_LOG_STREAM=off: the
  * agent must not advertise a stream it will refuse to open, or the control
  * plane opens a pending stream that later looks abandoned.
+ *
+ * acme-http01-webroot-v1 also needs a webroot that this host allows.
  */
-function resolveDeclaredCapabilities(requireSignedAgentId, env = process.env) {
-  const base = agentLogStreamEnabled(env)
-    ? AGENT_DECLARED_CAPABILITIES
-    : AGENT_DECLARED_CAPABILITIES.filter(
-      (capability) => capability !== JOB_LOG_STREAM_CAPABILITY,
-    );
+function resolveDeclaredCapabilities(requireSignedAgentId, env = process.env, { webrootConfigured = false } = {}) {
+  const base = AGENT_DECLARED_CAPABILITIES.filter(
+    (capability) =>
+      (capability !== JOB_LOG_STREAM_CAPABILITY || agentLogStreamEnabled(env)) &&
+      (capability !== HTTP01_CAPABILITY || webrootConfigured),
+  );
   return requireSignedAgentId
     ? Object.freeze([...base, AGENT_ID_BINDING_CAPABILITY])
     : Object.freeze([...base]);
@@ -561,20 +565,21 @@ const OBSERVE_ONLY_CLAIM_ACTIONS = Object.freeze([]);
  */
 function resolveClaimSupportedActions(executionContext) {
   if (executionContext !== null && executionContext !== undefined && executionContext.enabled === true) {
-    const actions = AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")
-      ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, "adcs-installation-proof"])
-      : EXECUTABLE_JOB_ACTIONS;
     const { deploymentDestinationRegistry: destinations } = executionContext;
     const canExecuteDestination = destinations?.hasWriters &&
       executionContext.execution?.dryRun === false &&
       destinations.hasProtectedState(executionContext.deploymentDestinationStateDir);
-    if (!destinations?.hasValidators && !destinations?.hasObservers && !canExecuteDestination) return actions;
-    return Object.freeze([
-      ...actions,
-      ...(destinations.hasValidators ? [VALIDATE_DEPLOYMENT_DESTINATION] : []),
-      ...(canExecuteDestination ? [EXECUTE_DEPLOYMENT_DESTINATION] : []),
-      ...(destinations.hasObservers ? [OBSERVE_DEPLOYMENT_DESTINATION] : []),
-    ]);
+    const qualifiedActions = [];
+    if (AGENT_DECLARED_CAPABILITIES.includes("adcs-store-proof-only-v1")) {
+      qualifiedActions.push("adcs-installation-proof");
+    }
+    if (process.platform === "linux" && AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      qualifiedActions.push("revoke-from-issuer", "verify-issuer-revocation");
+    }
+    if (destinations?.hasValidators) qualifiedActions.push(VALIDATE_DEPLOYMENT_DESTINATION);
+    if (canExecuteDestination) qualifiedActions.push(EXECUTE_DEPLOYMENT_DESTINATION);
+    if (destinations?.hasObservers) qualifiedActions.push(OBSERVE_DEPLOYMENT_DESTINATION);
+    return qualifiedActions.length ? Object.freeze([...EXECUTABLE_JOB_ACTIONS, ...qualifiedActions]) : EXECUTABLE_JOB_ACTIONS;
   }
   return OBSERVE_ONLY_CLAIM_ACTIONS;
 }
@@ -1686,6 +1691,18 @@ function completedJobLeaseLossOutcome(job, outcome, heartbeatAbort) {
       outcome.deploymentDestinationExecutionReceipt?.outcome?.state === "confirmed") {
     return { status: "orphaned_unknown_effect", errorMessage: "destination_execution_unknown_effect" };
   }
+  // A finished revocation keeps its known result, because the CA may already
+  // have been reached. Without a known result, the effect is unknown.
+  if (job?.action === "revoke-from-issuer") {
+    return outcome?.issuerRevocationResult ? outcome : {
+      status: "orphaned_unknown_effect",
+      issuerRevocationResult: { outcome: "outcome_unknown" },
+      errorMessage: "Issuer revocation outcome is unknown after lease loss; reconciliation is required",
+    };
+  }
+  if (job?.action === "verify-issuer-revocation") {
+    return { status: "failed", errorMessage: "issuer revocation check lost its lease; no request was sent" };
+  }
   if (outcome?.status === "succeeded" && job?.target?.type === "windows-cert-store" &&
       ["renew", "continue-enrollment"].includes(job?.action)) {
     return { status: "orphaned_unknown_effect", keyRotated: null,
@@ -2229,8 +2246,9 @@ async function handleSignedJob({
         attemptId,
         claimId,
         nonce,
-        status: acceptLease.abort.status,
+        status: job.action === "verify-issuer-revocation" ? "failed" : acceptLease.abort.status,
         errorMessage: acceptLease.abort.errorMessage,
+        ...(job.action === "revoke-from-issuer" ? { issuerRevocationResult: { outcome: "refused" } } : {}),
       },
       log,
     });
@@ -2296,7 +2314,7 @@ async function handleSignedJob({
         log,
         jobLog: jobLogSession?.logger,
       }));
-      if (executionContext.observedAdmission?.aborted && outcome?.status !== "awaiting_issuer") {
+      if (executionContext.observedAdmission?.aborted && outcome?.status !== "awaiting_issuer" && !outcome?.issuerRevocationResult) {
         outcome = observationInterrupted();
       }
       const heartbeatAbort = leaseHeartbeat.getAbort();
@@ -2369,6 +2387,9 @@ async function handleSignedJob({
         // Only trust-anchor jobs produce this; omitted (not null) for every
         // other job family so their result bodies stay byte-identical.
         ...(outcome.trustResult ? { trustResult: outcome.trustResult } : {}),
+        ...(outcome.fileAcmeIssuanceReceipt ? { fileAcmeIssuanceReceipt: outcome.fileAcmeIssuanceReceipt } : {}),
+        ...(outcome.issuerRevocationResult ? { issuerRevocationResult: outcome.issuerRevocationResult } : {}),
+        ...(outcome.issuerRevocationStatus ? { issuerRevocationStatus: outcome.issuerRevocationStatus } : {}),
         ...(outcome.publicationReceipt ? { publicationReceipt: outcome.publicationReceipt,
           publicationCertificatePem: outcome.publicationCertificatePem } : {}),
         ...(outcome.deploymentReceipt ? { deploymentReceipt: outcome.deploymentReceipt } : {}),
@@ -2566,6 +2587,16 @@ async function executeJob({
 }) {
   const { execution } = executionContext;
   const action = job.action;
+  const challengeProblem = findChallengeProblem(job, {
+    qualified: AGENT_DECLARED_CAPABILITIES.includes(HTTP01_CAPABILITY),
+  });
+  if (challengeProblem) return { status: "blocked", errorMessage: challengeProblem };
+  if (job.certbotAccount && !AGENT_DECLARED_CAPABILITIES.includes("certbot-account-evidence-v1")) {
+    return { status: "blocked", errorMessage: "certbot account evidence is not qualified in this build" };
+  }
+  if (job.certbotAccount && (action !== "renew" || (job.issuerKind || "acme") !== "acme" || (job.acmeKind || "certbot") !== "certbot" || job.keyMode === "os-store-managed")) {
+    return { status: "blocked", errorMessage: "certbot account requires Linux file ACME renewal" };
+  }
   if (executionContext.observedAdmission &&
       (!OBSERVED_STORE_ACTIONS.has(action) ||
         (action !== "noop" && action !== "adcs-preflight" && job?.target?.type !== "windows-cert-store"))) {
@@ -2672,6 +2703,44 @@ async function executeJob({
     };
   }
 
+  if (action === "revoke-from-issuer") {
+    if (process.platform !== "linux" || !AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      return { status: "blocked", errorMessage: "issuer revocation is not qualified in this build", issuerRevocationResult: { outcome: "refused" } };
+    }
+    const snapshot = job.payload?.issuerRevocation;
+    if (jobMode !== "real" || execution.dryRun !== false || !claimId || job.claimId !== claimId || job.jobId !== jobId || !snapshot || snapshot.workspaceId !== job.workspaceId || snapshot.agentId !== job.agentId || !stateDir) {
+      return { status: "blocked", errorMessage: "issuer revocation execution prerequisites unavailable", issuerRevocationResult: { outcome: "refused" } };
+    }
+    const assertClaim = async () => {
+      if (signal?.aborted) throw new Error("claim unavailable");
+      const gate = await renewJobLeaseOrAbort({ ...leaseOpts, required: true });
+      if (!gate || gate.ok === false || signal?.aborted) throw new Error("claim unavailable");
+    };
+    const { executeIssuerRevocation, reportIssuerRevocation } = require("./revocation/issuer-execution");
+    const result = await executeIssuerRevocation({ snapshot, jobId, claimId, stateDir, mappings: executionContext.issuerRevocationMappings, observedRevocation: executionContext.observedRevocation, policyEngine, assertClaim, signal });
+    return reportIssuerRevocation(result);
+  }
+
+  if (action === "verify-issuer-revocation") {
+    // Read-only: no account, journal or helper. Any failure leaves no status.
+    if (process.platform !== "linux" || !AGENT_DECLARED_CAPABILITIES.includes("issuer-acme-revocation-v1")) {
+      return { status: "failed", errorMessage: "issuer revocation check is not qualified in this build" };
+    }
+    if (!claimId || job.claimId !== claimId || job.jobId !== jobId) {
+      return { status: "failed", errorMessage: "issuer revocation check prerequisites unavailable" };
+    }
+    const { verifyIssuerRevocation } = require("./revocation/issuer-verification");
+    try {
+      return await verifyIssuerRevocation({
+        identity: { workspaceId: job.workspaceId, agentId: job.agentId },
+        check: job.payload?.issuerRevocationCheck,
+        observedRevocation: executionContext.observedRevocation,
+      });
+    } catch (_) {
+      return { status: "failed", errorMessage: "issuer revocation check could not run" };
+    }
+  }
+
   if (action === "deploy" && typeof job.certificatePem !== "string") {
     // Base-payload deviation: deploy needs certificate bytes from the control
     // plane and the base payload has no such field (awaiting the deploy
@@ -2732,7 +2801,9 @@ async function executeJob({
       return {status:"succeeded",reconciliationReceipt:{schemaVersion:1,workspaceId:job.workspaceId,
         originalJobId:scope.originalJobId,groupId:scope.intent.groupId,
         bindingId:observed.bindingId,materialVersionId:scope.intent.materialVersionId,generation:observed.generation,
-        fingerprintSha256:observed.fingerprintSha256,proofKind:scope.intent.preparationOnly===true?"staged":"deployed",observedAt:new Date().toISOString()}};
+        fingerprintSha256:observed.fingerprintSha256,
+        proofKind:observed.installed === false ? "absent" : scope.intent.preparationOnly === true ? "staged" : "deployed",
+        observedAt:new Date().toISOString()}};
     }catch(error){return {status:"blocked",errorMessage:/^material_[a-z_]+$/.test(error.code||"")?error.code:"material_reconciliation_failed"};}
   }
 
@@ -2897,6 +2968,7 @@ async function executeJob({
       action,
       client: claimBoundClient,
       policyEngine,
+      executionContext,
       observedAt,
     });
   }
@@ -3039,6 +3111,7 @@ async function executeDryRunPlan({
   action,
   client,
   policyEngine,
+  executionContext,
   observedAt,
 }) {
   const plannedSteps = {
@@ -3191,6 +3264,19 @@ async function executeDryRunPlan({
           errorMessage: boundErrorMessage(zoneVerdict.detail),
         };
       }
+    }
+    if (job.challengeType !== undefined && preflightIssues.length === 0) {
+      const sansResolved = resolveJobSans(job);
+      const http01 = sansResolved?.error
+        ? { ok: false, detail: sansResolved.error }
+        : selectWebroot({
+            job,
+            domains: sansResolved?.sans ?? [job.target.reference],
+            acmeKind: SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot",
+            policyEngine,
+            executionContext,
+          });
+      if (http01 && !http01.ok) return { ...resultForUnissuedOutcome(webrootRefusal(http01, jobId)), keyRotated: null };
     }
   }
 
@@ -3368,6 +3454,14 @@ async function executeRenewJob({
     }
   }
 
+  const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
+  const http01 = selectWebroot({ job, domains, acmeKind, policyEngine, executionContext });
+  if (http01 && !http01.ok) {
+    const refusal = webrootRefusal(http01, jobId);
+    await reportIssuanceEvidence(client, jobId, refusal);
+    return resultForUnissuedOutcome(refusal);
+  }
+
   if (typeof job.commandRef !== "string" || job.commandRef.length === 0) {
     return {
       status: "failed",
@@ -3413,14 +3507,28 @@ async function executeRenewJob({
     }
   }
 
-  const acmeKind = SUPPORTED_ACME_KINDS.includes(job.acmeKind) ? job.acmeKind : "certbot";
+  let certbotAccount = null;
+  if (job.certbotAccount) {
+    try {
+      certbotAccount = require("./issuers/certbot-account").resolveAccount({ job, mappings: executionContext.issuerRevocationMappings, stateDir: path.dirname(execution.keysDir), policyEngine });
+    } catch (_) {
+      return { status: "blocked", errorMessage: "certbot account policy unavailable" };
+    }
+  } else if (AGENT_DECLARED_CAPABILITIES.includes("certbot-account-evidence-v1")) {
+    certbotAccount = require("./issuers/certbot-account").mappedAccount({
+      job, mappings: executionContext.issuerRevocationMappings, stateDir: path.dirname(execution.keysDir), policyEngine,
+      onUnusable: () => emitLog(log, `job ${jobId}: no usable Certbot account is mapped to this certificate; renewal continues without account evidence`),
+    });
+  }
   const issuer = createAcmeIssuer({
     acmeKind,
     signal,
     argv: commandVerdict.argv,
     caEndpoint: job.caEndpoint,
     preferredChain: resolveJobPreferredChain(job),
+    certbotAccountId: certbotAccount?.accountId,
     eabCredentials,
+    http01: http01 && { webroot: http01.webroot, protectedPaths: http01.protectedPaths },
     // ACME account/state nests under the agent config/state dir. keysDir
     // defaults to <configDir>/keys, so its parent is that state dir.
     stateDir: path.dirname(execution.keysDir),
@@ -3568,7 +3676,13 @@ async function executeRenewJob({
   if (tail.status !== "succeeded") {
     discardStagedKeyReportingResidue({ keyPath, stagedKeyPath, log, jobId });
   }
-  return { ...tail, keyRotated };
+  const fileAcmeIssuanceReceipt = tail.status === "succeeded" && certbotAccount
+    ? require("./issuers/certbot-account").receiptFor({ account: certbotAccount, certificatePem, operationId: jobId })
+    : null;
+  if (tail.status === "succeeded" && certbotAccount && !fileAcmeIssuanceReceipt) {
+    emitLog(log, `job ${jobId}: Certbot account evidence unavailable after issuance`);
+  }
+  return { ...tail, keyRotated, ...(fileAcmeIssuanceReceipt ? { fileAcmeIssuanceReceipt } : {}) };
 }
 
 /**
@@ -6516,9 +6630,46 @@ async function runDeployReloadVerify({
 
   // Verify step: always fingerprint the deployed PEM; probe the live
   // endpoint only when the job provides a host (job.verifyHost).
+  async function failVerification(message, summary, fingerprintSha256) {
+    await reportStepEvidence(client, jobId, [
+      buildEvidenceItem({
+        eventType: "validation.failed",
+        observedAt: new Date().toISOString(),
+        fingerprintSha256,
+        summary,
+        metadata: [{ name: "step", value: "verify" }],
+      }),
+    ]);
+    const failedOutcome = {
+      status: "failed",
+      errorMessage: boundErrorMessage("verify step failed: " + message),
+      deployResult,
+    };
+    if (retainBackups === true) return failedOutcome;
+    const rollback = await rollbackAfterFailedTail({
+      job,
+      jobId,
+      policyEngine,
+      client,
+      deployResult,
+      failedStep: "verify",
+      log,
+    });
+    return { ...withRollbackNote(failedOutcome, rollback), deployResult };
+  }
+
   emitInfo(`job ${jobId}: verifying deployed certificate at ${certPath}`);
-  const deployedPem = fs.readFileSync(certPath, "utf8");
-  const fingerprint = computeCertificateFingerprint(deployedPem);
+  let deployedPem;
+  let fingerprint;
+  try {
+    deployedPem = fs.readFileSync(certPath, "utf8");
+    fingerprint = computeCertificateFingerprint(deployedPem);
+  } catch {
+    return failVerification(
+      "could not read a valid certificate from the deployed file",
+      `Deployed certificate verification failed for job ${jobId}: the deployed file is missing, unreadable or invalid.`,
+    );
+  }
   let verifySummary = `Verified deployed certificate fingerprint for job ${jobId}.`;
   if (typeof job.verifyHost === "string" && job.verifyHost.length > 0) {
     // Authorization gate: verifyHost/verifyPort are job-controlled and
@@ -6556,46 +6707,36 @@ async function runDeployReloadVerify({
       return { ...withRollbackNote(failedOutcome, rollback), deployResult };
     }
 
-    const servername = resolveCheckServername({
+    const { servername, inferred } = resolveCheckSite({
       certificatePem: deployedPem,
       host: job.verifyHost,
       reference: job?.target?.reference,
     });
-    const probe = await verifyDeployedCertificateWithRetry({
+    const probeOptions = {
       host: job.verifyHost,
       port: typeof job.verifyPort === "number" ? job.verifyPort : undefined,
-      servername,
+      servername: servername ?? null,
       expectedFingerprintSha256: fingerprint,
-    });
+    };
+    let probe = await verifyDeployedCertificateWithRetry(probeOptions);
+    // A guessed name can select a different site. Only a fingerprint mismatch
+    // permits one check of the same destination's default certificate.
+    const checkDefault = inferred && servername && !probe.verified && Boolean(probe.actualFingerprintSha256);
+    if (checkDefault) {
+      emitInfo(`job ${jobId}: inferred name ${servername} returned a different certificate, checking the default site`);
+      probe = await verifyDeployedCertificate({ ...probeOptions, servername: null });
+    }
     if (probe.verified !== true) {
-      await reportStepEvidence(client, jobId, [
-        buildEvidenceItem({
-          eventType: "validation.failed",
-          observedAt: new Date().toISOString(),
-          fingerprintSha256: fingerprint,
-          summary: `Live endpoint verification failed for job ${jobId}: the served certificate does not match the deployed one.`,
-          metadata: [{ name: "step", value: "verify" }],
-        }),
-      ]);
-      const failedOutcome = {
-        status: "failed",
-        errorMessage: boundErrorMessage(
-          "verify step failed: live endpoint does not serve the deployed certificate" +
-            (servername ? ` for ${servername}` : ""),
-        ),
-        deployResult,
-      };
-      if (retainBackups === true) return failedOutcome;
-      const rollback = await rollbackAfterFailedTail({
-        job,
-        jobId,
-        policyEngine,
-        client,
-        deployResult,
-        failedStep: "verify",
-        log,
-      });
-      return { ...withRollbackNote(failedOutcome, rollback), deployResult };
+      // Report the bounded category without echoing arbitrary TLS library or peer text.
+      const cause = checkDefault ? "default site: " + probe.reason : probe.reason;
+      const message = probe.actualFingerprintSha256
+        ? "live endpoint does not serve the deployed certificate"
+        : "could not verify the live endpoint";
+      return failVerification(
+        message + (servername ? ` for ${servername}` : "") + ` (${cause})`,
+        `Live endpoint verification failed for job ${jobId}: ${cause}.`,
+        fingerprint,
+      );
     }
     verifySummary = `Verified deployed certificate fingerprint for job ${jobId} against live endpoint.`;
   }
@@ -7407,7 +7548,9 @@ async function registerIfNeeded({
     nodeVersion: process.version,
     declaredTargetSelectors: config.declaredTargetSelectors,
     declaredCommandProfileNames: config.declaredCommandProfileNames,
-    declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId),
+    declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId, env, {
+      webrootConfigured: hasUsableWebroot(config),
+    }),
     registrationId,
     supportedDnsProviders: listConfiguredDnsProviderIds(config.dnsProviders),
   }), config.protocolVersion);
@@ -7535,6 +7678,9 @@ function buildExecutionContext({
     clockEstimator,
     pinnedSigningKey: config.pinnedSigningKey,
     acmeAccounts: config.acmeAccounts || null,
+    acmeWebroots: config.acmeWebroots || null,
+    issuerRevocationMappings: config.issuerRevocationMappings || null,
+    observedRevocation: config.observedRevocation || null,
     materialStores: config.materialStores || null,
     materialBindings: config.materialBindings || null,
     deploymentDestinationRegistry: registerDeploymentDestinations(deploymentDestinations, {
@@ -7795,7 +7941,9 @@ async function runAgent(_argv, {
         // plane honours by clearing the stored set; resolveDeclaredCapabilities
         // never returns an empty set, only the base set or the base set plus
         // agent-id-binding-v1.
-        declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId),
+        declaredCapabilities: resolveDeclaredCapabilities(config.requireSignedAgentId, process.env, {
+          webrootConfigured: hasUsableWebroot(config),
+        }),
         // Observe-only processes never claim jobs; publish both profile additions
         // and explicit removals here so their declarations cannot remain stale.
         ...(Array.isArray(config.declaredCommandProfileNames)

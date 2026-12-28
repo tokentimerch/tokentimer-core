@@ -3,7 +3,9 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { requireOperatorConnection } = require("../../apps/api/middleware/operator-connection-auth");
-const { READ_TOOL_BY_ROUTE, recordSuccessfulRead } = require("../../apps/api/services/operator/activity");
+const { pool } = require("../../apps/api/db/database");
+const { logger } = require("../../apps/api/utils/logger");
+const { READ_TOOL_BY_ROUTE, recordRead, recordSuccessfulRead } = require("../../apps/api/services/operator/activity");
 const catalog = require("../../packages/contracts/mcp/mcp-tool-catalog.json");
 
 const CREDENTIAL = `ttopc_${"0123456789abcdef"}_${"a".repeat(64)}`;
@@ -22,6 +24,37 @@ function response(statusCode = 200) {
 }
 
 describe("operator read activity", () => {
+  for (const late of ["client", "error"]) {
+    it(`bounds the pool wait and handles a late ${late} without running a query`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const pending = Promise.withResolvers();
+      const errors = [];
+      const release = t.mock.fn();
+      const query = t.mock.fn();
+      t.mock.method(pool, "connect", () => pending.promise);
+      t.mock.method(logger, "error", (message, fields) => errors.push({ message, fields }));
+
+      const result = recordRead({ operator: { connectionId: "id" }, route: "/api/v1/operator/whoami" });
+      t.mock.timers.tick(250);
+      const completed = await Promise.race([
+        result.then(() => true),
+        new Promise((resolve) => setImmediate(resolve, false)),
+      ]);
+      assert.equal(completed, true, "the read should finish when the pool deadline expires");
+      assert.deepEqual(errors, [{
+        message: "Operator activity audit write failed",
+        fields: { action: "OPERATOR_READ_ACTIVITY", code: "AUDIT_POOL_TIMEOUT" },
+      }]);
+
+      if (late === "client") pending.resolve({ release, query });
+      else pending.reject(new Error("pool connection failed"));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(query.mock.callCount(), 0);
+      assert.equal(release.mock.callCount(), late === "client" ? 1 : 0);
+      assert.equal(errors.length, 1);
+    });
+  }
+
   it("names every implemented read route after its catalog tool", () => {
     const template = (route) => route.replace(/^GET /, "").replace(/\{(\w+)\}/g, ":$1").split("?")[0];
     const expected = catalog.tools

@@ -93,8 +93,13 @@ Upgrade (preserves `/opt/tokentimer-agent/state`):
 Rollback:
 
 1. Keep the previous tarball + `.sha256` from the last known-good release.
-2. Re-run install from that tarball (same flags).
-3. If the new unit misbehaves before you can reinstall, `systemctl stop
+2. Before rolling back to a version older than 0.24.0, remove any custom
+   memory limit. Re-run the current installer with your original options and
+   `--memory-max default`. Otherwise the old service keeps the limit and may
+   restart the whole agent if a child process exceeds it.
+3. Reinstall from the previous tarball with the same options. Omit
+   `--memory-max` on versions older than 0.24.0.
+4. If the new unit misbehaves before you can reinstall, `systemctl stop
    tokentimer-agent` and restore the previous app tree only if you retained a
    backup; the installer itself removes `app.previous.$$` after a successful
    swap, so retain release tarballs as the rollback source of truth.

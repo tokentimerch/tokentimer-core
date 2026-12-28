@@ -31,6 +31,7 @@ const { validateValidationTimeoutSeconds } = require("../issuers/adcs-validation
 const { normalizeRuleConstraints } = require("../issuers/adcs-enrollment-rules");
 const { normalizePropagationConfig } = require("../dns/propagate.js");
 const { validateObservedRevocation } = require("../revocation/config.js");
+const { validateAcmeWebroots } = require("../acme/http01-webroot.js");
 const {
   applyRestrictivePermissions,
   assertRestrictivePermissions,
@@ -991,6 +992,7 @@ function validateExecutionObject(execution, configDir) {
  *   pinnedSigningKey: {signingKeyId: string, publicKeyPem: string}|null,
  *   dnsProviders: object|null,
  *   acmeAccounts: object|null,
+ *   acmeWebroots: object|null,
  *   dnsPropagation: object,
  *   adcs: {enrollmentRules: Array<{caConfig: string, template: string, operatorAttested?: boolean}>},
  * }}
@@ -1037,6 +1039,38 @@ function validateAdcsObject(value) {
       return normalized;
     }),
   };
+}
+
+function validateIssuerRevocationMappings(mappings, configPath, stat, platform = process.platform, uid = process.geteuid?.()) {
+  function fail(message) {
+    throw new Error(`tokentimer-agent: issuerRevocationMappings in ${configPath} ${message}`);
+  }
+  if (platform !== "linux") fail("is supported only on Linux. Remove this setting on other platforms");
+  if (!stat.isFile() || stat.isSymbolicLink()) fail("requires a regular file without symbolic links");
+  if (stat.uid !== uid) fail("requires the agent user to own the file");
+  if (stat.mode & 0o077) fail("requires private permissions (chmod 600)");
+  if (!Array.isArray(mappings) || mappings.length > 100) fail("must be an array of up to 100 entries");
+  const fields = ["workspaceId", "registrationId", "agentId", "accountId", "accountUri", "directoryUrl", "approvedOrigin", "accountDirectory"];
+  for (const [index, entry] of mappings.entries()) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(`entry ${index + 1} must be an object`);
+    const missing = fields.find(key => typeof entry[key] !== "string" || !entry[key].trim());
+    if (missing) fail(`entry ${index + 1} requires a nonempty ${missing}`);
+    if (Object.keys(entry).some(key => !fields.includes(key))) fail(`entry ${index + 1} contains an unexpected field`);
+    let directory, account;
+    try {
+      directory = new URL(entry.directoryUrl);
+      account = new URL(entry.accountUri);
+    } catch {
+      fail(`entry ${index + 1} requires valid directoryUrl and accountUri URLs`);
+    }
+    if ([directory, account].some(url => url.protocol !== "https:" || url.username || url.password || url.hash || url.origin !== entry.approvedOrigin)) {
+      fail(`entry ${index + 1} requires HTTPS URLs with the same approvedOrigin and no credentials or fragment`);
+    }
+    if (!/^[a-f0-9]{32}$/.test(entry.accountId) || !path.posix.isAbsolute(entry.accountDirectory) || path.posix.basename(entry.accountDirectory) !== entry.accountId) {
+      fail(`entry ${index + 1} requires an absolute accountDirectory ending in the 32-character Certbot accountId`);
+    }
+  }
+  return mappings;
 }
 
 function loadAgentConfig({ configDir } = {}) {
@@ -1177,6 +1211,13 @@ function loadAgentConfig({ configDir } = {}) {
   // Opaque ACME account / EAB credential refs (ca.accountRef / ca.eabRef).
   // Paths only here; secrets stay in 0600 files via resolveAcmeAccountCredentials.
   const acmeAccounts = validateAcmeAccountsObject(fileConfig.acmeAccounts);
+  const acmeWebroots = validateAcmeWebroots(fileConfig.acmeWebroots);
+  let issuerRevocationMappings = null;
+  if (fileConfig.issuerRevocationMappings !== undefined) {
+    const configPath = path.join(resolvedDir, CONFIG_FILE_NAME);
+    const stat = fs.lstatSync(configPath);
+    issuerRevocationMappings = validateIssuerRevocationMappings(fileConfig.issuerRevocationMappings, configPath, stat);
+  }
 
   // DNS-01 propagation wait (authoritative + optional recursive polling).
   const dnsPropagation = normalizeDnsPropagationConfig(fileConfig.dnsPropagation);
@@ -1204,6 +1245,8 @@ function loadAgentConfig({ configDir } = {}) {
     pinnedSigningKey,
     dnsProviders,
     acmeAccounts,
+    acmeWebroots,
+    issuerRevocationMappings,
     materialStores: fileConfig.materialStores || null,
     materialBindings: fileConfig.materialBindings || null,
     dnsPropagation,
@@ -1765,6 +1808,7 @@ module.exports = {
   listConfiguredDnsProviderIds,
   readDnsCredentialsFile,
   validateAcmeAccountsObject,
+  validateIssuerRevocationMappings,
   resolveAcmeAccountCredentials,
   readCredential,
   writeCredential,

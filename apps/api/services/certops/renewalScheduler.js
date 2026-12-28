@@ -288,6 +288,7 @@ async function findCertificatesDueForRenewal({
   thresholdDays,
   adaptive = true,
   batchSize = DEFAULT_BATCH_SIZE,
+  after = null,
   terminalStatuses,
   workspaceId = null,
   issuerId = null,
@@ -295,6 +296,11 @@ async function findCertificatesDueForRenewal({
 } = {}) {
   const params = [String(thresholdDays),terminalStatuses,batchSize,AUTO_RENEW_DISABLED_PROFILE_STATUSES];
   let scope = "";
+  if (after) {
+    // Keep the database timestamp's microseconds across page boundaries.
+    params.push(after.renewal_cursor, after.id);
+    scope += ` AND (mc.not_after, mc.id) > ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+  }
   if (workspaceId != null) { params.push(workspaceId); scope += ` AND mc.workspace_id=$${params.length}`; }
   if (issuerId != null) { params.push(issuerId); scope += ` AND cp.issuer_id=$${params.length}`; }
   if (issuerIds != null) { params.push(issuerIds); scope += ` AND cp.issuer_id=ANY($${params.length}::uuid[])`; }
@@ -304,6 +310,7 @@ async function findCertificatesDueForRenewal({
             mc.common_name,
             mc.subject_alt_names,
             mc.not_after,
+            mc.not_after::text AS renewal_cursor,
             mc.key_mode,
             mc.deployed_agent_id,
             mc.source,
@@ -380,6 +387,18 @@ async function findCertificatesDueForRenewal({
     params,
   );
   return result.rows;
+}
+
+// Earlier certificates that cannot advance must not monopolize a sweep.
+// The set shrinks as jobs start, so an OFFSET would skip due certificates.
+async function* dueRenewalsInOrder(options) {
+  let after = null;
+  while (true) {
+    const page = await findCertificatesDueForRenewal({ ...options, after });
+    yield* page;
+    if (!page.length || page.length < options.batchSize) return;
+    after = page.at(-1);
+  }
 }
 
 /**
@@ -864,7 +883,7 @@ async function runRenewalSchedulerSweep({
     }
     summary.lockAcquired = true;
 
-    const dueCertificates = await findCertificatesDueForRenewal({
+    const dueCertificates = dueRenewalsInOrder({
       db: dbPool,
       thresholdDays,
       adaptive,
@@ -897,9 +916,12 @@ async function runRenewalSchedulerSweep({
       }
     }
 
-    summary.scanned = dueCertificates.length;
-
-    for (const certificate of dueCertificates) {
+    const preflightIssuers = new Map();
+    for await (const certificate of dueCertificates) {
+      summary.scanned += 1;
+      if (certificate.profile_issuer_kind === "adcs" && certificate.profile_issuer_id) {
+        preflightIssuers.set(`${certificate.workspace_id}:${certificate.profile_issuer_id}`, certificate);
+      }
       const capKey = caCapKey(
         certificate.workspace_id,
         certificateCaBucket(certificate),
@@ -921,10 +943,17 @@ async function runRenewalSchedulerSweep({
         if (created) {
           summary.created += 1;
           inFlightByCa.set(capKey, inFlight + 1);
+          if (summary.created >= batchSize) break;
         } else {
           summary.replayed += 1;
         }
       } catch (error) {
+        // A renewal requested after the due-list snapshot already reserves
+        // this certificate. Leave it in the queue without a failure event.
+        if (error?.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS") {
+          summary.replayed += 1;
+          continue;
+        }
         // Retirement may commit after the due-list snapshot. Job creation
         // rejects it; the sweep treats that operator decision as a skip.
         if (
@@ -995,7 +1024,7 @@ async function runRenewalSchedulerSweep({
       // whose last certificate was stopped, renewed or removed.
       try {
         await require("./adcsPreflightIncidents").reconcilePendingPreflightIncidents({
-          db: dbPool, env, certificates: dueCertificates,
+          db: dbPool, env, certificates: [...preflightIssuers.values()],
         });
       } catch (error) {
         summary.errors.push({ error: "AD CS preflight incident reconciliation failed" });

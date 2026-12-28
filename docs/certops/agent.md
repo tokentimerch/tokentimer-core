@@ -24,12 +24,13 @@ In **Jobs → Create manual job**, choose **No-op**, select **Simulation (dry ru
 
 ## Task guides
 
-- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, and the external HTTP-01 workflow.
+- [DNS and ACME](agent/dns-and-acme.md): provider credentials, zone routing, DNS-01, HTTP-01 through a web server directory on Linux, and the external HTTP-01 workflow.
 - [Microsoft AD CS](agent/adcs.md): domain-joined Windows enrollment from an enterprise CA. The agent contacts a CA only when a local enrollment rule names that CA and template. Linux and non-domain hosts do not enroll over DCOM. Use a domain-joined Windows agent, or an ACME gateway.
 - [Shared certificate distribution](vault-first-distribution.md): publish one version and verify file installation or live TLS on each consumer.
 - [Distribution extensions](distribution-extensions.md): OpenBao and Azure Key Vault Secrets, and the separate gate for Windows/IIS shared consumers.
 - [Verify the live certificate](verify-live-service.md): compare the actual served identity after installation or renewal.
 - [Windows configuration maintenance](windows-maintenance.md): preserve enrolled identity, protected state and private-CA trust.
+- [Check revocation](agent/configuration/trust.md#check-revocation) and approve OCSP and CRL addresses.
 - [Trust and signing-key rotation](agent/trust-and-key-rotation.md): CA distribution/revocation and signing-key changes.
 - [Operations](agent/operations.md): upgrades, troubleshooting, compatibility, and retirement.
 
@@ -54,7 +55,7 @@ For an API-created no-op smoke test, list `GET /api/v1/workspaces/{workspaceId}/
 <a id="encrypted-registration-recovery"></a>
 <a id="config-reference-configjson"></a>
 
-[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson)
+[Config directory](agent/configuration.md#config-directory) · [First registration](agent/configuration/state.md#first-run-registration) · [Registration recovery](agent/configuration/state.md#encrypted-registration-recovery) · [Configuration fields](agent/configuration.md#config-reference-configjson) · [Contact groups](agent/configuration.md#contact-groups-for-discovered-certificates)
 
 <a id="3-protocol"></a>
 <a id="protocol-validation-parity"></a>

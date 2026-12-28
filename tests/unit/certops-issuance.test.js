@@ -1337,7 +1337,7 @@ describe("migration 34 issue job operation", () => {
       .split(",")
       .map((entry) => entry.trim().replace(/^'|'$/g, ""));
     const operationsAsOfMigration34 = JOB_OPERATIONS.filter(
-      (operation) => !["continue-enrollment", "protocol_smoke", "deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "validate-deployment-destination", "execute-deployment-destination", "observe-deployment-destination"].includes(operation) && !isTrustAnchorOperation(operation),
+      (operation) => !["continue-enrollment", "protocol_smoke", "deploy-from-store", "cleanup-from-store", "reconcile-from-store", "adcs-preflight", "adcs-installation-proof", "validate-deployment-destination", "execute-deployment-destination", "observe-deployment-destination", "revoke-from-issuer", "verify-issuer-revocation"].includes(operation) && !isTrustAnchorOperation(operation),
     );
     assert.deepEqual([...values].sort(), [...operationsAsOfMigration34].sort());
   });

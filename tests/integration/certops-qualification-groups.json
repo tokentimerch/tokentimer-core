@@ -137,6 +137,7 @@
       "certops-inventory.test.js",
       "certops-inventory-import-helpers.test.js",
       "certops-agent-unmanaged-observations.test.js",
+      "certops-revocation-origins.test.js",
       "certops-iis-topology-ingestion-projection.test.js"
     ],
     "requiredTestsByFile": [
@@ -200,6 +201,10 @@
       {
         "file": "certops-agent-unmanaged-observations.test.js",
         "names": [
+          "updates the public label of a quota-retained observation without enrolling it",
+          "refreshes a retired certificate's generated label without restarting its management",
+          "refreshes only generated fields of the same asset after its certificate renews",
+          "preserves operator notes and assets that share their source or belong to a user",
           "retains a versioned topology attestation only on the current compatible IIS observation",
           "retains two locations and evidence without tokens or management, fences replays, and later enrolls the same identity",
           "retains unmanaged service bindings, blocks decommission, and preserves revoked lifecycle on rediscovery",
@@ -223,6 +228,29 @@
         "names": [
           "folds an old HTTP.sys location only while the newer IIS capture is attested",
           "adopts the observed SNI binding with the documented DNS selector"
+        ]
+      },
+      {
+        "file": "certops-revocation-origins.test.js",
+        "names": [
+          "follows origin discovery, approval, removal, and deactivation for managed certificates",
+          "follows origin discovery, approval, removal, and deactivation for unmanaged certificates",
+          "keeps a verified revocation and refreshes policy on a newer unverified good scan, quota 5",
+          "keeps a verified revocation and refreshes policy on a newer unverified good scan, quota 0",
+          "never exposes responder addresses through certificate reads or stored evidence",
+          "lists internal hosts with an underscore or a final dot",
+          "never offers an origin that the agent configuration refuses",
+          "keeps older agents, other workspaces, and agents that differ apart",
+          "never shows an approval that only a replaced certificate file remembers",
+          "keeps two workspaces apart when their agents share an identifier, later report in a slot row",
+          "keeps two workspaces apart when their agents share an identifier, later report in an instance",
+          "drops the approval of a replaced file when the allowlist keeps its size",
+          "drops the approvals of a certificate store that is no longer scanned",
+          "discards conflicting approvals from a silent source with an unchanged count, quota 5",
+          "discards conflicting approvals from a silent source with an unchanged count, quota 0",
+          "never describes a certificate with an approval from a past scan",
+          "separates addresses that are not known from no address",
+          "ignores hostile addresses without losing the observation"
         ]
       }
     ]
@@ -416,6 +444,8 @@
           "filters grouped inventory by Windows observation source",
           "keeps an active renewal profile representative when later discovery observes the same leaf",
           "matches only the owning identity when a certificate source rotates",
+          "tracks separately issued certificates while keeping their common organization label",
+          "uses the current public name for viewer search and keeps the past label searchable by managers",
           "searches every associated managed certificate's public properties",
           "transfers several tokens with managed certificate histories atomically",
           "refuses transfer during an active AD CS enrollment without moving any token",
@@ -433,6 +463,7 @@
         "names": [
           "exposes source and location history to a manager",
           "redacts sensitive source, key and deployment references from viewer list and detail",
+          "lists revocation responder addresses for managers only",
           "rejects every management/lifecycle write from viewers",
           "isolates reads and all writes from a different workspace even with forged body workspace IDs",
           "rejects key material on identity retirement, stop and re-add without echoing it",
@@ -750,6 +781,8 @@
           "observation fence: never deletes a token observed after the cleanup-driving scan started",
           "never touches legacy tokens with no provenance attribution",
           "narrows Vault cleanup to the scanned mount, sparing an unscanned mount",
+          "keeps all Vault items when the persisted scope predates current scanner evidence",
+          "narrows Vault cleanup to mount-relative path segments",
           "does not confuse a KV secret at a PKI-shaped path with an actual PKI certificate",
           "survives a rediscovery race: an older scan's cleanup must not delete a token a newer, concurrent scan just rediscovered"
         ]
@@ -763,7 +796,10 @@
           "rejects empty items when cleanup is present but disabled (no regression)",
           "Vault import route: accepts empty items + enabled cleanup with a valid scan_id and runs cleanup",
           "Vault import route: attributes a newly imported item to the scan that discovered it",
-          "Vault import route: rejects empty items with no cleanup requested (no regression)"
+          "skips cleanup after persisting the filtered Vault scope",
+          "skips cleanup after persisting the incomplete Vault scope",
+          "Vault import route: rejects empty items with no cleanup requested (no regression)",
+          "requires a matching Vault metadata scan for the general import route"
         ]
       }
     ]

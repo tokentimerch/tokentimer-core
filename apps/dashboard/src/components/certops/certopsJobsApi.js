@@ -34,6 +34,8 @@ export const CERTOPS_JOB_OPERATIONS = [
   'reconcile-from-store',
   'reload',
   'revoke',
+  'revoke-from-issuer',
+  'verify-issuer-revocation',
   'noop',
   'protocol_smoke',
   'distribute-trust',
@@ -221,6 +223,7 @@ export async function createJob(
     payload,
     idempotencyKey,
     requiresApproval,
+    soloConfirm,
     assignedAgentId,
     changeTicketReference,
     agentId,
@@ -236,6 +239,7 @@ export async function createJob(
   if (payload !== undefined) body.payload = payload;
   if (idempotencyKey !== undefined) body.idempotencyKey = idempotencyKey;
   if (requiresApproval !== undefined) body.requiresApproval = requiresApproval;
+  if (soloConfirm === true) body.soloConfirm = true;
   if (assignedAgentId !== undefined) body.assignedAgentId = assignedAgentId;
   if (changeTicketReference !== undefined)
     body.changeTicketReference = changeTicketReference;
