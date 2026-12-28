@@ -34,6 +34,19 @@ it("adds migrations 143 to 147 before or after 148 and 149", () => {
   }
 });
 
+it("keeps every job operation that an earlier migration allows", () => {
+  // A shorter list stops the upgrade of a database that already has such a job. 119 restored the last shortened list.
+  let allowed = [];
+  for (const { version, sql } of migrations.filter((migration) => migration.version >= 119)) {
+    for (const [, list] of sql.matchAll(/ADD CONSTRAINT certificate_jobs_operation_check\s+CHECK\s*\(\s*operation IN\s*\(([^)]+)\)/g)) {
+      const operations = list.split(",").map((value) => value.trim().replace(/^'|'$/g, ""));
+      assert.deepEqual(allowed.filter((operation) => !operations.includes(operation)), [], `migration ${version} removes a job operation`);
+      allowed = operations;
+    }
+  }
+  for (const operation of ["verify-issuer-revocation", "observe-deployment-destination"]) assert.ok(allowed.includes(operation));
+});
+
 it("registers every reserved migration and every SQL file after 129", () => {
   // Two migrations merged into one object keep only the last one, without an error.
   const { reservations } = require("../../apps/api/migrations/migration-reservations.cjs");
