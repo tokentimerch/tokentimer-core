@@ -1121,7 +1121,7 @@ export default function DashboardShell({
           display={{ base: 'flex', lg: 'none' }}
           align='center'
           justify='space-between'
-          gap={3}
+          gap={{ base: 2, sm: 3 }}
           h={DASHBOARD_SHELL_HEADER_HEIGHT}
           px={DASHBOARD_PAGE_GUTTER_X}
           py={2}
@@ -1130,7 +1130,7 @@ export default function DashboardShell({
           borderColor={borderColor}
           backdropFilter='blur(16px)'
         >
-          <Box flex='1' minW={0} pr={2}>
+          <Box flex='1' minW={0} pr={{ base: 0, sm: 2 }}>
             {pageTitle ? (
               <Heading
                 as='h1'
@@ -1139,8 +1139,10 @@ export default function DashboardShell({
                 fontFamily='Archivo, system-ui, sans-serif'
                 fontWeight='bold'
                 letterSpacing='-0.01em'
+                fontSize={{ base: 'sm', sm: 'xl' }}
                 lineHeight='short'
-                noOfLines={1}
+                noOfLines={{ base: 2, sm: 1 }}
+                title={pageTitle}
               >
                 {pageTitle}
               </Heading>
@@ -1156,7 +1158,7 @@ export default function DashboardShell({
                 rightIcon={<ChevronDown size={14} />}
                 h='34px'
                 minW='0'
-                maxW='148px'
+                maxW={{ base: '32vw', sm: '148px' }}
                 px={2}
                 bg={workspaceButtonBg}
                 border='1px solid'

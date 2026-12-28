@@ -48,7 +48,10 @@ vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsIsWorkspaceAdmin: isWorkspaceAdmin,
 }));
 
-vi.mock('react-hot-toast', () => ({ default: { error: toastError } }));
+vi.mock('../../src/utils/toast.js', () => ({
+  showError: toastError,
+  showSuccess: showSuccessMessage,
+}));
 
 beforeEach(() => {
   workspace.workspaceId = 'ws-1';
@@ -95,6 +98,45 @@ function monitorTree(props, session = null) {
     </ChakraProvider>
   );
 }
+
+it('keeps keyboard focus and ignores repeated clicks during a check', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus());
+  const check = await screen.findByRole('button', { name: 'Check now' });
+  check.closest('table').parentElement.scrollLeft = 170;
+  let respond;
+  postRequest.mockReturnValueOnce(
+    new Promise(resolve => {
+      respond = resolve;
+    })
+  );
+  check.focus();
+  fireEvent.click(check, { detail: 0 });
+  expect(check).toHaveAttribute('aria-busy', 'true');
+  expect(check).toHaveFocus();
+  fireEvent.click(check, { detail: 0 });
+  expect(postRequest).toHaveBeenCalledTimes(1);
+  respond({ data: { status: 'healthy', responseMs: 84 } });
+  await waitFor(() => expect(check).toHaveAttribute('aria-busy', 'false'));
+  expect(check).toHaveFocus();
+  expect(check.closest('table').parentElement.scrollLeft).toBe(170);
+});
+
+it('exposes the active endpoint sort and its direction to the keyboard', async () => {
+  breakpoint.mockReturnValue(true);
+  renderMonitor();
+  const sort = await screen.findByRole('button', { name: 'Sort by SSL' });
+  expect(
+    screen.getByRole('button', { name: 'Sort by Endpoint' }).closest('th')
+  ).toHaveAttribute('aria-sort', 'ascending');
+  sort.focus();
+  fireEvent.click(sort);
+  expect(sort.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+  fireEvent.click(sort);
+  expect(sort.closest('th')).toHaveAttribute('aria-sort', 'descending');
+  expect(sort).toHaveFocus();
+});
 
 function expectHealthVisible(visible) {
   for (const value of ['healthy', '145ms']) {

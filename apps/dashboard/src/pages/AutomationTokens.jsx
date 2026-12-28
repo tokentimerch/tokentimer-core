@@ -143,22 +143,29 @@ function WorkspaceTokens({ workspaceId }) {
 
   return (
     <VStack align='stretch' spacing={SETTINGS_SECTION_GAP}>
-      {error && <DashboardErrorAlert>{error}</DashboardErrorAlert>}
-      {(!tokens || needsReload) &&
-        (error ? (
-          <DashboardActionButton
-            alignSelf='start'
-            variant='outline'
-            onClick={() => {
-              setError('');
-              setAttempt(value => value + 1);
-            }}
-          >
-            {needsReload ? 'Refresh token list' : 'Retry'}
-          </DashboardActionButton>
-        ) : (
-          <DashboardState type='loading' title='Loading automation tokens…' />
-        ))}
+      {(error || !tokens || needsReload) && (
+        <DashboardPanel as='section' aria-label='Automation token status'>
+          {error ? (
+            <VStack align='stretch' spacing={3}>
+              <DashboardErrorAlert>{error}</DashboardErrorAlert>
+              {(!tokens || needsReload) && (
+                <DashboardActionButton
+                  alignSelf='start'
+                  variant='outline'
+                  onClick={() => {
+                    setError('');
+                    setAttempt(value => value + 1);
+                  }}
+                >
+                  {needsReload ? 'Refresh token list' : 'Retry'}
+                </DashboardActionButton>
+              )}
+            </VStack>
+          ) : (
+            <DashboardState type='loading' title='Loading automation tokens…' />
+          )}
+        </DashboardPanel>
+      )}
       {tokens && (
         <>
           <DashboardPanel>
@@ -178,6 +185,7 @@ function WorkspaceTokens({ workspaceId }) {
                 <Input
                   size='sm'
                   aria-label='Automation token secret'
+                  fontFamily='mono'
                   value={secret}
                   readOnly
                   onFocus={event => event.target.select()}
@@ -236,11 +244,16 @@ function WorkspaceTokens({ workspaceId }) {
                       ref={nameInput}
                       size='sm'
                       placeholder='e.g. Scheduled Vault scan'
+                      _placeholder={{ color: muted }}
                       value={name}
                       onChange={event => setName(event.target.value)}
                     />
                     <FormHelperText
-                      color={muted}
+                      color={
+                        name.length > 0 && invalidName
+                          ? 'dashboard.state.danger'
+                          : muted
+                      }
                       fontSize='xs'
                       aria-live='polite'
                     >
@@ -262,12 +275,13 @@ function WorkspaceTokens({ workspaceId }) {
                     />
                   </FormControl>
                 </SimpleGrid>
-                <VStack as='fieldset' align='start' spacing={2}>
+                <VStack as='fieldset' minW={0} align='start' spacing={2}>
                   <Text as='legend' fontSize='sm' fontWeight='medium' mb={2}>
                     Scopes
                   </Text>
                   {SCOPES.map(([id, label]) => (
                     <Checkbox
+                      size='sm'
                       key={id}
                       isChecked={scopes.includes(id)}
                       onChange={event => {
@@ -291,6 +305,7 @@ function WorkspaceTokens({ workspaceId }) {
                   )}
                 </VStack>
                 <Checkbox
+                  size='sm'
                   isChecked={track}
                   onChange={event => setTrack(event.target.checked)}
                 >
@@ -330,13 +345,30 @@ function WorkspaceTokens({ workspaceId }) {
                   pt={3}
                 >
                   <HStack wrap='wrap'>
-                    <Text fontWeight='medium' overflowWrap='anywhere'>
+                    <Text
+                      fontSize='sm'
+                      fontWeight='semibold'
+                      overflowWrap='anywhere'
+                    >
                       {token.name}
                     </Text>
-                    <Badge>{token.status}</Badge>
+                    <Badge
+                      colorScheme={
+                        token.status === 'active'
+                          ? 'green'
+                          : token.status === 'expired'
+                            ? 'orange'
+                            : 'gray'
+                      }
+                    >
+                      {token.status}
+                    </Badge>
                   </HStack>
                   <Text color={muted} fontSize='sm'>
-                    {token.token_prefix} · {token.scopes.join(', ')}
+                    <Text as='span' fontFamily='mono'>
+                      {token.token_prefix}
+                    </Text>{' '}
+                    · {token.scopes.join(', ')}
                   </Text>
                   <Text color={muted} fontSize='sm'>
                     Expires {formatDateTime(token.expires_at)}

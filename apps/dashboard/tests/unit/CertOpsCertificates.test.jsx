@@ -26,6 +26,7 @@ const {
   getCertificateMock,
   listCertOpsRenewalProfilesMock,
   showErrorMock,
+  showSuccessMock,
   listAgentJobLogMock,
   distributionGetMock,
 } = vi.hoisted(() => ({
@@ -42,6 +43,7 @@ const {
   getCertificateMock: vi.fn(),
   listCertOpsRenewalProfilesMock: vi.fn(),
   showErrorMock: vi.fn(),
+  showSuccessMock: vi.fn(),
   listAgentJobLogMock: vi.fn(),
   distributionGetMock: vi.fn(),
 }));
@@ -96,7 +98,7 @@ vi.mock('../../src/components/certops/certopsApi.js', async () => {
 
 vi.mock('../../src/utils/toast.js', () => ({
   showError: showErrorMock,
-  showSuccess: vi.fn(),
+  showSuccess: showSuccessMock,
 }));
 
 vi.mock('../../src/components/certops/certopsJobsApi.js', async () => {
@@ -180,6 +182,7 @@ beforeEach(() => {
   getCertificateMock.mockReset();
   listCertOpsRenewalProfilesMock.mockReset();
   showErrorMock.mockReset();
+  showSuccessMock.mockReset();
   listAgentJobLogMock.mockReset();
   listAgentJobLogMock.mockResolvedValue({
     items: [],
@@ -1280,7 +1283,7 @@ describe('CertOpsCertificates renewal setup and detach', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('defaults to an existing profile as a preset and submits its values', async () => {
+  async function submitPresetRenewal(status) {
     const refresh = vi.fn();
     useCertOpsCertificatesMock.mockReturnValue(
       certState({
@@ -1292,7 +1295,9 @@ describe('CertOpsCertificates renewal setup and detach', () => {
         refresh,
       })
     );
-    setUpCertificateRenewalMock.mockResolvedValue({ job: { id: 'job-1' } });
+    setUpCertificateRenewalMock.mockResolvedValue({
+      job: { id: 'job-1', status },
+    });
     listRenewalProfilesMock.mockResolvedValue({
       items: [
         {
@@ -1320,7 +1325,20 @@ describe('CertOpsCertificates renewal setup and detach', () => {
     expect(screen.queryByPlaceholderText('e.g. certbot-csr')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Renew and set up' }));
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  }
 
+  it('does not announce execution while renewal awaits approval', async () => {
+    await submitPresetRenewal('pending_approval');
+    expect(showSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it('defaults to an existing profile as a preset and submits its values', async () => {
+    await submitPresetRenewal('queued');
+    expect(showSuccessMock).toHaveBeenCalledWith(
+      'Renewing now',
+      expect.any(String)
+    );
     await vi.waitFor(() => {
       expect(setUpCertificateRenewalMock).toHaveBeenCalledWith(
         'ws-1',
@@ -1335,7 +1353,6 @@ describe('CertOpsCertificates renewal setup and detach', () => {
           },
         })
       );
-      expect(refresh).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByTestId('agent-shell-console')).toBeInTheDocument();
   });

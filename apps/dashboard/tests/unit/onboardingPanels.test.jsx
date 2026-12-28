@@ -190,6 +190,10 @@ describe('CopyBlock as a command block', () => {
     wrap(<CopyBlock label='Run' text='ls' />);
     const group = screen.getByRole('group', { name: 'Run (command)' });
     expect(group).toHaveAttribute('tabindex', '0');
+    expect(group.querySelector('pre')).toHaveTextContent('ls');
+    expect(group).toContainElement(
+      screen.getByRole('button', { name: 'Copy Run' })
+    );
   });
 
   it('still refuses anything that looks like a credential', () => {

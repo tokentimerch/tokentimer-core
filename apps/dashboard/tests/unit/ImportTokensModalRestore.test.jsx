@@ -713,8 +713,7 @@ describe('Entra identity selection and saved filters', () => {
           .getByText(
             integrationSubTab === 'manage' ? 'Sync filters' : 'Scan Filters'
           )
-          .compareDocumentPosition(filters) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+          .compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(
         screen.getByRole('checkbox', { name: 'Scan App Registrations' })
@@ -1157,12 +1156,9 @@ describe('ImportTokensModal docs panel', () => {
     expect(
       await screen.findByText(/Application.Read.All is the/)
     ).toBeInTheDocument();
-    fireEvent.change(
-      screen.getByPlaceholderText(
-        'Paste access token with Application.Read.All permission'
-      ),
-      { target: { value: 'synthetic-token' } }
-    );
+    fireEvent.change(screen.getByPlaceholderText('Paste access token'), {
+      target: { value: 'synthetic-token' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
     expect(await screen.findByText(/Incomplete scan:/)).toBeInTheDocument();
     fireEvent.click(

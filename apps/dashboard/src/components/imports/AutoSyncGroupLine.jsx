@@ -28,7 +28,7 @@ export default function AutoSyncGroupLine({
         <Button
           variant='link'
           size='sm'
-          colorScheme='blue'
+          color='dashboard.accent.navActive'
           onClick={() => setChanging(v => !v)}
         >
           {changing ? 'Done' : 'Change'}

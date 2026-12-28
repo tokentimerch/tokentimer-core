@@ -53,6 +53,9 @@ it('distinguishes an unrecorded rotation from an unknown or retained deadline', 
     </ChakraProvider>
   );
 
+  const preview = screen.getByRole('region', { name: 'Import preview' });
+  expect(preview).toHaveAttribute('tabindex', '0');
+  expect(preview).toContainElement(screen.getByRole('table'));
   const pending = screen.getByRole('row', { name: /New secret/ });
   const manual = screen.getByRole('row', { name: /Manual preview/ });
   expect(manual).toHaveTextContent('Manual date will be kept');

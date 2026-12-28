@@ -74,20 +74,31 @@ export function DashboardPanelHeader({
         ) : null}
         {children}
       </Box>
-      {action ? <Box flexShrink={0}>{action}</Box> : null}
+      {action ? (
+        <Box maxW='full' flexShrink={0}>
+          {action}
+        </Box>
+      ) : null}
     </HStack>
   );
 }
 
 export const DashboardActionButton = forwardRef(function DashboardActionButton(
-  { children, ...props },
+  { children, wrapLabel = false, ...props },
   ref
 ) {
   return (
     <Button
       ref={ref}
       size='sm'
-      h='36px'
+      h={wrapLabel ? 'auto' : '36px'}
+      {...(wrapLabel && {
+        minH: 9,
+        py: 2,
+        maxW: 'full',
+        whiteSpace: 'normal',
+        overflowWrap: 'anywhere',
+      })}
       px={4}
       borderRadius='md'
       fontSize='sm'
@@ -98,6 +109,57 @@ export const DashboardActionButton = forwardRef(function DashboardActionButton(
     </Button>
   );
 });
+
+export function DashboardSortButton({
+  label,
+  children,
+  direction,
+  onClick,
+  compact = false,
+}) {
+  const active = Boolean(direction);
+  const descending = direction === 'desc';
+  return (
+    <Button
+      variant='ghost'
+      size='xs'
+      px={1}
+      h={compact ? 'auto' : 6}
+      minH={6}
+      maxW={compact ? 'full' : undefined}
+      flexWrap={compact ? 'wrap' : 'nowrap'}
+      whiteSpace={compact ? 'normal' : 'nowrap'}
+      textAlign='left'
+      justifyContent='flex-start'
+      lineHeight='1'
+      fontFamily='inherit'
+      fontWeight='inherit'
+      color='inherit'
+      _hover={{
+        bg: 'dashboard.accent.interactiveSurface',
+        color: 'dashboard.accent.navActive',
+      }}
+      onClick={onClick}
+      aria-label={`Sort by ${label}`}
+    >
+      {children ?? label}
+      <Text
+        as='span'
+        minW={compact ? 0 : '30px'}
+        ml={compact ? 1 : 2}
+        fontSize='10px'
+        lineHeight='1'
+        textAlign='left'
+        color='dashboard.accent.navActive'
+        visibility={active ? 'visible' : 'hidden'}
+        display={compact && !active ? 'none' : 'inline-block'}
+        aria-hidden={!active}
+      >
+        {compact ? (descending ? '↓' : '↑') : descending ? 'Desc' : 'Asc'}
+      </Text>
+    </Button>
+  );
+}
 
 export function DashboardState({
   type = 'empty',

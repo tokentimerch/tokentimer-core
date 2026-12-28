@@ -269,6 +269,7 @@ export default function SsoProviders({ session, onLogout, onAccountClick }) {
             {enabledProviders.map(provider => (
               <DashboardActionButton
                 key={provider.slug}
+                wrapLabel
                 isLoading={selectingSlug === provider.slug}
                 isDisabled={!!selectingSlug}
                 onClick={() => selectProvider(provider.slug)}

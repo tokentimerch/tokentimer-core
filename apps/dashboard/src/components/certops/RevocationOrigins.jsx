@@ -97,6 +97,11 @@ function EndpointList({ endpoints, total }) {
         return (
           <Box
             as='li'
+            _notFirst={{
+              borderTop: '1px solid',
+              borderColor: 'dashboard.modal.border',
+              pt: 2,
+            }}
             key={`${endpoint.kind}-${endpoint.source}-${endpoint.url}`}
           >
             <HStack align='start' spacing={2} flexWrap='wrap'>
@@ -415,7 +420,13 @@ function AgentOrigins({ agent, showCertificate, truncated }) {
               Check revocation on this agent
             </FormLabel>
           </FormControl>
-          <Box role='group' aria-label='Addresses the agent may contact'>
+          <Box
+            role='group'
+            aria-label='Addresses the agent may contact'
+            borderTop='1px solid'
+            borderColor='dashboard.modal.border'
+            pt={3}
+          >
             <Text fontSize='sm' fontWeight='semibold'>
               Addresses the agent may contact
             </Text>
@@ -445,6 +456,8 @@ function AgentOrigins({ agent, showCertificate, truncated }) {
                   return (
                     <Checkbox
                       key={item.origin}
+                      minW={0}
+                      overflowWrap='anywhere'
                       alignItems='start'
                       isDisabled={incomplete}
                       isChecked={selected.includes(item.origin)}

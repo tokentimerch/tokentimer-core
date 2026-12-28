@@ -3291,6 +3291,7 @@ export default function CertOpsDistribution() {
               })}
               variant='outline'
               size='sm'
+              wrapLabel
             >
               Open first-distribution setup guide
             </DashboardActionButton>

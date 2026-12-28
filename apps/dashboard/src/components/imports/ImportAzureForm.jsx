@@ -385,7 +385,7 @@ const ImportAzureForm = React.forwardRef(function ImportAzureForm(
         </Box>
       ) : null}
       <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-        <Box minW='320px'>
+        <Box minW={{ base: 'full', sm: '320px' }}>
           <Text fontSize='sm' mb={1}>
             Key Vault URL
           </Text>

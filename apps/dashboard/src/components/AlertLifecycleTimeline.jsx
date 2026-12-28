@@ -633,9 +633,13 @@ export default function AlertLifecycleTimeline({
         </HStack>
       ) : error ? (
         <VStack align='start' spacing={2} role='alert'>
-          <Text fontSize='sm' color='red.400' wordBreak='break-word'>
+          <Box
+            fontSize='sm'
+            color='dashboard.state.danger'
+            overflowWrap='anywhere'
+          >
             {error}
-          </Text>
+          </Box>
           <Button size='xs' variant='outline' onClick={() => loadPage(0)}>
             Reload history
           </Button>

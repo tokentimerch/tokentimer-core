@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { useContext, useId } from 'react';
 import {
   Box,
   VStack,
@@ -28,7 +28,8 @@ export default function BulkIntegrationAssignment({
 }) {
   const panelBg = useColorModeValue('blue.50', 'blue.900');
   const inputBg = useColorModeValue('white', 'gray.800');
-  const helperTextColor = useColorModeValue('gray.600', 'gray.400');
+  const sectionId = useId();
+  const helperTextColor = 'dashboard.modal.subtleText';
   const embedded = useContext(EmbeddedImportContext);
   if (selectedCount === 0) return null;
 
@@ -48,10 +49,19 @@ export default function BulkIntegrationAssignment({
 
         <HStack spacing={3} flexWrap='wrap' align='flex-start'>
           <Box minW={0} flex='1 1 200px'>
-            <Text fontSize='xs' mb={1} fontWeight='medium'>
+            <Text
+              as='label'
+              htmlFor={sectionId}
+              display='block'
+              fontSize='xs'
+              mb={1}
+              fontWeight='medium'
+            >
               Section (optional)
             </Text>
             <Input
+              id={sectionId}
+              aria-describedby={`${sectionId}-help`}
               placeholder='e.g., production, AWS, team-api'
               value={section}
               onChange={e => onSectionChange(e.target.value)}
@@ -61,14 +71,19 @@ export default function BulkIntegrationAssignment({
               isInvalid={section.length > 120}
             />
             <Text
-              fontSize='2xs'
-              color={section.length > 108 ? 'orange.500' : 'gray.500'}
+              id={`${sectionId}-help`}
+              fontSize='xs'
+              color={
+                section.length > 108
+                  ? 'dashboard.callout.warningText'
+                  : helperTextColor
+              }
               mt={1}
               whiteSpace='pre-wrap'
             >
               {section.length > 108
                 ? `${section.length}/120 characters`
-                : 'Group tokens for better organization\nDefaults to the source of import, e.g; gitlab-pat'}
+                : 'Group tokens for better organization.\nDefaults to the import source, e.g. gitlab-pat.'}
             </Text>
           </Box>
 
@@ -83,12 +98,12 @@ export default function BulkIntegrationAssignment({
               helperText=''
               maxH='140px'
             />
-            <Text fontSize='2xs' color={helperTextColor} mt={1}>
+            <Text fontSize='xs' color={helperTextColor} mt={1}>
               Override alert recipients. Leave as workspace default when empty.
             </Text>
             {embedded ? (
               <Text
-                fontSize='2xs'
+                fontSize='xs'
                 color={helperTextColor}
                 mt={1}
                 data-testid='embedded-groups-note'

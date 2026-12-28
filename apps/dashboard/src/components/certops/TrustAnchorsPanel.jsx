@@ -672,9 +672,15 @@ export default function TrustAnchorsPanel({ focusTrustAnchorId } = {}) {
                 outlineOffset={isFocused ? '0' : undefined}
                 borderRadius='md'
               >
-                <HStack
+                <Box
+                  display='grid'
+                  gridTemplateColumns={{
+                    base: 'auto minmax(0, 1fr) auto',
+                    lg: 'auto minmax(0, 1fr) auto auto auto',
+                  }}
+                  alignItems='center'
+                  gap={2}
                   w='full'
-                  spacing={2}
                   px={2}
                   py={2}
                   borderRadius='md'
@@ -689,6 +695,7 @@ export default function TrustAnchorsPanel({ focusTrustAnchorId } = {}) {
                     )
                   }
                   onKeyDown={event => {
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
                       setExpandedId(current =>
@@ -703,12 +710,18 @@ export default function TrustAnchorsPanel({ focusTrustAnchorId } = {}) {
                     color={muted}
                     flexShrink={0}
                   />
-                  <Box minW={0} flex='1'>
-                    <Text fontSize='sm' fontWeight='semibold' noOfLines={1}>
+                  <Box minW={0} gridColumn={{ base: '2 / -1', lg: 'auto' }}>
+                    <Text
+                      fontSize='sm'
+                      fontWeight='semibold'
+                      noOfLines={1}
+                      title={anchor.name}
+                    >
                       {anchor.name}
                     </Text>
                     <HStack
                       spacing={2}
+                      flexWrap='wrap'
                       onClick={event => event.stopPropagation()}
                     >
                       <Text fontSize='xs' color={muted}>
@@ -724,13 +737,21 @@ export default function TrustAnchorsPanel({ focusTrustAnchorId } = {}) {
                       />
                     </HStack>
                   </Box>
-                  <AnchorStatusBadge status={anchor.status} />
-                  <Text fontSize='xs' color={muted} flexShrink={0}>
+                  <Box gridColumn={{ base: 2, lg: 'auto' }}>
+                    <AnchorStatusBadge status={anchor.status} />
+                  </Box>
+                  <Text
+                    fontSize='xs'
+                    color={muted}
+                    gridColumn={{ base: '2 / -1', lg: 'auto' }}
+                    overflowWrap='anywhere'
+                  >
                     {formatDateTime(anchor.createdAt)}
                   </Text>
                   {anchor.status === 'active' ? (
                     <Box
-                      flexShrink={0}
+                      gridColumn={{ base: 3, lg: 'auto' }}
+                      gridRow={{ base: 2, lg: 'auto' }}
                       onClick={event => event.stopPropagation()}
                     >
                       <Button
@@ -743,7 +764,7 @@ export default function TrustAnchorsPanel({ focusTrustAnchorId } = {}) {
                       </Button>
                     </Box>
                   ) : null}
-                </HStack>
+                </Box>
                 <Collapse in={isOpen} animateOpacity>
                   <Box mt={1} mb={2} ml={5} pl={3} py={2}>
                     {isOpen ? (
