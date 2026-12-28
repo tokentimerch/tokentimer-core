@@ -311,7 +311,7 @@ function getAuthenticationLabels({ action, metadata = {} }) {
 
 /** Keep full action names readable within fixed-width cells and mobile cards. */
 function AuditActionBadge({ event }) {
-  const label = event.action || '';
+  const label = String(event.action || '');
   const { method, transport } = getAuthenticationLabels(event);
   return (
     <Box minW={0}>
@@ -327,7 +327,11 @@ function AuditActionBadge({ event }) {
           textAlign='left'
           title={label}
         >
-          {label}
+          {label
+            .split('_')
+            .flatMap((part, index) =>
+              index ? ['_', <wbr key={index} />, part] : [part]
+            )}
         </Badge>
       </Tooltip>
       {method && (
@@ -3068,9 +3072,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                             <Tr key={ev.id} _hover={{ bg: panelHoverBg }}>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.time}
-                                whiteSpace='nowrap'
-                                textOverflow='ellipsis'
-                                overflow='hidden'
+                                whiteSpace='normal'
+                                overflowWrap='anywhere'
+                                sx={{ textWrap: 'balance' }}
                                 py={3}
                               >
                                 {formatDateTime(ev.occurred_at)}

@@ -327,9 +327,16 @@ describe('Dashboard page smoke tests', () => {
 
     await waitFor(() => expectTextPresent('Audit events'));
     await waitFor(() => expectTextPresent(longAction));
+    const timeCell = screen.getAllByRole('cell', { hidden: true })[0];
+    expect(timeCell).toHaveStyle({
+      whiteSpace: 'normal',
+      overflowWrap: 'anywhere',
+    });
+    expect(timeCell).not.toHaveStyle({ textOverflow: 'ellipsis' });
     for (const actionBadge of screen.getAllByText(longAction)) {
-      expect(actionBadge).toHaveTextContent(longAction);
       expect(actionBadge).toHaveAttribute('title', longAction);
+      expect(actionBadge.textContent).toBe(longAction);
+      expect(actionBadge.querySelectorAll('wbr')).toHaveLength(4);
       expect(actionBadge).toHaveStyle({
         maxWidth: '100%',
         whiteSpace: 'normal',
