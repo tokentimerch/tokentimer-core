@@ -475,12 +475,16 @@ export default function IssueStep({ ctx }) {
             >
               Check again
             </DashboardActionButton>
-            <DashboardActionButton variant='outline' onClick={askAgain}>
+            <DashboardActionButton
+              wrapLabel
+              variant='outline'
+              onClick={askAgain}
+            >
               I reviewed the job log, request again
             </DashboardActionButton>
           </>
         ) : priorOrder ? (
-          <DashboardActionButton variant='outline' onClick={askAgain}>
+          <DashboardActionButton wrapLabel variant='outline' onClick={askAgain}>
             I reviewed the job, request again
           </DashboardActionButton>
         ) : (

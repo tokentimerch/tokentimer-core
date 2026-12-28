@@ -432,9 +432,12 @@ describe('installer options after the agent registered', () => {
     const ctx = makeCtx('certops_automate', automate, registered);
     mount(AgentStep, ctx);
     expect(ctx.session.progress.certops.installerKey).toBeUndefined();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'I ran the command again' })
-    );
+    const confirm = screen.getByRole('button', {
+      name: 'I ran the command again',
+    });
+    // On a phone the label wraps instead of leaving its panel.
+    expect(confirm).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(ctx.session.progress.certops.installerKey).toBe(key)
     );

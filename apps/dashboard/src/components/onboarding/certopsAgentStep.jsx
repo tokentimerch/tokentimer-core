@@ -526,7 +526,7 @@ export function AgentStep({ ctx }) {
             </>
           ) : null}
           <VStack align='stretch' spacing={2} data-testid='controller-status'>
-            <HStack>
+            <HStack flexWrap='wrap'>
               <Text as='h3' fontSize='sm' fontWeight='semibold'>
                 Controller status
               </Text>
@@ -722,7 +722,7 @@ export function AgentStep({ ctx }) {
                 {os === 'windows' ? 5 : 3}
                 of this card.
               </Text>
-              <DashboardActionButton size='sm' onClick={confirmRerun}>
+              <DashboardActionButton wrapLabel size='sm' onClick={confirmRerun}>
                 I ran the command again
               </DashboardActionButton>
             </VStack>
