@@ -999,6 +999,7 @@ function AssetInventoryMobileCard({
             <Box pt={1} flex='0 0 auto'>
               {!isViewer && (
                 <Checkbox
+                  aria-label={`Select ${token.name}`}
                   isChecked={selectedIds.includes(token.id)}
                   onChange={() => onToggleSelect(token.id)}
                 />
@@ -1323,6 +1324,7 @@ export default function AssetInventoryTable({
                   {!isViewer && (
                     <Th w='42px'>
                       <Checkbox
+                        aria-label='Select all assets on this page'
                         isChecked={allOnPageSelected}
                         isIndeterminate={someOnPageSelected}
                         onChange={event => {
@@ -1365,6 +1367,7 @@ export default function AssetInventoryTable({
                     {!isViewer && (
                       <Td onClick={event => event.stopPropagation()}>
                         <Checkbox
+                          aria-label={`Select ${token.name}`}
                           isChecked={selectedIds.includes(token.id)}
                           onChange={() => onToggleSelect(token.id)}
                         />

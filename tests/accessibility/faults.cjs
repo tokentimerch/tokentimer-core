@@ -21,16 +21,19 @@ const faults = [
   },
   {
     id: "one-more-known-defect",
-    scenario: "inventory-manager",
+    scenario: "login",
     exitCode: 1,
-    expected: { list: "increased", rule: "label", element: "tbody" },
-    // The same defect as an accepted one, on one more row of the same table.
+    expected: {
+      list: "increased",
+      rule: "pointer-only-control",
+      element: "Forgot your password?",
+    },
     inject: (page) =>
       page.evaluate(() => {
-        const last = [...document.querySelectorAll("tbody tr")].at(-1);
-        const row = last.cloneNode(false);
-        row.append(last.querySelector("td").cloneNode(true));
-        last.after(row);
+        const reset = [...document.querySelectorAll("form a")].find(
+          (link) => link.textContent.trim() === "Forgot your password?",
+        );
+        reset.after(reset.cloneNode(true));
       }),
   },
   {
