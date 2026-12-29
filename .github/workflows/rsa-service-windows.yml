@@ -16,14 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Bind the test harness to the reviewed product
         shell: pwsh
         run: |
           $parent = 'b0ed10dc80504a12f89c184cc66c75921659e8a4'
+          $first = 'fc64ad07e5b7866b53a2d5e405d0953b29522622'
           $parents = git show --no-patch --format=%P HEAD
-          if ($LASTEXITCODE -or $parents -cne $parent -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected product revision' }
+          if ($LASTEXITCODE -or $parents -cne $first) { throw 'Unexpected first harness revision' }
+          $product = git show --no-patch --format=%P $first
+          if ($LASTEXITCODE -or $product -cne $parent -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected product revision' }
           $changed = @(git diff --no-renames --name-only $parent HEAD)
           $expected = @('.github/workflows/rsa-service-windows.yml','scripts/rsa-service/lab.mjs','scripts/rsa-service/native.ps1')
           if ($LASTEXITCODE -or $changed.Count -ne 3 -or (Compare-Object $expected $changed -CaseSensitive)) { throw 'Unexpected harness files' }

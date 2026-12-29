@@ -61,6 +61,24 @@ const common = {
   generation: 1,
 };
 const state = { agent: null, beats: 0, claims: 0, leases: 0, terminal: null, pending: null };
+function issuerStores(publication, caFile, tokenFile) {
+  // The guide validates paths for a Linux issuer. Map only its local files
+  // to the temporary Windows fixture after building the issuer's policy.
+  const configs = materialConfigs({
+    setup,
+    address,
+    workspaceId,
+    groupId,
+    issuerAgentId: issuer,
+    caFile: "/etc/tokentimer/vault-ca.pem",
+    ...publishedCertificateInput({ zone: "lab.test" }, { publication }),
+  });
+  assert(configs.ok);
+  const stores = configs.issuer.materialStores;
+  stores.customer.caFile = caFile;
+  stores.customer.tokenFile = tokenFile;
+  return stores;
+}
 function guide(wireAgentId, publication, caFile) {
   const given = publishedCertificateInput({ names: ["earlier.lab.test"], zone: "lab.test" }, { publication });
   const win = windowsStoreConfig({ setup, workspaceId, ...given, address, caFile, wireAgentId, binding });
@@ -171,6 +189,14 @@ async function handle(req, res) {
   }
 }
 async function check() {
+  const caFile = "C:\\Program Files\\Test\\vault-ca.pem";
+  const tokenFile = "C:\\Program Files\\Test\\issuer-token";
+  const stores = issuerStores({ names, keyAlgorithm: "rsa" }, caFile, tokenFile);
+  assert.equal(stores.customer.caFile, caFile);
+  assert.equal(stores.customer.tokenFile, tokenFile);
+  assert.equal(stores.customer.groups[groupId].keyAlgorithm, "rsa");
+  assert.deepEqual(stores.customer.groups[groupId].sans, names);
+  createVaultStore(stores, { ...ids, materialStoreRef: "customer" });
   const config = guide("win-test", { names, keyAlgorithm: "rsa" }, "C:\\Test\\ca.pem");
   assert.throws(() => guide("win-test", { names, keyAlgorithm: "ec" }, "C:\\Test\\ca.pem"));
   const job = order("win-test", { providerVersion: 1, fingerprintSha256: hex(32) });
@@ -367,7 +393,6 @@ async function installed() {
         "failed to start",
         "interrupted upgrade recovery failed",
         "Unexpected service or runtime",
-        "Unexpected service or runtime",
         "Node runtime path",
         "Runner contains an agent",
         "Unexpected Windows key custody",
@@ -445,25 +470,18 @@ async function installed() {
     };
     const intent = { ...ids, materialStoreRef: "customer" };
     phase = "publish via Vault KV v2";
-    const configs = materialConfigs({
-      setup,
-      address,
-      workspaceId,
-      groupId,
-      issuerAgentId: issuer,
-      caFile,
-      ...publishedCertificateInput({ zone: "lab.test" }, { publication }),
-    });
-    assert(configs.ok);
-    const store = configs.issuer.materialStores.customer;
-    store.tokenFile = p("issuer-token");
+    const stores = issuerStores(publication, caFile, p("issuer-token"));
+    const store = stores.customer;
+    phase = "issuer credentials";
     fs.writeFileSync(store.tokenFile, tokens.issuer, { flag: "wx" });
     applyRestrictivePermissions(store.tokenFile);
-    const client = createVaultStore(configs.issuer.materialStores, intent);
+    phase = "Vault publication";
+    const client = createVaultStore(stores, intent);
     const published = await client.publish(bundle);
     assert.equal(published.providerVersion, 1);
     assert.equal(published.fingerprintSha256, leaf);
     assert.deepEqual(await client.publish(bundle), published);
+    phase = "consumer write denial";
     await vaultCall(
       "secret/data/" + store.groups[groupId].prefix + "/bundles/" + id(),
       { data: { probe: "forbidden" } },
@@ -578,6 +596,7 @@ else if (process.argv[2] === "--installed") {
     await installed();
   } catch (error) {
     console.error("Qualification failed:", phase, error.code || error.name, {
+      sourceLine: error.stack?.match(/lab\.mjs:(\d+):/)?.[1],
       registered: !!state.agent,
       heartbeats: state.beats,
       claims: state.claims,
