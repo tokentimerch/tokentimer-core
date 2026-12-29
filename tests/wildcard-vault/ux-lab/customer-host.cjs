@@ -17,6 +17,7 @@ const operatorObserver = ca.operatorCa
   ? require("./azure-operator-review/openbao-operator-observer.cjs").observe({ root, packageRoot: () => build })
   : null;
 const packageMode = process.env.TT_UX_PACKAGE_ACCEPTANCE === "1";
+const rsaService = process.env.TT_UX_RSA_SERVICE === "1";
 assert.ok(!ca.operatorCa || packageMode, "Owned operator CA requires an exact package run");
 const source = "/repo/packages/agent";
 const agents = new Map();
@@ -261,9 +262,9 @@ function store(workspaceId, groupId, wireId, issuer, name) {
       groups: {
         [groupId]: {
           workspaceId,
-          prefix: (packageMode ? "tokentimer/" : "") + workspaceId + "/" + groupId,
+          prefix: (packageMode || rsaService ? "tokentimer/" : "") + workspaceId + "/" + groupId,
           sans: certificateSans,
-          keyAlgorithm: "ec",
+          keyAlgorithm: rsaService ? "rsa" : "ec",
           ...(issuer
             ? {
                 issuerAgentId: wireId,
@@ -288,7 +289,7 @@ async function rotateMaterialToken(name, workspaceId, groupId) {
   if (acceptance) return acceptance.rotate(name, workspaceId, groupId);
   const policy="qualification-"+name+"-"+crypto.randomUUID();
   const capabilities=name.includes("issuer") ? ["create","read"] : ["read"];
-  await vaultApi("/sys/policies/acl/"+policy,"PUT",{policy:`path "secret/data/${workspaceId}/${groupId}/bundles/*" { capabilities = ${JSON.stringify(capabilities)} }`});
+  await vaultApi("/sys/policies/acl/"+policy,"PUT",{policy:`path "secret/data/${rsaService ? "tokentimer/" : ""}${workspaceId}/${groupId}/bundles/*" { capabilities = ${JSON.stringify(capabilities)} }`});
   const issued=await vaultApi("/auth/token/create","POST",{policies:[policy],no_default_policy:true,ttl:"2h"});
   const history = "/lab/" + name + "/credential-history";
   fs.mkdirSync(history, { recursive: true, mode: 0o700 });
@@ -610,6 +611,9 @@ async function main() {
     fs.copyFileSync(ca.transportCa, "/usr/local/share/ca-certificates/tt-owned-acme.crt");
     run("update-ca-certificates", []);
     run("setcap", ["cap_ipc_lock=+ep", "/usr/local/bin/vault"]);
+  } else if (rsaService) {
+    // Run exactly the issuer capabilities present in this checkout.
+    build = source;
   } else {
   // Disposable artifact only. The repository/shipped capability files are read-only.
   if (!fs.existsSync(build))
@@ -663,7 +667,7 @@ async function main() {
     .createServer(tls, (req, res) =>
       forward(req, res, "vault", 8200, { vault: true }),
     )
-    .listen(18200, "127.0.0.1");
+    .listen(18200, rsaService ? "0.0.0.0" : "127.0.0.1");
   if (nativeOpenBao) https.createServer(tls, nativeOpenBao.forward).listen(18201, "0.0.0.0");
   if (!ca.operatorCa)
     http.createServer((req, res) => forward(req, res, "challtestsrv", 8055))

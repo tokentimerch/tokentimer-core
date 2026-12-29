@@ -329,7 +329,8 @@ async function setup() {
     haproxy: crypto.randomUUID(),
   };
   save();
-  for (const name of ["issuer", "nginx", "haproxy"]) {
+  const rsaService = process.env.TT_UX_RSA_SERVICE === "1";
+  for (const name of rsaService ? ["issuer"] : ["issuer", "nginx", "haproxy"]) {
     if (state.agents[name]) continue;
     const boot = await owner.request(
       api() + "/agent-bootstrap-tokens",
@@ -377,7 +378,8 @@ async function setup() {
     }
   }
   check(
-    "normal admin bootstrap, email invitation/verification and three enrolled agents",
+    rsaService ? "owner and independent approver registered, issuer enrolled" :
+      "normal admin bootstrap, email invitation/verification and three enrolled agents",
   );
 }
 async function preparePublication() {
@@ -389,8 +391,8 @@ async function preparePublication() {
       commandRef: "certbot",
       dnsProvider: ca.dnsProvider,
       dnsZone: "wildcard.test",
-      keyAlgorithm: "ecdsa",
-      keySize: 256,
+      keyAlgorithm: process.env.TT_UX_RSA_SERVICE === "1" ? "rsa" : "ecdsa",
+      keySize: process.env.TT_UX_RSA_SERVICE === "1" ? 2048 : 256,
       keyRotation: true,
       publicationDestination: {
         type: state.materialProvider,

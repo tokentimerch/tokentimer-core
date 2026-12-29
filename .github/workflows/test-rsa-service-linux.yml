@@ -1,0 +1,75 @@
+name: Test RSA distribution to an installed Linux service
+on:
+  push:
+    branches: [test/rsa-service-linux-024]
+permissions:
+  contents: read
+
+jobs:
+  install-rsa:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/test/rsa-service-linux-024'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      TT_UX_RSA_SERVICE: '1'
+      TT_UX_CORE_COMMIT: ${{ github.sha }}
+      TT_UX_PROJECT: tt-rsa-${{ github.run_id }}-${{ github.run_attempt }}
+      TT_UX_API_IMAGE: tt-rsa-api:${{ github.sha }}
+      TT_UX_WORKER_IMAGE: tt-rsa-worker:${{ github.sha }}
+      TT_UX_CUSTOMER_IMAGE: tt-rsa-issuer:${{ github.sha }}
+      TT_UX_KV_IMAGE: hashicorp/vault:1.21.4
+      CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build only local fixtures from the reviewed candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = b0ed10dc80504a12f89c184cc66c75921659e8a4
+          git diff --exit-code HEAD^ HEAD -- packages apps deploy
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(cat /proc/1/comm)" = systemd
+          echo "TT_WILDCARD_UX_OUTPUT=$RUNNER_TEMP/tt-rsa-lab" >> "$GITHUB_ENV"
+          docker build -t "$TT_UX_API_IMAGE" -f deploy/compose/Dockerfile.api .
+          docker build -t "$TT_UX_WORKER_IMAGE" -f deploy/compose/Dockerfile.worker .
+          docker build -t "$TT_UX_CUSTOMER_IMAGE" -f tests/wildcard-vault/Dockerfile.fixture .
+      - name: Start local API, worker, PostgreSQL, Pebble DNS challenge and Vault
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$TT_WILDCARD_UX_OUTPUT"
+          cat > "$RUNNER_TEMP/rsa-lab.yml" <<'YAML'
+          services:
+            customers:
+              environment:
+                TT_UX_RSA_SERVICE: '1'
+              ports:
+                - "127.0.0.1:58443:18443"
+                - "127.0.0.1:58200:18200"
+          YAML
+          dc=(docker compose -p "$TT_UX_PROJECT" -f tests/wildcard-vault/ux-lab/compose.yaml -f "$RUNNER_TEMP/rsa-lab.yml" --profile worker)
+          test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$TT_UX_PROJECT")"
+          "${dc[@]}" up -d
+          "${dc[@]}" cp pebble:/test/certs/pebble.minica.pem "$TT_WILDCARD_UX_OUTPUT/pebble-ca.pem"
+      - name: Approve issuance and installation, then verify the enrolled consumer
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" TT_UX_PROJECT="$TT_UX_PROJECT" TT_UX_RSA_SERVICE=1 \
+            TT_UX_CORE_COMMIT="$TT_UX_CORE_COMMIT" TT_WILDCARD_UX_OUTPUT="$TT_WILDCARD_UX_OUTPUT" \
+            CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST="$CERTOPS_LINUX_SYSTEMD_DISPOSABLE_HOST" \
+            "$(command -v node)" tests/wildcard-vault/ux-lab/rsa-service.cjs
+      - name: Stop this run's isolated lab
+        if: always()
+        run: |
+          set -euo pipefail
+          if test -f "$RUNNER_TEMP/rsa-lab.yml"; then
+            docker compose -p "$TT_UX_PROJECT" -f tests/wildcard-vault/ux-lab/compose.yaml -f "$RUNNER_TEMP/rsa-lab.yml" --profile worker stop
+          fi
