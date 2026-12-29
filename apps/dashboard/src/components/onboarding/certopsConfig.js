@@ -339,11 +339,16 @@ export const REGISTRATION_NOTES = [
   'The installer creates every --write-path directory and hands it to the agent user (mode 0750). Files you place there yourself must belong to that user too, or the agent cannot replace them.',
 ];
 
-// --write-path only applies to the Linux service sandbox. The Windows
-// installer takes the flag for parity but does not use it.
+// Published generic releases without a signed inventory use the verification
+// instructions from their own tag. Keep the version tied to the agent package.
+const usesTaggedWindowsGuide = version =>
+  ['0.21.0', '0.21.1', '0.22.0', '0.23.0'].includes(version);
+
 export const WINDOWS_REGISTRATION_NOTES = [
   `On the server, download the files of TokenTimer ${AGENT_PACKAGE_VERSION} into a new folder.`,
-  'Check them with verify-agent.ps1. It extracts the package, which contains scripts\\install-agent.ps1, only if every check passes.',
+  usesTaggedWindowsGuide(AGENT_PACKAGE_VERSION)
+    ? 'Follow the Windows guide for this release to verify and extract the package before running scripts\\install-agent.ps1.'
+    : 'Verify and extract the package with verify-agent.ps1 before running scripts\\install-agent.ps1.',
   'Run the install command below. Add --dry-run first to see what it will change.',
   'The installer asks for the bootstrap token with a hidden prompt: paste the token there. Do not put it on the command line.',
 ];
@@ -355,14 +360,19 @@ export function registrationNotesFor(os) {
 export function buildWindowsPackageLinks(version = AGENT_PACKAGE_VERSION) {
   const archive = `tokentimer-agent-${version}.tgz`;
   const inventory = `tokentimer-agent-${version}.inventory.json`;
-  return [
-    ['Verification script', 'verify-agent.ps1'],
+  const files = [
     ['Agent archive', archive],
     ['SHA-256 checksum', `${archive}.sha256`],
     ['Windows signature receipt', 'windows-authenticode.json'],
-    ['File inventory', inventory],
-    ['Inventory signature', `${inventory}.p7`],
-  ].map(([label, file]) => ({
+  ];
+  if (!usesTaggedWindowsGuide(version)) {
+    files.unshift(['Verification script', 'verify-agent.ps1']);
+    files.push(
+      ['File inventory', inventory],
+      ['Inventory signature', `${inventory}.p7`]
+    );
+  }
+  return files.map(([label, file]) => ({
     label,
     file,
     url: `${AGENT_RELEASE_BASE}/v${version}/${file}`,
@@ -375,14 +385,31 @@ export function buildWindowsPackageLinks(version = AGENT_PACKAGE_VERSION) {
  */
 export function buildWindowsPackageSteps(version = AGENT_PACKAGE_VERSION) {
   const files = buildWindowsPackageLinks(version).map(({ file }) => file);
+  const download = [
+    `$release = '${AGENT_RELEASE_BASE}/v${version}'`,
+    '$files = @(',
+    files.map(file => `  '${file}'`).join('\n'),
+    ')',
+    'foreach ($file in $files) { Invoke-WebRequest "$release/$file" -OutFile $file -UseBasicParsing -ErrorAction Stop }',
+  ].join('\n');
+  if (usesTaggedWindowsGuide(version)) {
+    const archive = `tokentimer-agent-${version}.tgz`;
+    const guide = version.startsWith('0.21.')
+      ? 'install-windows.md'
+      : 'windows/verify-archive.md';
+    return {
+      download,
+      checksum: [
+        `$expected = ((Get-Content -LiteralPath '.\\${archive}.sha256' -Raw -ErrorAction Stop).Trim() -split '\\s+')[0]`,
+        `$actual = (Get-FileHash -LiteralPath '.\\${archive}' -Algorithm SHA256 -ErrorAction Stop).Hash`,
+        "if ($actual -ne $expected) { throw 'Checksum mismatch' }",
+      ].join('\n'),
+      guide: `https://github.com/tokentimerch/tokentimer-core/blob/v${version}/docs/certops/agent/${guide}`,
+      folder: `$env:ProgramFiles\\TokenTimerAgentPackage-${version}`,
+    };
+  }
   return {
-    download: [
-      `$release = '${AGENT_RELEASE_BASE}/v${version}'`,
-      '$files = @(',
-      files.map(file => `  '${file}'`).join('\n'),
-      ')',
-      'foreach ($file in $files) { Invoke-WebRequest "$release/$file" -OutFile $file -UseBasicParsing }',
-    ].join('\n'),
+    download,
     checkSigner:
       'Get-AuthenticodeSignature .\\verify-agent.ps1 | Format-List Status, SignerCertificate',
     checkPackage: `.\\verify-agent.ps1 -Version ${version}`,
@@ -396,7 +423,15 @@ export function buildWindowsPackageSteps(version = AGENT_PACKAGE_VERSION) {
  */
 export function buildPackageCommand(os, version = AGENT_PACKAGE_VERSION) {
   if (os === 'windows') {
-    return Object.values(buildWindowsPackageSteps(version)).join('\n');
+    const steps = buildWindowsPackageSteps(version);
+    if (steps.guide) {
+      return [
+        steps.download,
+        steps.checksum,
+        `# Follow ${steps.guide} using ${steps.folder} before installing.`,
+      ].join('\n');
+    }
+    return Object.values(steps).join('\n');
   }
   return [
     `VERSION="${version}"`,
