@@ -578,7 +578,7 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
           {modalImport ? (
             <DashboardActionButton
               as={RouterLink}
-              to='/alert-preferences'
+              to='/workspace-preferences'
               variant='outline'
             >
               Alert Preferences
