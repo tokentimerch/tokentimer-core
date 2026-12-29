@@ -58,8 +58,11 @@ describe("acmeWebroots configuration", () => {
     ["an unknown field", { site: { path: "/var/www", domains: ["example.com"], follow: true } }],
     ["a relative path", { site: { path: "var/www", domains: ["example.com"] } }],
     ["the filesystem root", { site: { path: "/", domains: ["example.com"] } }],
+    ["the system configuration directory", { site: { path: "/etc", domains: ["example.com"] } }],
     ["a parent segment", { site: { path: "/var/www/../lib", domains: ["example.com"] } }],
     ["a trailing slash", { site: { path: "/var/www/", domains: ["example.com"] } }],
+    ["a space in the path", { site: { path: "/var/www/my site", domains: ["example.com"] } }],
+    ["an unsupported punctuation mark", { site: { path: "/var/www/a,b", domains: ["example.com"] } }],
     ["a shell character", { site: { path: "/var/www;id", domains: ["example.com"] } }],
     ["no domains", { site: { path: "/var/www", domains: [] } }],
     ["a wildcard domain", { site: { path: "/var/www", domains: ["*.example.com"] } }],
@@ -134,6 +137,13 @@ describe("Certbot HTTP-01 failures", () => {
     "\nCertbot failed to authenticate some domains (authenticator: webroot). " +
     "The Certificate Authority reported these problems:\n" +
     `  Domain: example.com\n  Type:   ${type}\n  Detail: ${detail}\n\nHint: The Certificate Authority failed\n`;
+
+  it("reads the Identifier label from newer Certbot versions", () => {
+    const stdout = caOutput("connection", "connect failed").replace("Domain:", "Identifier:");
+    const result = classifyCertbotHttp01Failure({ stdout });
+    assertRefused(result, HTTP01_CODES.PORT80_UNREACHABLE, undefined);
+    assert.match(result.detail, /example\.com: .*connect failed$/);
+  });
 
   for (const [type, code] of [
     ["connection", HTTP01_CODES.PORT80_UNREACHABLE],

@@ -209,17 +209,19 @@ that file exists), `createCertificateJob` defaults `assignedAgentId` from the
 certificate's discovering agent for `agent_filesystem`-sourced
 `managed_certificates` rows
 (`resolveManagedCertificateJobDefaults`, reading
-`public_metadata.controllerObservation.agentId`). An explicit
-`assignedAgentId` from the caller always wins, which is the supported
-re-homing/hand-off path.
+`public_metadata.controllerObservation.agentId`). For HTTP-01 renewal, the
+webroot belongs to the deployment host. Omitting `assignedAgentId` selects
+that host. Naming a different agent or using a retired deployment returns
+409 `CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE`.
 
 Consequences:
 
 - A job pinned to an offline agent **waits at `pending`** rather than failing
   over to a healthy agent, since a different host is not a valid substitute.
   Check the fleet panel first when a job appears stuck.
-- Jobs pinned to a retired/rebuilt host never run. Pass an explicit
-  `assignedAgentId`, or let the replacement agent rediscover the certificate.
+- Jobs pinned to a retired host never run. For HTTP-01, discover the file on
+  the replacement host and set up renewal on its new record. For filesystem
+  DNS-01 renewals, an explicit `assignedAgentId` can select a replacement.
 - A job pinned to a live, non-retired agent that cannot currently claim it
   (a version/protocol compatibility block, or a declared-capability mismatch)
   also stays unclaimed. The Certificates inventory shows this as

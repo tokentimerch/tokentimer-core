@@ -83,7 +83,9 @@ certificate, and administrator access to the agent host.
 1. Open **Certificate Management**, then the **Certificates** tab. Open the
    certificate and find **Revocation check**.
 2. Select **Review addresses**. Each address shows its CA, whether it serves a
-   CRL or OCSP, and whether the agent may contact it.
+   CRL or OCSP, and whether the agent may contact it. If the list is partial
+   or the approval counts disagree, check `config.json` on the agent. Keep
+   existing approvals until **Refresh** shows a complete, consistent list.
 3. Select the addresses you recognize. This also turns on **Check revocation on
    this agent**. The console prepares the setting and the commands of the next
    steps for this agent.

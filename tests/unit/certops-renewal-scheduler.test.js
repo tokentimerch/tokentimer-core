@@ -910,6 +910,25 @@ describe("certops renewal scheduler", () => {
   });
 });
 
+it("warns when a retired agent stops a renewal, not for an observed certificate", async () => {
+  const code = "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE";
+  for (const [error, warned] of [[{ code }, false], [{ code, agentRetired: true }, true]]) {
+    const warnings = [];
+    const summary = await runRenewalSchedulerSweep({
+      dbPool: createSchedulerPool({ dueRows: [dueCertificate({ id: "cert-http01", workspace_id: "ws-1" })] }),
+      env: {},
+      logger: { warn: (...entry) => warnings.push(entry) },
+      jobCreator: async () => { throw Object.assign(new Error("refused"), error); },
+    });
+    assert.equal(summary.skippedNotAgentDeployable, 1);
+    assert.deepEqual(summary.errors, []);
+    assert.deepEqual(
+      warnings.filter(([event]) => event === "certops-renewal-scheduler-agent-retired"),
+      warned ? [["certops-renewal-scheduler-agent-retired", { certificateId: "cert-http01", workspaceId: "ws-1" }]] : [],
+    );
+  }
+});
+
 for (const code of ["CERTOPS_CERTIFICATE_RETIRED", "CERTOPS_CERTIFICATE_NOT_RENEWABLE"]) it('counts retirement at admission as a skip: '+code, async () => {
   const pool = createSchedulerPool({ dueRows: [dueCertificate()] });
   const summary = await runRenewalSchedulerSweep({ dbPool: pool, env: {}, jobCreator: async () => { throw Object.assign(new Error('retired after scan'), { code }); } });

@@ -238,8 +238,16 @@ async function withWebrootChallenge(
   run,
 ) {
   const lockDir = path.dirname(certbotConfigDir);
-  fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
-  const release = await acquireLock({ lockPath: path.join(lockDir, LOCK_FILE_NAME), signal, waitMs: lockWaitMs });
+  let release;
+  try {
+    fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+    release = await acquireLock({ lockPath: path.join(lockDir, LOCK_FILE_NAME), signal, waitMs: lockWaitMs });
+  } catch (err) {
+    // Only lock preparation proves Certbot never started. Preserve cancellation.
+    if (signal?.aborted || !err.syscall) throw err;
+    const code = HTTP01_CODES.STATE_LOCK_FAILED;
+    return { ok: false, code, detail: `${code}: cannot lock the Certbot state directory. Check write access and free space` };
+  }
   if (!release) {
     const code = HTTP01_CODES.CLIENT_BUSY;
     return { ok: false, code, detail: `${code}: another HTTP-01 run is active on this agent. Retry later` };

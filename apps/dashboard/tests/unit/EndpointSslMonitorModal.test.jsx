@@ -320,6 +320,20 @@ it('gives a recovery step when the endpoint check has no HTTP response', async (
 
 it.each([
   [
+    'rate limit with punctuation',
+    false,
+    429,
+    { error: 'Too many API requests, please try again later.' },
+    'Too many API requests, please try again later. Share this request reference with your administrator if the error persists.',
+  ],
+  [
+    'rate limit without punctuation',
+    true,
+    429,
+    { error: 'Too many API requests, please try again later' },
+    'Too many API requests, please try again later. If the error persists, search the API logs for this request reference.',
+  ],
+  [
     'server error',
     false,
     500,

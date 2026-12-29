@@ -136,6 +136,7 @@ export default function AlertingDetails({
                 </Text>
                 <AlertLifecycleTimeline
                   tokenId={token?.id}
+                  workspaceId={token?.workspace_id}
                   alertState={token?.alert_state}
                   enabled={enabled && expanded}
                   compact

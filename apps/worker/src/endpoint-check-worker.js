@@ -165,10 +165,14 @@ async function queueEndpointAlert(
     return;
   }
 
+  // A malformed legacy URL is a skipped alert, not a storage failure.
   try {
-    // Keep malformed legacy monitor URLs from creating an alert.
     new URL(domain.url);
+  } catch {
+    return;
+  }
 
+  try {
     const downKey = `endpoint_health:${id}:down`;
     const recoveredKey = `endpoint_health:${id}:recovered`;
     const alertKey = transitionType === "down" ? downKey : recoveredKey;
@@ -301,6 +305,8 @@ async function queueEndpointAlert(
       ...monitorRef,
       ...failureMetadata(error),
     });
+    // Roll back the transition too, so the next probe can notify once.
+    throw error;
   }
 }
 
@@ -430,11 +436,22 @@ async function checkDueEndpoints() {
 
       logger.info("Checking endpoint", monitorRef);
 
-      let deferredByPolicy = false;
+      let deferNextCheck = false;
+      function healthWriteFailed(error) {
+        // A failed write says nothing about the endpoint. In particular, do
+        // not convert a failed recovery notification into a new outage.
+        deferNextCheck = true;
+        logger.error("Endpoint health update could not be confirmed", {
+          ...monitorRef,
+          ...failureMetadata(error),
+        });
+        return null;
+      }
+
       try {
         const parsedUrl = new URL(url);
         if (!isAllowedOutboundUrl(parsedUrl, { proxyMode: health_check_enabled ? "node" : "direct" })) {
-          deferredByPolicy = true;
+          deferNextCheck = true;
           logger.warn("Endpoint check skipped by outbound policy", { ...monitorRef, code: OUTBOUND_POLICY_DENIED });
           continue;
         }
@@ -529,7 +546,7 @@ async function checkDueEndpoints() {
                 : null;
               return { alertId, transition };
             },
-          );
+          ).catch(healthWriteFailed);
           if (result) {
             // Warn once per outage: an endpoint can stay down for days.
             logger.log(
@@ -597,13 +614,13 @@ async function checkDueEndpoints() {
             }
             return null;
           },
-        );
+        ).catch(healthWriteFailed);
         if (alertId) {
           logger.info("Endpoint alert queued", { ...monitorRef, alertId, transition: "down" });
         }
       } finally {
-        // A policy skip preserves the last actual check and defers the next
-        // claim by the monitor's interval. Every release is owner-scoped so
+        // A policy skip or unconfirmed write preserves the previous check
+        // and defers the next claim by one interval. Release by owner so
         // a superseded worker cannot clear another worker's lease.
         try {
           await client.query(
@@ -620,7 +637,7 @@ async function checkDueEndpoints() {
                     updated_at = NOW()
               WHERE id = $1
                 AND check_claim_id = $2`,
-            [id, claimId, deferredByPolicy],
+            [id, claimId, deferNextCheck],
           );
         } catch (error) {
           logger.warn("Failed to release endpoint check claim", {
@@ -642,6 +659,8 @@ async function withOwnedEndpointResult(
   applyResult,
   fingerprint = null,
 ) {
+  let result;
+  let commit;
   await client.query("BEGIN");
   try {
     if (fingerprint) {
@@ -674,13 +693,19 @@ async function withOwnedEndpointResult(
       await client.query("COMMIT");
       return null;
     }
-    const result = await applyResult(live.rows[0]);
-    await client.query("COMMIT");
-    return result;
+    result = await applyResult(live.rows[0]);
+    commit = await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   }
+
+  // PostgreSQL can acknowledge COMMIT with ROLLBACK if an earlier statement
+  // aborted the transaction and a helper caught the error.
+  if (commit?.command === "ROLLBACK") {
+    throw new Error("Endpoint result transaction rolled back");
+  }
+  return result;
 }
 
 function persistEndpointCertificateResult(

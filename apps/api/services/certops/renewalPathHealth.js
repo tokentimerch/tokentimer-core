@@ -299,6 +299,7 @@ function resolveRequiredExecutors({
   const matching = jobRequirements
     ? agentIndex.all.filter((agent) => {
         const evaluation = explainAgentJobEligibility({
+          offline: !isAgentOnline(agent, { offlineAfterMs, now }),
           agent,
           job: {
             ...jobRequirements,
@@ -391,7 +392,7 @@ function ineligiblePinSummary(reason, declaredOperations) {
     return "The assigned agent needs a qualified Windows build with a fresh declaration for explicit-IP IIS bindings.";
   }
   if (reason === HTTP01_CAPABILITY_REASON) {
-    return "The owning Linux agent needs a qualified build and an allowed webroot before it can renew with HTTP-01.";
+    return "The owning Linux agent needs a qualified build, execution.enabled set to true and an allowed webroot to renew with HTTP-01.";
   }
   if (reason === "compatibility_blocked") {
     return TRUST_JOB_INELIGIBLE_MESSAGE_BY_REASON.compatibility_blocked;
@@ -415,6 +416,7 @@ function classifyExecutors({
   agents,
   targetReference,
   hasResolvableTopology,
+  http01 = false,
   pinnedButRetired = false,
   pinnedAgentIneligibleReason = null,
   pinnedAgentDeclaredOperations = null,
@@ -425,8 +427,9 @@ function classifyExecutors({
     return {
       renewalPathState: RENEWAL_PATH_STATES.UNAVAILABLE,
       renewalPathReason: RENEWAL_PATH_REASONS.ASSIGNED_AGENT_RETIRED,
-      renewalPathSummary:
-        "The agent assigned to renew this certificate has been retired. Re-assign this certificate to an active agent.",
+      renewalPathSummary: http01
+        ? "The HTTP-01 agent has been retired. Discover the certificate file on the replacement host and set up renewal on the new record."
+        : "The agent assigned to renew this certificate has been retired. Re-assign this certificate to an active agent.",
     };
   }
   if (pinnedAgentIneligibleReason) {
@@ -759,6 +762,7 @@ function resolveRenewalPathForRow({
     pinnedButRetired,
     pinnedAgentIneligibleReason,
     pinnedAgentDeclaredOperations,
+    http01,
     adcsEnrollBlocked,
     awaitingFreshPreflight,
   });

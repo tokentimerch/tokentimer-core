@@ -19,7 +19,7 @@ const conflictGuidance = {
   CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, profile and original agent capabilities.",
   OPERATOR_PLAN_EXPIRED: "Create and review a new preview.",
   OPERATOR_INTENT_STALE: "The renewal intent changed. Create and review a new preview.",
-  OPERATOR_PLAN_USED: "Check the original submission using its request ID.",
+  OPERATOR_PLAN_USED: "Replay the original submission with the same token, plan ID, plan hash and request ID. Use the returned request record ID for status.",
   OPERATOR_IDEMPOTENCY_CONFLICT: "Recover the original inputs for this request ID. Do not use a new ID to retry an unknown submission.",
   OPERATOR_RENEWAL_NOT_POSSIBLE: "Check the certificate's renewal profile and agent in TokenTimer.",
 };
