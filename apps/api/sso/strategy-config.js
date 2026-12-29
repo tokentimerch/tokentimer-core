@@ -168,6 +168,10 @@ const { suggestOidcEndpointsFromIssuer } = require("./oidc-endpoint-defaults.js"
 const {
   createPostgresSamlCacheProvider,
 } = require("./saml-cache-provider.js");
+const {
+  buildSamlOptions,
+  normalizeInResponseToMode,
+} = require("./saml-options.js");
 const { resolveProviderSecurityConfig } = require("./sso-global-settings.js");
 
 const DEFAULT_CLAIMS = {
@@ -413,49 +417,10 @@ function createProviderStrategyConfig(factoryDeps = {}) {
     }
 
     const secondaryCert = pickConfigString(config, "secondary_cert");
-    const authnRequestBinding = pickConfigString(config, "authn_request_binding");
-    const usesHttpPost = authnRequestBinding === "HTTP-POST" ||
-      authnRequestBinding === "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
-    const audience = pickConfigString(config, "audience");
-    const nameIdFormat = pickConfigString(config, "name_id_format");
-    const wantAuthnResponseSigned = config.want_authn_response_signed;
-    const validateInResponseToSetting = pickConfigString(
-      config,
-      "validate_in_response_to",
+    const validateInResponseTo = normalizeInResponseToMode(
+      pickConfigString(config, "validate_in_response_to"),
     );
-    const decryptionKey = secrets.decryption_key || null;
-    const signingKey = secrets.signing_key || null;
-    const signingCert = pickConfigString(config, "signing_cert");
-
-    const certList = [primaryCert, isSet(secondaryCert) ? secondaryCert : null].filter(
-      Boolean,
-    );
-    const idpCert = certList.length > 1 ? certList : certList[0];
-
-    const validateInResponseTo = (() => {
-      const raw = String(validateInResponseToSetting || "")
-        .trim()
-        .toLowerCase();
-      if (raw === "never" || raw === "ifpresent" || raw === "always") {
-        return raw === "ifpresent" ? "ifPresent" : raw;
-      }
-      return "always";
-    })();
-
-    const cfg = {
-      entryPoint,
-      issuer,
-      callbackUrl,
-      idpCert,
-      authnRequestBinding: usesHttpPost ? "HTTP-POST" : "HTTP-Redirect",
-      skipRequestCompression: usesHttpPost,
-      wantAssertionsSigned: true,
-      // Verify the enclosing response before node-saml decrypts an assertion.
-      wantAuthnResponseSigned: isSet(decryptionKey) || toBool(wantAuthnResponseSigned, false),
-      acceptedClockSkewMs: security.clockSkewSec * 1000,
-      validateInResponseTo,
-      audience: isSet(audience) ? audience : issuer,
-    };
+    let cacheProvider = null;
     if (validateInResponseTo !== "never") {
       if (!pool) {
         throw new Error(
@@ -463,7 +428,7 @@ function createProviderStrategyConfig(factoryDeps = {}) {
             `(validateInResponseTo=${validateInResponseTo}).`,
         );
       }
-      cfg.cacheProvider = createPostgresSamlCacheProvider(pool, {
+      cacheProvider = createPostgresSamlCacheProvider(pool, {
         providerSlug: slug,
         logger: factoryLogger,
         ttlSec: (() => {
@@ -472,21 +437,25 @@ function createProviderStrategyConfig(factoryDeps = {}) {
         })(),
       });
     }
-    if (isSet(nameIdFormat)) cfg.identifierFormat = nameIdFormat;
-    if (isSet(decryptionKey)) cfg.decryptionPvk = decryptionKey;
-    if (security.signAuthnRequests && !isSet(signingKey)) {
-      const err = new Error("signing_key_missing");
-      err.code = "signing_key_missing";
-      throw err;
-    }
-    if (security.signAuthnRequests && isSet(signingKey)) {
-      cfg.privateKey = signingKey;
-      cfg.signatureAlgorithm = security.signatureAlgorithm;
-      if (isSet(signingCert)) {
-        cfg.publicCert = signingCert;
-      }
-    }
-    return cfg;
+
+    return buildSamlOptions({
+      entryPoint,
+      issuer,
+      callbackUrl,
+      idpCerts: [primaryCert, secondaryCert].filter(Boolean),
+      audience: pickConfigString(config, "audience"),
+      authnRequestBinding: pickConfigString(config, "authn_request_binding"),
+      nameIdFormat: pickConfigString(config, "name_id_format"),
+      wantAuthnResponseSigned: toBool(config.want_authn_response_signed, false),
+      clockSkewSec: security.clockSkewSec,
+      validateInResponseTo,
+      cacheProvider,
+      decryptionKey: isSet(secrets.decryption_key) ? secrets.decryption_key : null,
+      signAuthnRequests: security.signAuthnRequests,
+      signingKey: isSet(secrets.signing_key) ? secrets.signing_key : null,
+      signingCert: pickConfigString(config, "signing_cert"),
+      signatureAlgorithm: security.signatureAlgorithm,
+    });
   }
 
   return {

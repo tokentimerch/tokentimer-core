@@ -2,7 +2,8 @@
  * Multi-provider SAML authentication for TokenTimer.
  *
  * Single MultiSamlStrategy named `saml`; per-provider options from
- * sso_providers via provider-registry.js.
+ * sso_providers via provider-registry.js. The browser protocol itself is in
+ * sso/saml-protocol.js; this file maps verified profiles to accounts.
  * Routes: GET /auth/saml/:provider, POST /auth/saml/:provider/callback,
  * GET /auth/saml/:provider/metadata only.
  */
@@ -11,11 +12,10 @@
 
 const { sanitizeNextPath } = require("../sso/login-redirect.js");
 const { markSsoCallbackFailure } = require("../sso/sso-rate-limit.js");
-
-const { createHash, randomBytes } = require("node:crypto");
-// Match the pinned node-saml POST form's onload handler.
-const postSubmitHash = createHash("sha256").update("document.forms[0].submit()").digest("base64");
-const { resolveSessionCookieOptions } = require("../session-cookie-options");
+const {
+  createSamlRouter,
+  createSamlStrategy,
+} = require("../sso/saml-protocol.js");
 const { isValidEmail } = require("../utils/emailAddress");
 const { extractFirst, extractAll } = require("../sso/claim-extractor");
 const {
@@ -41,11 +41,7 @@ const {
   removeProviderRuntimeStatus,
   getAllProviderRuntimeStatuses,
 } = require("../sso/sso-runtime-status.js");
-const {
-  bindSamlCacheToBrowser,
-  startSamlCacheCleanupTimer,
-} = require("../sso/saml-cache-provider.js");
-const { hasAcceptableSamlMessage } = require("../sso/saml-message-limits.js");
+const { startSamlCacheCleanupTimer } = require("../sso/saml-cache-provider.js");
 
 /** @type {Map<string, object>} */
 const samlRuntimes = new Map();
@@ -413,42 +409,7 @@ function ensureMultiSamlStrategy(passport, MultiSamlStrategy) {
     delete passport._strategies.saml;
   }
 
-  passport.use(
-    "saml",
-    new MultiSamlStrategy(
-      {
-        passReqToCallback: true,
-        getSamlOptions: async (req, done) => {
-          try {
-            const slug = String(req.params?.provider || "").trim();
-            const runtime = getSamlRuntime(slug);
-            if (!runtime || !runtime.enabled) {
-              return done(new Error("unknown_or_disabled_saml_provider"));
-            }
-            if (!hasAcceptableSamlMessage(req)) {
-              return done(Object.assign(new Error("SAML message refused"), { code: "message_refused", status: 400 }));
-            }
-            return done(null, {
-              ...runtime.strategyConfig,
-              cacheProvider: req.samlBrowserCache || runtime.cacheProvider,
-              ...(req.samlRelayState
-                ? { additionalAuthorizeParams: { RelayState: req.samlRelayState } }
-                : {}),
-            });
-          } catch (err) {
-            return done(err);
-          }
-        },
-      },
-      // passport-saml ignores the promise this callback returns, so every outcome
-      // has to end in done(). An unhandled rejection would stop the API.
-      (req, profile, done) => {
-        if (!profile) return done(null, false);
-        return handleSamlProfile(req, profile, done).catch(done);
-      },
-      (req, profile, done) => done(null, profile),
-    ),
-  );
+  passport.use("saml", createSamlStrategy(MultiSamlStrategy, handleSamlProfile));
   multiSamlRegistered = true;
 }
 
@@ -604,7 +565,6 @@ async function setupSamlStrategy(passport, pool, SamlStrategyModule, deps = {}) 
 }
 
 function samlRoutes(passport, express) {
-  const router = express.Router();
   const APP_URL = process.env.APP_URL || "http://localhost:5173";
 
   const safeAudit = async (params) => {
@@ -618,156 +578,93 @@ function samlRoutes(passport, express) {
     }
   };
 
-  // The IdP POST can arrive without the ordinary SameSite=Lax session cookie.
-  // Give only this short-lived, host-only correlation cookie cross-site scope.
-  function bindBrowser(req, res, runtime, starting) {
-    if (!runtime.cacheProvider) return;
-    const secure = resolveSessionCookieOptions().secure ||
-      runtime.strategyConfig.callbackUrl.startsWith("https://");
-    const name = secure ? "__Host-tt-saml-browser" : "tt-saml-browser";
-    const cookie = req.cookies?.[name];
-    const browserId = typeof cookie === "string" && /^[a-f0-9]{64}$/.test(cookie)
-      ? cookie : randomBytes(32).toString("hex");
-    if (starting) {
-      res.cookie(name, browserId, {
-        secure, sameSite: secure ? "none" : "lax", httpOnly: true, path: "/",
-        maxAge: runtime.cacheProvider.ttlMs,
-      });
-    }
-    req.samlBrowserCache = bindSamlCacheToBrowser(runtime.cacheProvider, browserId);
-  }
-
-  router.get("/auth/saml/:provider", (req, res, next) => {
-    const slug = String(req.params.provider || "").trim();
-    const runtime = getSamlRuntime(slug);
-    if (!runtime || !runtime.enabled || !isSamlRuntimeReady(passport)) {
-      return res.redirect(`${APP_URL}/login?error=saml_failed`);
-    }
-    bindBrowser(req, res, runtime, true);
-    if (runtime.strategyConfig.authnRequestBinding === "HTTP-POST") {
-      const idpOrigin = new URL(runtime.strategyConfig.entryPoint).origin;
-      res.setHeader("Content-Security-Policy",
-        `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action ${idpOrigin}; script-src 'unsafe-hashes' 'sha256-${postSubmitHash}'`);
-    }
-    // Passport skips per-call parameters when it sends an AuthnRequest by POST.
-    req.samlRelayState = sanitizeNextPath(req.query?.next);
-    passport.authenticate("saml")(req, res, next);
-  });
-
-  router.post(
-    "/auth/saml/:provider/callback",
-    express.urlencoded({ extended: false }),
-    (req, res, next) => {
-      const slug = String(req.params.provider || "").trim();
+  return createSamlRouter(passport, express, {
+    loadConnection(_req, { slug, phase }) {
       const runtime = getSamlRuntime(slug);
-      if (!runtime || !runtime.enabled || !isSamlRuntimeReady(passport)) {
-        markSsoCallbackFailure(res);
-        return res.redirect(`${APP_URL}/login?error=provider_disabled`);
-      }
-      bindBrowser(req, res, runtime, false);
-      const relay = sanitizeNextPath(req.body?.RelayState);
-      const landingPath = relay || "/dashboard";
-      const finish = async (err, user) => {
-        if (err || !user) {
-          const strictDenial = err?.code === "no_group_mapping_matched";
-          let reason =
-            err?.message === "provider_disabled" ||
-            err?.message === "unknown_or_disabled_saml_provider"
-              ? "provider_disabled"
-              : err
-                ? "callback_error"
-                : "no_user";
-          if (strictDenial) reason = "no_group_mapping_matched";
-          if (err?.code === "message_refused") reason = "message_refused";
-          if (!strictDenial || err.loginAuditRecorded !== true) {
-            await safeAudit({
-              actorUserId: null,
-              subjectUserId: null,
-              action: "LOGIN_FAILED",
-              targetType: "auth",
-              targetId: null,
-              channel: "web",
-              workspaceId: null,
-              metadata: {
-                method: "saml",
-                provider_slug: slug,
-                protocol: "saml",
-                reason,
-                path: req.path,
-              },
-            });
-          }
-          const errorCode =
-            reason === "provider_disabled" ? "provider_disabled" : "saml_failed";
-          markSsoCallbackFailure(res);
-          return res.redirect(`${APP_URL}/login?error=${errorCode}`);
-        }
-        req.logIn(user, async (loginErr) => {
-          if (loginErr) {
-            await safeAudit({
-              actorUserId: null,
-              subjectUserId: user?.id || null,
-              action: "LOGIN_FAILED",
-              targetType: "auth",
-              targetId: null,
-              channel: "web",
-              workspaceId: null,
-              metadata: {
-                method: "saml",
-                provider_slug: slug,
-                reason: "session_login_error",
-              },
-            });
-            markSsoCallbackFailure(res);
-            return res.redirect(`${APP_URL}/login?error=saml_failed`);
-          }
-          if (req.session && !req.session.sso) {
-            req.session.sso = {
-              providerSlug: slug,
-              protocol: "saml",
-              loginAt: new Date().toISOString(),
-            };
-          }
-          return res.redirect(`${APP_URL}${landingPath}`);
-        });
+      if (!runtime || !runtime.enabled) return null;
+      if (phase !== "metadata" && !isSamlRuntimeReady(passport)) return null;
+      return {
+        options: { ...runtime.strategyConfig, cacheProvider: runtime.cacheProvider },
       };
-      // Passport ignores this promise too, and an error can follow the response.
-      passport.authenticate("saml", (err, user) => finish(err, user).catch(next))(req, res, next);
     },
-  );
 
-  router.get("/auth/saml/:provider/metadata", (req, res) => {
-    const slug = String(req.params.provider || "").trim();
-    const runtime = getSamlRuntime(slug);
-    if (!runtime || !runtime.enabled) {
-      return res
-        .status(501)
-        .json({ error: "SAML metadata generation not available" });
-    }
-    try {
-      const strategy = passport._strategy("saml");
-      if (
-        strategy &&
-        typeof strategy.generateServiceProviderMetadata === "function"
-      ) {
-        req.params.provider = slug;
-        res.type("application/xml");
-        return strategy.generateServiceProviderMetadata(req, null, null, (err, xml) => {
-          if (err) {
-            return res.status(500).json({ error: "Failed to generate SAML metadata" });
-          }
-          return res.send(xml);
+    createRelayState: (req) => sanitizeNextPath(req.query?.next),
+
+    onUnavailable(_req, res, { phase }) {
+      if (phase === "start") {
+        return res.redirect(`${APP_URL}/login?error=saml_failed`);
+      }
+      markSsoCallbackFailure(res);
+      return res.redirect(`${APP_URL}/login?error=provider_disabled`);
+    },
+
+    async onRefused(req, res, { slug, error: err }) {
+      const strictDenial = err?.code === "no_group_mapping_matched";
+      let reason =
+        err?.message === "provider_disabled" ||
+        err?.message === "unknown_or_disabled_saml_provider"
+          ? "provider_disabled"
+          : err
+            ? "callback_error"
+            : "no_user";
+      if (strictDenial) reason = "no_group_mapping_matched";
+      if (err?.code === "message_refused") reason = "message_refused";
+      if (!strictDenial || err.loginAuditRecorded !== true) {
+        await safeAudit({
+          actorUserId: null,
+          subjectUserId: null,
+          action: "LOGIN_FAILED",
+          targetType: "auth",
+          targetId: null,
+          channel: "web",
+          workspaceId: null,
+          metadata: {
+            method: "saml",
+            provider_slug: slug,
+            protocol: "saml",
+            reason,
+            path: req.path,
+          },
         });
       }
-      return res
-        .status(501)
-        .json({ error: "SAML metadata generation not available" });
-    } catch (_err) {
-      return res.status(500).json({ error: "Failed to generate SAML metadata" });
-    }
-  });
+      const errorCode =
+        reason === "provider_disabled" ? "provider_disabled" : "saml_failed";
+      markSsoCallbackFailure(res);
+      return res.redirect(`${APP_URL}/login?error=${errorCode}`);
+    },
 
-  return router;
+    async onVerified(req, res, { slug, relayState, user }) {
+      const loginErr = await new Promise((resolve) => req.logIn(user, resolve));
+      if (loginErr) {
+        await safeAudit({
+          actorUserId: null,
+          subjectUserId: user?.id || null,
+          action: "LOGIN_FAILED",
+          targetType: "auth",
+          targetId: null,
+          channel: "web",
+          workspaceId: null,
+          metadata: {
+            method: "saml",
+            provider_slug: slug,
+            reason: "session_login_error",
+          },
+        });
+        markSsoCallbackFailure(res);
+        return res.redirect(`${APP_URL}/login?error=saml_failed`);
+      }
+      if (req.session && !req.session.sso) {
+        req.session.sso = {
+          providerSlug: slug,
+          protocol: "saml",
+          loginAt: new Date().toISOString(),
+        };
+      }
+      return res.redirect(
+        `${APP_URL}${sanitizeNextPath(relayState) || "/dashboard"}`,
+      );
+    },
+  });
 }
 
 function getConfigRequirements() {
