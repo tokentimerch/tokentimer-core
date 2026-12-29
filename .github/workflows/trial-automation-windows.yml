@@ -1,0 +1,147 @@
+name: "Trial / Automation token renewal on IIS with external Node.js"
+on:
+  push:
+    branches: [test/automation-generic-024-1284]
+    paths:
+      - .github/workflows/trial-automation-windows.yml
+      - native/prepare-windows.cjs
+permissions:
+  contents: read
+env:
+  TT_TRIAL_EDITION: core
+  TT_TRIAL_CORE_SHA: "bf87d2a0d1c8a058087c6eed33d28c2bb446269e"
+  TT_TRIAL_EDITION_SHA: "bf87d2a0d1c8a058087c6eed33d28c2bb446269e"
+jobs:
+  renew:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/test/automation-generic-024-1284'
+    name: Generic package with IIS on ${{ matrix.windows_server }}
+    runs-on: ${{ matrix.windows_server }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        windows_server: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: core
+    env:
+      CERTOPS_WINDOWS_PACKAGE: generic
+      CERTOPS_WINDOWS_DISPOSABLE_HOST: '1'
+      GOTOOLCHAIN: local
+      GOFLAGS: -buildvcs=false
+      TT_CORE_REPO_PATH: ${{ github.workspace }}/core
+      NODE_ENV: test
+      CERTOPS_ENABLED: 'true'
+      CERTOPS_CSR_DISPOSABLE_STACK: '1'
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '55432'
+      DB_USER: postgres
+      DB_PASSWORD: 'qualification-local-only'
+      DB_NAME: certops_qualification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: tokentimerch/tokentimer-core
+          ref: ${{ env.TT_TRIAL_CORE_SHA }}
+          persist-credentials: false
+          path: core
+      - name: Verify the input revisions
+        run: |
+          if ((git rev-parse HEAD) -cne $env:TT_TRIAL_CORE_SHA) { throw 'Unexpected agent source' }
+          if ((git -C ../harness rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected trial source' }
+          $parents = git -C ../harness rev-list --parents -1 HEAD
+          if ($LASTEXITCODE -or $parents -cne "$env:GITHUB_SHA $env:TT_TRIAL_CORE_SHA") { throw 'Unexpected trial parent' }
+          $changed = git -C ../harness diff --name-only HEAD^ HEAD
+          if ($LASTEXITCODE -or ($changed -join ',') -cne '.github/workflows/trial-automation-windows.yml,native/prepare-windows.cjs') { throw 'Unexpected scope' }
+          Write-Output "$env:TT_TRIAL_EDITION $env:TT_TRIAL_EDITION_SHA / agent $env:TT_TRIAL_CORE_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '11.28.8'
+          package_json_file: core/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Pack the unsigned generic archive and prepare the service checks
+        run: |
+          node ../harness/native/prepare-windows.cjs
+          if ($LASTEXITCODE) { throw 'Could not prepare the Windows test' }
+          node --check scripts/automation-iis-trial.js
+          if ($LASTEXITCODE) { throw 'Invalid trial script' }
+          $parseErrors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/automation-iis-trial.ps1).Path, [ref]$null, [ref]$parseErrors)
+          if ($parseErrors) { throw 'Invalid PowerShell probe' }
+      - name: Prepare IIS and pinned native ACME fixture tools
+        run: |
+          $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools -IncludeManagementTools
+          if (!$result.Success -or $result.RestartNeeded -ne 'No') { throw 'IIS installation failed or needs a restart' }
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'pebble-bin'
+          go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.8.0
+          if ($LASTEXITCODE) { throw 'Pebble build failed' }
+          go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.8.0
+          if ($LASTEXITCODE) { throw 'Pebble challenge server build failed' }
+          $env:GOBIN | Out-File -FilePath $env:GITHUB_PATH -Append
+          'C:\Program Files\Git\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append
+          $acmeDir = Join-Path $env:RUNNER_TEMP 'acme-sh'
+          $acmeCommit = '40290ad42a37aba57eb246e507c11944a52c0f68' # acme.sh 3.1.2
+          git init --quiet $acmeDir
+          if ($LASTEXITCODE) { throw 'Could not initialize acme.sh checkout' }
+          git -C $acmeDir fetch --depth 1 https://github.com/acmesh-official/acme.sh.git $acmeCommit
+          if ($LASTEXITCODE) { throw 'Pinned acme.sh fetch failed' }
+          git -C $acmeDir checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git -C $acmeDir rev-parse HEAD) -cne $acmeCommit) {
+            throw 'Pinned acme.sh checkout failed'
+          }
+          "CERTOPS_WINDOWS_BASH=C:\Program Files\Git\bin\bash.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CERTOPS_WINDOWS_ACMESH=$acmeDir\acme.sh" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Initialize isolated native PostgreSQL and apply migrations
+        run: |
+          node scripts/certops-windows-stop-offline-postgres.js setup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL setup failed; unknown state preserved' }
+          pnpm --filter @tokentimer/api migrate
+          if ($LASTEXITCODE) { throw 'Migrations failed' }
+      - name: Verify token renewal through the installed service, CNG, IIS and live TLS
+        run: |
+          $version = (Get-Content packages/agent/package.json -Raw | ConvertFrom-Json).version
+          $report = Join-Path $env:RUNNER_TEMP 'generic-iis-automation.json'
+          node scripts/automation-iis-trial.js --candidate "$env:RUNNER_TEMP/candidate" --version $version --source-commit $env:TT_TRIAL_CORE_SHA --report $report --unsigned
+          if ($LASTEXITCODE) { throw 'The installed agent did not complete the automation journey' }
+          $proof = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          $expected = @{ 'windows-2022' = 20348; 'windows-2025' = 26100 }['${{ matrix.windows_server }}']
+          if ($proof.status -cne 'passed' -or $proof.stage -cne 'complete' -or $proof.signed -ne $false -or
+              $proof.kind -cne 'windows-generic-agent-acme-iis-automation-token' -or $proof.packageType -cne 'generic' -or
+              $proof.coreSha -cne $env:TT_TRIAL_CORE_SHA -or $proof.editionSha -cne $env:TT_TRIAL_EDITION_SHA -or
+              $proof.trialSha -cne $env:GITHUB_SHA -or $proof.build -ne $expected -or $proof.version -cne $version -or
+              $proof.assets.archive -cnotmatch '^[a-f0-9]{64}$' -or !$proof.agent.externalNode -or
+              !$proof.agent.sameProcessSinceConfiguration -or !$proof.witness.unchanged -or !$proof.cleanup -or
+              !$proof.tokenRenewal.replayed -or !$proof.tokenRenewal.selfApprovalDenied -or
+              !$proof.tokenRenewal.independentApproval -or !$proof.tokenRenewal.tokenRevoked -or
+              !$proof.tokenRenewal.job.claimedByInstalledAgent -or $proof.tokenRenewal.job.mode -cne 'real' -or
+              $proof.tokenRenewal.job.status -cne 'succeeded' -or $proof.tokenRenewal.auditEventCount -ne 1) {
+            throw 'Incomplete automation evidence'
+          }
+      - name: Stop isolated PostgreSQL
+        if: always()
+        run: |
+          node scripts/certops-windows-stop-offline-postgres.js cleanup
+          if ($LASTEXITCODE) { throw 'Owned PostgreSQL cleanup failed; private state preserved' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: generic-iis-automation-${{ matrix.windows_server }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/generic-iis-automation.json
+          if-no-files-found: error
+          retention-days: 7
