@@ -59,6 +59,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Automatic ACME renewals can retry up to seven times over about four days after a client failure (exit code 1–127) or a lease or agent failure before execution. The first failure, the final failure and failures that require intervention can alert. If a later retry cannot start because the CA limit is reached or its agent is offline or retired, one alert per certificate expiry says so. **Operator guidance:** Eligible past failures can resume at the next sweep after upgrade. Set `CERTOPS_RENEWAL_PER_CA_CAP` (default 5 per workspace and CA) before upgrading to limit concurrent jobs. [Recover a failed job](docs/certops/agent/operations.md#recover-a-failed-job)
 - Workers keep running when PostgreSQL restarts or fails over. A closed connection could stop the worker and leave a sync **running** until its protection expired.
 - **Setup guide done again.** After a finished setup, a new one starts with no step marked **Done**, including for the same goal. Another agent, platform, certificate name or CA reopens the steps confirmed before, including who gets alerted, and gets its own certificate request. A request that returns an earlier job is shown for review instead of completing the step. An unfinished setup still resumes where it stopped.
+- **Notifications on small screens.** The notification menu stays inside the window and scrolls, so every notification can be reached. **Mark all as read** also works with the arrow keys.
 
 ### Security
 
