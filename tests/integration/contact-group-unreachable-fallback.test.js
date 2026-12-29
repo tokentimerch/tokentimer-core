@@ -10,7 +10,7 @@ const { expect, request, TestEnvironment, TestUtils } = require("./setup");
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
 const DAY_MS = 86400000;
 
-function startMailReceiver(messages) {
+function startMailReceiver(messages, onStored) {
   const server = net.createServer((socket) => {
     let buffered = "";
     let data = false;
@@ -28,10 +28,14 @@ function startMailReceiver(messages) {
         if (data) {
           if (line === ".") {
             data = false;
-            messages.push({ to, text });
+            const message = { to, text };
+            messages.push(message);
             to = [];
             text = "";
-            socket.write("250 stored\r\n");
+            Promise.resolve().then(() => onStored(message)).then(
+              () => socket.write("250 stored\r\n"),
+              () => socket.write("451 fixture failed\r\n"),
+            );
           } else {
             text += `${line}\n`;
           }
@@ -65,6 +69,7 @@ describe("Contact groups that cannot alert anybody", function () {
   const hooks = [];
   let hookStatus = 200;
   let mailServer;
+  let beforeMailReceipt;
   let hookServer;
   let user;
   const unique = randomUUID().slice(0, 8);
@@ -73,7 +78,7 @@ describe("Contact groups that cannot alert anybody", function () {
   before(async () => {
     await TestEnvironment.setup();
     user = await TestUtils.createAuthenticatedUser();
-    mailServer = await startMailReceiver(messages);
+    mailServer = await startMailReceiver(messages, message => beforeMailReceipt?.(message));
     hookServer = http.createServer((req, res) => {
       req.resume();
       req.on("end", () => {
@@ -278,6 +283,46 @@ describe("Contact groups that cannot alert anybody", function () {
     expect((await alerts(s)).map(({ threshold_days, status }) => [threshold_days, status]))
       .to.deep.equal([[30, "sent"]]);
     expect(mailedTo(s)).to.deep.equal(["reachable"]);
+  });
+
+  it("charges an in-flight delivery to the new owner without resending it", async () => {
+    const fixture = await scenario("in-flight transfer", {
+      team: { emails: ["in-flight-team"] },
+      fallback: { emails: ["in-flight-fallback"] },
+    });
+    const owner = await TestUtils.createAuthenticatedUser();
+    try {
+      const target = await TestUtils.ensureDedicatedTestWorkspace(owner.cookie, `Delivery target ${unique}`);
+      await TestUtils.execQuery(
+        "INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1,$2,'workspace_manager')",
+        [target, user.id],
+      );
+      let transferred;
+      beforeMailReceipt = async message => {
+        if (!message.text.includes(`${fixture.label}-${unique}`)) return;
+        beforeMailReceipt = null;
+        transferred = as("post", `/api/v1/workspaces/${target}/transfer-tokens`)
+          .send({ from_workspace_id: fixture.workspaceId, token_ids: [fixture.tokenId] })
+          .then(response => response);
+        expect((await transferred).status).to.equal(200);
+      };
+      await queue();
+      await deliver();
+      expect(transferred).to.exist;
+      expect((await transferred).status).to.equal(200);
+      await queue();
+      await deliver();
+      expect(mailedTo(fixture)).to.deep.equal(["in-flight-team"]);
+      expect(await rows(
+        `SELECT d.user_id, d.workspace_id, q.status FROM alert_delivery_log d
+         JOIN alert_queue q ON q.id = d.alert_queue_id
+         WHERE d.token_id = $1 AND d.channel = 'email' AND d.status = 'success'`,
+        [fixture.tokenId],
+      )).to.deep.equal([{ user_id: owner.id, workspace_id: fixture.workspaceId, status: "sent" }]);
+    } finally {
+      beforeMailReceipt = null;
+      await TestUtils.cleanupTestUser(owner.email, owner.cookie);
+    }
   });
 
   it("keeps a missing default local when one owner has multiple workspaces", async () => {

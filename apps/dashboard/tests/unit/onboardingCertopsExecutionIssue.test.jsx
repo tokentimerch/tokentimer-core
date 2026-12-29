@@ -357,6 +357,31 @@ describe('issue step', () => {
     expect(document.body.textContent).not.toMatch(/provisioning/);
   });
 
+  it('wraps the button of an order with an unknown result on a phone', () => {
+    mount(
+      IssueStep,
+      makeCtx(
+        'certops_automate',
+        { ...automate, issueJobId: 'job-1' },
+        {
+          certops: {
+            ...ready.certops,
+            issueJob: {
+              id: 'job-1',
+              status: 'orphaned_unknown_effect',
+              mode: 'real',
+            },
+          },
+        }
+      )
+    );
+    expect(
+      screen.getByRole('button', {
+        name: 'I reviewed the job log, request again',
+      })
+    ).toHaveStyle({ whiteSpace: 'normal' });
+  });
+
   it('says in plain words that the path stays locked while a request waits', () => {
     const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     const text = issueWaitNotice({ status: 'pending', since });

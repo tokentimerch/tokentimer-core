@@ -28,6 +28,7 @@ before(async () => {
     id INTEGER PRIMARY KEY, workspace_id UUID NOT NULL, type TEXT, category TEXT,
     source_provider TEXT, expiration DATE, notes TEXT, updated_at TIMESTAMPTZ DEFAULT NOW()
   );
+  CREATE TABLE workspace_automation_tokens (workspace_id UUID, inventory_token_id INTEGER REFERENCES tokens(id), expires_at TIMESTAMPTZ);
   CREATE TABLE managed_certificates (workspace_id UUID, token_id INTEGER REFERENCES tokens(id));
   CREATE TABLE domain_monitors (workspace_id UUID, token_id INTEGER REFERENCES tokens(id));`);
   const file = path.resolve(__dirname, "../../apps/api/db/models/Token.js");
@@ -44,7 +45,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("TRUNCATE domain_monitors, managed_certificates, tokens");
+  await pool.query("TRUNCATE domain_monitors, managed_certificates, workspace_automation_tokens, tokens");
   await pool.query("INSERT INTO tokens(id,workspace_id,type,category,expiration) VALUES(1,$1,'tls_cert','cert',$2)",
     [workspaceId, original]);
 });
@@ -101,6 +102,22 @@ for (const ownership of ["provider", "managed_certificates", "domain_monitors"])
     }
   });
 }
+
+test("linked reminders only accept the actual UTC expiry, including indirect updates", async () => {
+  await pool.query("UPDATE tokens SET type='api_key',category='key_secret' WHERE id=1");
+  await pool.query("INSERT INTO workspace_automation_tokens VALUES ($1,1,'2091-02-03 01:00:00+02')", [workspaceId]);
+  for (const options of [{ manualExpirationSnapshot: original }, {}]) {
+    await assert.rejects(Token.update(1, { expiration: "2099-12-31", notes: "Rejected" }, options),
+      { code: "AUTOMATION_TOKEN_EXPIRY_MANAGED", statusCode: 409 });
+  }
+  const before = (await pool.query("SELECT expiration::text, notes FROM tokens WHERE id=1")).rows[0];
+  assert.deepEqual(before, { expiration: original, notes: null });
+  const repaired = await Token.update(1, { expiration: observed }, { manualExpirationSnapshot: original });
+  assert.equal(repaired.expiresAt, observed);
+  const edited = await Token.update(1, { notes: "Rotated", expiration: observed }, { manualExpirationSnapshot: observed });
+  assert.equal(edited.notes, "Rotated");
+  assert.equal(edited.expiresAt, observed);
+});
 
 test("unowned manual expiry edits and trusted provider updates remain supported", async () => {
   assert.equal((await Token.update(1, { expiration: observed },

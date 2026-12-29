@@ -36,6 +36,7 @@ import {
   installerOptionsKey,
   registrationNotesFor,
   buildWindowsPackageLinks,
+  buildWindowsPackageSteps,
 } from '../../src/components/onboarding/certopsConfig.js';
 import { chooseInfrastructure } from '../../src/components/onboarding/certopsScope.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
@@ -146,7 +147,18 @@ describe('agent step', () => {
     mount(AgentStep, makeCtx('certops_observe', windows, noAgents));
     const steps = screen.getByTestId('install-steps').textContent;
     expect(steps).toMatch(/1\. Install machine-wide Node\.js/);
-    expect(steps).toMatch(/2\. Check who signed the verification script/);
+    const packageSteps = buildWindowsPackageSteps();
+    expect(steps).toMatch(
+      packageSteps.guide
+        ? /2\. Check the archive checksum/
+        : /2\. Check who signed the verification script/
+    );
+    expect(
+      within(screen.getByTestId('package-doc-links')).getByRole('link')
+    ).toHaveAttribute(
+      'href',
+      'https://docs.example/certops.agentPackageWindows'
+    );
     expect(steps).toMatch(/3\. Check the package/);
     expect(steps).toMatch(/4\. Run the installer dry run/);
     expect(steps).toMatch(/5\. Create a one-time bootstrap token/);
@@ -169,13 +181,22 @@ describe('agent step', () => {
         hidden: true,
       })
     ).toBeInTheDocument();
-    for (const [label, command] of [
-      ['Check the script signature', 'Get-AuthenticodeSignature'],
-      [
-        'Check the package',
-        `verify-agent.ps1 -Version ${AGENT_PACKAGE_VERSION}`,
-      ],
-    ]) {
+    if (packageSteps.guide) {
+      expect(
+        screen.getByRole('link', {
+          name: 'Windows verification guide for this release',
+        })
+      ).toHaveAttribute('href', packageSteps.guide);
+    }
+    for (const [label, command] of packageSteps.guide
+      ? [['Check the checksum', 'Get-FileHash']]
+      : [
+          ['Check the script signature', 'Get-AuthenticodeSignature'],
+          [
+            'Check the package',
+            `verify-agent.ps1 -Version ${AGENT_PACKAGE_VERSION}`,
+          ],
+        ]) {
       expect(
         screen.getByRole('group', { name: `${label} (command)` })
       ).toHaveTextContent(command);
@@ -403,6 +424,7 @@ describe('installer options after the agent registered', () => {
       /This goal needs different installer options\. Run the command below again on the server\./
     );
     expect(prompt).toMatch(/bootstrap token again/);
+    expect(prompt).toContain('with the token button in step 3 of this card.');
     const steps = screen.getByTestId('install-steps').textContent;
     expect(steps).toContain("--write-path '/etc/ssl/tokentimer'");
     expect(steps).toContain('--reload-service haproxy');
@@ -432,9 +454,12 @@ describe('installer options after the agent registered', () => {
     const ctx = makeCtx('certops_automate', automate, registered);
     mount(AgentStep, ctx);
     expect(ctx.session.progress.certops.installerKey).toBeUndefined();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'I ran the command again' })
-    );
+    const confirm = screen.getByRole('button', {
+      name: 'I ran the command again',
+    });
+    // On a phone the label wraps instead of leaving its panel.
+    expect(confirm).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(ctx.session.progress.certops.installerKey).toBe(key)
     );
@@ -641,7 +666,10 @@ describe('the guide follows the agent package', () => {
   it('gives the Windows and Linux commands that version, never a bundled archive', () => {
     const win = buildPackageCommand('windows');
     const lin = buildPackageCommand('linux');
-    expect(win).toContain(`-Version ${AGENT_PACKAGE_VERSION}`);
+    expect(win).toContain(`/v${AGENT_PACKAGE_VERSION}`);
+    expect(win).toContain(
+      buildWindowsPackageSteps().guide ?? `-Version ${AGENT_PACKAGE_VERSION}`
+    );
     expect(lin).toContain(`VERSION="${AGENT_PACKAGE_VERSION}"`);
     for (const cmd of [win, lin]) {
       expect(cmd).not.toMatch(/-windows-(amd64|arm64)|bundled|launcher/i);

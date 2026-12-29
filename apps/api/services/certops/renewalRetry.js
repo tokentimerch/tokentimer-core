@@ -9,7 +9,17 @@
  * https://letsencrypt.org/docs/rate-limits/
  */
 
+const { resolveAgentOfflineAfterMs } = require("./agentLiveness");
+
 const RETRY_DELAYS_HOURS = Object.freeze([1, 3, 6, 12, 24, 24, 24]);
+
+// Why a due retry cannot start, saved with its alert. Core sets no quota:
+// that reason is for editions that limit managed certificates.
+const RENEWAL_RETRY_BLOCK = Object.freeze({
+  CA_CAPACITY: "ca_capacity",
+  AGENT_OFFLINE: "agent_offline",
+  WORKSPACE_QUOTA: "workspace_quota",
+});
 
 /**
  * The host is unchanged and no certificate was issued: the ACME client reported
@@ -110,4 +120,45 @@ async function isFollowedByRetry(context) {
   return (await renewalRetryStage(context)) === "intermediate";
 }
 
-module.exports = { RETRY_DELAYS_HOURS, isFollowedByRetry, renewalRetryStage, nextRenewalAttempt };
+// Only an assigned, unclaimed retry and a known offline or retired agent prove
+// this blocker. A waiting job without an assignment could still be claimed.
+async function findRetriesBlockedByOfflineAgent({ client, env }) {
+  const result = await client.query(
+    `SELECT j.id AS "jobId", j.workspace_id AS "workspaceId"
+       FROM certificate_jobs retry
+       JOIN managed_certificates mc ON mc.workspace_id = retry.workspace_id
+         AND mc.id::text = retry.subject_id
+       JOIN workspaces w ON w.id = retry.workspace_id
+       JOIN certops_agents a ON a.id = retry.assigned_agent_id AND a.workspace_id = retry.workspace_id
+       JOIN certificate_jobs j ON j.workspace_id = retry.workspace_id
+         AND j.subject_type = 'managed_certificate' AND j.subject_id = retry.subject_id
+         AND j.idempotency_key = left(retry.idempotency_key, -1) ||
+           translate(right(retry.idempotency_key, 1), '234567', '123456')
+      WHERE retry.operation = 'renew' AND retry.source = 'automation' AND retry.mode = 'real'
+        AND retry.executor_kind = 'agent' AND retry.status = 'pending'
+        AND retry.claim_id IS NULL AND retry.attempt_count = 0
+        AND retry.subject_type = 'managed_certificate' AND retry.enrollment_id IS NULL
+        AND retry.idempotency_key ~ (
+          '^certops-renewal:' || mc.id::text || ':' ||
+          trunc(extract(epoch FROM mc.not_after) * 1000)::bigint::text || ':retry:[2-7]$')
+        AND NOT w.certops_paused
+        AND EXISTS (SELECT 1 FROM certops_management_periods period
+          WHERE period.workspace_id = mc.workspace_id AND period.managed_certificate_id = mc.id
+            AND period.ended_at IS NULL AND period.automation_enabled = TRUE)
+        AND (a.status IN ('offline', 'retired') OR (a.status = 'active' AND COALESCE(a.last_seen_at, a.created_at)
+             <= NOW() - ($1::bigint * INTERVAL '1 millisecond')))
+        AND j.source = 'automation' AND ${SAFE_FAILURE_SQL}
+        AND NOT EXISTS (SELECT 1 FROM certificate_job_log l
+           WHERE l.workspace_id = j.workspace_id AND l.job_id = j.id
+             AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
+             AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
+             AND l.metadata->>'renewalAlert' = 'queued')`,
+    [resolveAgentOfflineAfterMs(env)],
+  );
+  return result.rows;
+}
+
+module.exports = {
+  RETRY_DELAYS_HOURS, RENEWAL_RETRY_BLOCK, isFollowedByRetry,
+  renewalRetryStage, nextRenewalAttempt, findRetriesBlockedByOfflineAgent,
+};

@@ -609,6 +609,7 @@ export function RecipientsStep({ ctx, reviewing = false }) {
               </Text>
               {typeof ctx.goToStep === 'function' && !reviewing ? (
                 <DashboardActionButton
+                  wrapLabel
                   size='sm'
                   variant='outline'
                   onClick={() => ctx.goToStep('certops_adcs')}

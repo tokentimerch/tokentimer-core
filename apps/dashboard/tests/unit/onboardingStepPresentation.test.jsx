@@ -259,6 +259,18 @@ describe('agent step', () => {
       within(status).getByText('Last report from cluster prod')
     ).toBeVisible();
   });
+
+  it('lets the controller status move below its title on a phone', () => {
+    const ctx = makeCtx(
+      'certops_observe',
+      { objective: 'observe', infrastructure: 'kubernetes' },
+      { agents: { live: 0, total: 0, items: [] }, controllers: {} }
+    );
+    mount(AgentStep, ctx);
+    expect(
+      screen.getByText('Waiting for the controller').parentElement
+    ).toHaveStyle({ flexWrap: 'wrap' });
+  });
 });
 
 describe('discovery step', () => {

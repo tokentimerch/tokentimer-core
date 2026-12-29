@@ -379,6 +379,8 @@ describe('Connect and validate consumers', () => {
     mockAssignedConsumer();
     const ctx = materialContext();
     show(ctx);
+    // On a phone the label wraps instead of being cut.
+    expect(verificationButton()).toHaveStyle({ whiteSpace: 'normal' });
     await requestVerification();
     await waitFor(() => expect(requestRollout).toHaveBeenCalledTimes(1));
     expect(requestRollout).toHaveBeenCalledWith(
@@ -496,6 +498,41 @@ describe('Connect and validate consumers', () => {
       expect(ctx.docs).toHaveBeenCalledWith(docKey, expect.any(String));
     }
   );
+  it('gives a Linux server the names and key type of an existing publication', async () => {
+    const ctx = materialContext();
+    Object.assign(ctx.summary.certops.distribution.items[0].publication, {
+      names: ['published.example.test'],
+      keyAlgorithm: 'rsa',
+    });
+    assignConsumer.mockImplementation(async (_ws, groupId, id, body) => ({
+      binding: {
+        id,
+        group_id: groupId,
+        assigned_agent_id: body.agentId,
+        deployment_profile_ref: body.deploymentProfileRef,
+        profile_revision: 1,
+        authorization_revision: 1,
+        verification_policy: body.verificationPolicy,
+        state: 'active',
+      },
+    }));
+    show(ctx);
+    fireEvent.change(
+      screen.getByLabelText('Customer-local store HTTPS address'),
+      { target: { value: 'https://store.example.test' } }
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Assign Consumer' })
+    );
+    const block = await screen.findByRole('group', {
+      name: /Consumer configuration/,
+    });
+    const config = JSON.parse(block.querySelector('pre').textContent);
+    expect(config.materialStores.customer.groups[GROUP]).toMatchObject({
+      sans: ['published.example.test'],
+      keyAlgorithm: 'rsa',
+    });
+  });
   it('keeps Windows gated despite all advertised connector capabilities', () => {
     const ctx = materialContext();
     ctx.docs = vi.fn(ctx.docs);
@@ -782,6 +819,9 @@ describe('Connect and validate consumers', () => {
         },
         materialBindings: { [id]: { authorizationRevision: 2 } },
       });
+      expect(
+        screen.getByText(/turn on execution and turn off dry run/)
+      ).toBeVisible();
       // Installing still waits for the agent to report the operation.
       expect(
         screen.getByRole('button', { name: 'Review rollout in Distribution' })
@@ -789,16 +829,17 @@ describe('Connect and validate consumers', () => {
       expect(requestRollout).not.toHaveBeenCalled();
     });
 
-    it('names the server and uses the names of an existing publication', async () => {
+    it('names the server and uses the names and key type of an existing publication', async () => {
       const id = '66666666-6666-4666-8666-666666666666';
       const ctx = windowsContext();
       Object.assign(ctx.summary.certops.agents.items[1], {
         name: '',
         hostname: 'web-win-01',
       });
-      ctx.summary.certops.distribution.items[0].publication.names = [
-        'published.example.test',
-      ];
+      Object.assign(ctx.summary.certops.distribution.items[0].publication, {
+        names: ['published.example.test'],
+        keyAlgorithm: 'rsa',
+      });
       mockDistribution([
         {
           binding_id: id,
@@ -821,9 +862,19 @@ describe('Connect and validate consumers', () => {
         name: /Windows store binding/,
       });
       const config = JSON.parse(block.querySelector('pre').textContent);
-      expect(config.materialStores.customer.groups[GROUP].sans).toEqual([
-        'published.example.test',
-      ]);
+      expect(config.materialStores.customer.groups[GROUP]).toMatchObject({
+        sans: ['published.example.test'],
+        keyAlgorithm: 'rsa',
+      });
+      // Authorizing again would reset settings changed in Distribution.
+      expect(
+        screen.getByText('This agent is already authorized.')
+      ).toBeVisible();
+      expect(
+        screen.queryByRole('button', {
+          name: 'Authorize Windows store installation',
+        })
+      ).not.toBeInTheDocument();
     });
 
     it('shows an existing authorization again after a reload', async () => {

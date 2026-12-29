@@ -24,7 +24,7 @@ WHAT IT DOES, IN THIS ORDER
   2. Finds the package and the files that prove its origin.
   3. Creates a folder that only administrators and Windows can change.
   4. Compares the package with its checksum and its signed file list.
-  5. Extracts the package into the protected folder.
+  5. Checks the file list signer before it extracts the package into the protected folder.
   6. Compares every extracted file with the signed file list.
   7. Checks that TokenTimer signed the programs, the scripts and the file list.
   8. Compares the result with the receipt of the release.
@@ -38,11 +38,8 @@ One folder: C:\Program Files\TokenTimerAgentPackage-<version>. Its name ends wit
 ".unchecked" until all checks pass. If a check fails, the script deletes this folder. It
 also deletes an ".unchecked" folder that an interrupted check left behind.
 
-WHAT IT RESERVES IN WINDOWS
-
-While it works, the script reserves a name in the memory of Windows. A second check of the
-same version then stops, because both would use the same folder. Windows frees the name
-when the script ends. Nothing stays on the server.
+While it works, a temporary lock file next to the folder prevents a second check of
+the same version. Windows removes the lock file when the script closes it.
 
 WHAT IT NEVER DOES
 
@@ -90,8 +87,8 @@ $TokenTimerPublisherId = '1.3.6.1.4.1.311.97.535276256.465549240.620995232.62959
 # the Node.js project does.
 $NodeProgram = 'package/runtime/amd64/node.exe'
 
-# From this version on, each release includes a signed list of all the files in the package.
-$FirstVersionWithFileList = [version]'0.24.0'
+# A release after this one must ship a signed file list, including patch releases.
+$LastVersionWithoutFileList = [version]'0.23.0'
 
 # Earlier releases have no signed list. This table has the checksum of each of these
 # packages. A change in this table breaks the signature of this script, which you have
@@ -105,7 +102,11 @@ $PublishedChecksums = @{
 
 # Accept "v0.24.0", as written on the release page, as well as "0.24.0".
 $Version = $Version.Trim() -replace '^v', ''
-$ReleasePage = "https://github.com/tokentimerch/tokentimer-core/releases/tag/v$Version"
+$ReleasePage = if ($Version.Contains('-')) {
+    'the agent-release-attempt-N artifact of the release run. Sign in to GitHub and use the version in the archive name.'
+} else {
+    "https://github.com/tokentimerch/tokentimer-core/releases/tag/v$Version"
+}
 
 # The script extracts the package into the "unchecked" folder. After all checks, it renames
 # this folder to the final one. The downloaded files stay where they are.
@@ -134,6 +135,9 @@ function Invoke-AllSteps {
     # problem in the package.
     Assert-VersionIsValid
     Assert-ScriptIsNotRestricted
+    if (-not [Environment]::Is64BitProcess) {
+        Stop-Check -Problem 'This PowerShell process is 32-bit' -ToDo 'Use 64-bit PowerShell on Windows Server 2019 or later.'
+    }
     Assert-TarIsInstalled
 
     # Step 2. Find the package and the files that prove its origin.
@@ -153,11 +157,12 @@ function Invoke-AllSteps {
 
     # Step 4. Compare the package with its checksum and its signed file list.
     # This finds a damaged download, a changed package or a package of another version
-    # before the extraction. Step 7 then checks who signed the file list.
+    # before extraction. Step 5 checks the signer before expanding the archive.
     if ($package.HasReceipt) {
         Test-Checksum $package
         $receipt = Read-Receipt $package
     }
+    $fileListSignature = $null
     if ($package.HasFileList) {
         $fileListSignature = Read-FileListSignature $package
         $fileList = Read-FileList $package $fileListSignature
@@ -169,7 +174,7 @@ function Invoke-AllSteps {
     }
 
     # Step 5. Extract the package into the protected folder.
-    Expand-Package $package.Archive $UncheckedFolder
+    Expand-Package $package $UncheckedFolder $fileListSignature
     $extractedFiles = @(Get-ExtractedFiles $UncheckedFolder)
     # Windows programs (.exe) and PowerShell scripts (.ps1) contain a signature.
     $programs = @($extractedFiles | Where-Object { $_.Path -match '\.(exe|ps1)$' })
@@ -224,16 +229,16 @@ function Stop-Check {
 
 function Write-Refusal {
     Write-Host '  STOP  ' -ForegroundColor Red -NoNewline
-    Write-Host $script:Refusal.Problem
+    Write-Host ($script:Refusal.Problem -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '?')
     if ($script:Refusal.File) {
         # Show only the name of a file that is in the folder of this script.
         $displayedFile = $script:Refusal.File.Replace("$PSScriptRoot\", '')
-        Write-Host "        File:  $displayedFile"
+        Write-Host ("        File:  $displayedFile" -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '?')
     }
     # Write "To do:" before the first sentence and align the next ones below it.
     $label = 'To do:'
     foreach ($sentence in $script:Refusal.ToDo) {
-        Write-Host "        $label $sentence"
+        Write-Host ("        $label $sentence" -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '?')
         $label = '      '
     }
     Write-Host ''
@@ -247,7 +252,8 @@ function Write-Refusal {
 
 # The version becomes part of file names, so it must contain nothing else than a version.
 function Assert-VersionIsValid {
-    if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+    if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z' -or
+        -not (($Version -split '-')[0] -as [version])) {
         Stop-Check -Problem "'$Version' is not a version number" -ToDo @(
             'Use the version you downloaded, for example:'
             '.\verify-agent.ps1 -Version 0.24.0'
@@ -309,7 +315,7 @@ function Find-Package {
         IncludesNode      = $hasNode
 
         # The signed list of the packaged files ("inventory"), and its signature.
-        HasFileList       = $hasNode -or $versionNumber -ge $FirstVersionWithFileList
+        HasFileList       = $hasNode -or $versionNumber -gt $LastVersionWithoutFileList
         FileList          = "$packageName.inventory.json"
         FileListSignature = "$packageName.inventory.json.p7"
 
@@ -327,7 +333,7 @@ function Find-Package {
 function Assert-VersionCanBeChecked($Package) {
     if (-not $Package.HasFileList -and -not $PublishedChecksums[$Version]) {
         Stop-Check -Problem "This script cannot check version $Version" `
-            -ToDo 'Use version 0.21.0 or later.'
+            -ToDo 'Use a release with a signed file list, or version 0.21.0, 0.21.1, 0.22.0 or 0.23.0.'
     }
 }
 
@@ -350,22 +356,21 @@ function Assert-DownloadIsComplete($Package) {
 # Step 3. Protect the package while the script works
 # ==========================================================================
 
-# Two checks of the same version would use the same folder. This function reserves a name in
-# Windows, for the whole server. Windows frees it when the script ends, even after a crash.
+# Reserve the name in Program Files, where a standard account cannot preempt it.
 function Assert-NoOtherCheckIsRunning {
-    $reservedName = "Global\TokenTimerAgentPackage-$Version"
-    $isReservedNow = $false
     try {
-        $script:Reservation = New-Object System.Threading.Mutex `
-            $false, $reservedName, ([ref]$isReservedNow)
-    } catch {
-        # Another account has reserved the name. $isReservedNow is still false.
-    }
-    if (-not $isReservedNow) {
-        Stop-Check -Problem "Another check of version $Version is running on this server" -ToDo @(
-            'Wait until it ends, or close its window.'
+        $script:Reservation = [IO.FileStream]::new("$FinalFolder.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    } catch [UnauthorizedAccessException] {
+        Stop-Check -Problem 'This check needs administrator rights' -ToDo @(
+            'Open PowerShell with "Run as administrator".'
             'Then run the check again.'
         )
+    } catch [IO.IOException] {
+        if (($_.Exception.HResult -band 0xffff) -in @(32, 33)) {
+            Stop-Check -Problem "Another check of version $Version is running on this server" `
+                -ToDo 'Wait until it ends, then run the check again.'
+        }
+        Stop-Check -Problem 'Windows could not reserve the package folder' -File "$FinalFolder.lock" -ToDo $RunAgain
     }
 }
 
@@ -375,8 +380,8 @@ function Assert-FinalFolderIsFree {
         Stop-Check -Problem 'The folder for the checked package already exists' `
             -File $FinalFolder `
             -ToDo @(
-                'If the last check ended with "Ready to install", install from this folder.'
-                'Otherwise delete it, then run the check again.'
+                'The generic package and the package with Node.js share this folder.'
+                'When no installation uses it, remove this extracted folder and check the intended package again.'
             )
     }
 }
@@ -395,15 +400,30 @@ function New-ProtectedFolder([string]$Path) {
         )
     }
 
-    # The Windows command icacls changes who can use a folder. These numbers identify the
-    # two accounts in every Windows language. "F" gives all rights. "(OI)(CI)" also gives
-    # them on the files and folders created inside.
-    $windows = '*S-1-5-18:(OI)(CI)F'
-    $administrators = '*S-1-5-32-544:(OI)(CI)F'
-    # "/inheritance:r" removes the rights that other accounts get from the parent folder.
-    $rights = '/inheritance:r', '/grant:r', $windows, $administrators, '/Q'
-    $null = Invoke-WindowsTool 'icacls' (@($Path) + $rights)
-    if ($LASTEXITCODE -ne 0) {
+    # Install a fresh access list before copying any package data. Replacing
+    # grants for individual accounts can leave other explicit grants in place.
+    try {
+        $allowed = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM and Administrators
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $inherit = [Security.AccessControl.InheritanceFlags]'ObjectInherit, ContainerInherit'
+        foreach ($sid in $allowed) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl', $inherit, 'None', 'Allow'))
+        }
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        $actual = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if (!$actual.AreAccessRulesProtected -or $rules.Count -ne $allowed.Count) { throw 'Unexpected access list' }
+        foreach ($sid in $allowed) {
+            $matchesForSid = @($rules | Where-Object { $_.IdentityReference.Value -eq $sid })
+            if ($matchesForSid.Count -ne 1 -or $matchesForSid[0].IsInherited -or
+                $matchesForSid[0].AccessControlType -ne 'Allow' -or $matchesForSid[0].FileSystemRights -ne 'FullControl' -or
+                $matchesForSid[0].InheritanceFlags -ne $inherit -or $matchesForSid[0].PropagationFlags -ne 'None') {
+                throw 'Unexpected access rule'
+            }
+        }
+    } catch {
         Stop-Check -Problem 'Windows could not protect the folder of the package' `
             -File $Path -ToDo $RunAgain
     }
@@ -421,6 +441,7 @@ function Invoke-WindowsTool([string]$Tool, [string[]]$Arguments) {
 # Deletes the files that did not pass all the checks.
 function Remove-UncheckedFolder {
     if (Test-Path -LiteralPath $UncheckedFolder) {
+        Assert-NoPackageLinks $UncheckedFolder
         Remove-Item -LiteralPath $UncheckedFolder -Recurse -Force
     }
 }
@@ -492,7 +513,7 @@ function Read-FileListSignature($Package) {
     try {
         $envelope.Decode([IO.File]::ReadAllBytes($Package.FileListSignature))
         # Is the envelope still sealed? "$true" means that this line does not check who
-        # sealed it. Test-FileListSigner does that in step 7.
+        # sealed it. Steps 5 and 7 bind the signer to the trusted installer and programs.
         $envelope.CheckSignature($true)
     } catch {
         Stop-Check -Problem 'The signature of the file list is damaged' `
@@ -559,24 +580,144 @@ function Test-ComponentList($Package, $FileList) {
 # Step 5. Extract the package into the protected folder
 # ==========================================================================
 
-function Expand-Package([string]$Archive, [string]$Folder) {
-    # "-xzf" extracts the archive, and "-C" says into which folder.
-    $tar = "$env:SystemRoot\System32\tar.exe"
-    $tarMessages = Invoke-WindowsTool $tar @('-xzf', $Archive, '-C', $Folder)
-    if ($LASTEXITCODE -ne 0) {
-        Stop-Check -Problem "The package could not be extracted ($tarMessages)" `
-            -File $Archive `
-            -ToDo @(
-                'Make sure that the disk has enough free space, then run the check again.'
-                'If it stops again, contact TokenTimer support.'
-            )
+# Accept the same Windows-safe names and entry types as the inventory builder.
+# Read both listings before extracting anything. The verbose one identifies hard
+# links and symbolic links, the plain one gives the exact name for each entry.
+function Assert-PackageEntries([string[]]$Names, [string[]]$Details) {
+    if (!$Names.Count -or $Names.Count -gt 20000 -or $Names.Count -ne $Details.Count) {
+        Stop-Check -Problem 'The package file list could not be read safely'
+    }
+    $seen = @{}
+    for ($i = 0; $i -lt $Names.Count; $i++) {
+        $name = $Names[$i].TrimEnd('/')
+        $directory = $Details[$i].StartsWith('d')
+        if ((-not $directory -and -not $Details[$i].StartsWith('-')) -or
+            -not $Details[$i].EndsWith(" $($Names[$i])", [StringComparison]::Ordinal) -or
+            $Details[$i].Contains(' link to ') -or $Details[$i].Contains(' -> ') -or
+            $name.Length -gt 1024 -or $name -cnotmatch '^package(/[a-zA-Z0-9._-]{1,255})*\z' -or
+            (-not $directory -and ($name -ceq 'package' -or $name -cne $Names[$i])) -or $seen.ContainsKey($name)) {
+            Stop-Check -Problem 'The package contains a link or an unsupported entry'
+        }
+        foreach ($part in $name.Split('/')) {
+            if ($part.EndsWith('.') -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') {
+                Stop-Check -Problem 'The package contains an unsafe Windows file name'
+            }
+        }
+        $seen[$name] = $true
+    }
+    if (!$seen.ContainsKey('package/scripts/install-agent.ps1')) {
+        Stop-Check -Problem 'The package contains no program signed by TokenTimer'
+    }
+}
+
+# The inventory and installer share a certificate, including for the separately
+# signed Node.js package. Read just the installer on standard output. No archive
+# path selects a destination. Windows checks its timestamp and trust even after
+# the short-lived signing certificate expires.
+function Assert-InstallerSigner($Package, [string]$Folder, $FileListSignature) {
+    $path = 'package/scripts/install-agent.ps1'
+    $probe = Join-Path $Folder 'publisher.ps1'
+    $process = [Diagnostics.Process]::new()
+    try {
+        $process.StartInfo.FileName = "$env:SystemRoot\System32\tar.exe"
+        $process.StartInfo.WorkingDirectory = $Folder
+        $process.StartInfo.Arguments = "-xOzf download.tgz $path"
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.CreateNoWindow = $true
+        $process.StartInfo.RedirectStandardOutput = $true
+        $process.StartInfo.RedirectStandardError = $true
+        $output = [IO.File]::Open($probe, 'CreateNew', 'Write', 'None')
+        try {
+            $null = $process.Start()
+            $errors = $process.StandardError.ReadToEndAsync()
+            $inputStream = $process.StandardOutput.BaseStream
+            $buffer = [byte[]]::new(65536)
+            while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if ($output.Length + $count -gt 16MB) {
+                    $process.Kill()
+                    Stop-Check -Problem 'The installer in this package is too large'
+                }
+                $output.Write($buffer, 0, $count)
+            }
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0 -or $errors.Result -or !$output.Length) {
+                Stop-Check -Problem 'The installer in this package could not be read'
+            }
+        } finally { $output.Dispose() }
+
+        $signature = Get-AuthenticodeSignature -LiteralPath $probe
+        Assert-SignatureIsValid $signature $path
+        if ((Get-CertificateUsages $signature.SignerCertificate) -cnotcontains $TokenTimerPublisherId) {
+            Stop-Check -Problem 'A program or script was not signed by TokenTimer' -File $path
+        }
+        if ((Get-CertificateSha256 $signature.SignerCertificate) -cne (Get-CertificateSha256 $FileListSignature.Certificate)) {
+            Stop-Check -Problem 'The file list and the programs do not have the same signer' `
+                -File $Package.FileListSignature
+        }
+    } finally {
+        $process.Dispose()
+        if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
+    }
+}
+
+# Refuse reparse points before traversing a directory, including a staging
+# directory left behind by an older or interrupted check.
+function Assert-NoPackageLinks([string]$Folder) {
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($Folder)
+    while ($pending.Count) {
+        $path = $pending.Pop()
+        $attributes = [IO.File]::GetAttributes($path)
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Stop-Check -Problem 'A package folder contains a link. Keep it for administrator review' -ToDo $RunAgain
+        }
+        if ($attributes -band [IO.FileAttributes]::Directory) {
+            foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($path)) { $pending.Push($entry) }
+        }
+    }
+}
+
+function Expand-Package($Package, [string]$Folder, $FileListSignature) {
+    # tar.exe cannot represent all Windows download paths. Work with a fixed,
+    # relative name under the protected folder and check the copy's digest.
+    $copy = Join-Path $Folder 'download.tgz'
+    $stream = [IO.File]::Open($copy, 'CreateNew', 'Write', 'None')
+    try {
+        $script:PackageLock.Position = 0
+        $script:PackageLock.CopyTo($stream)
+    } finally { $stream.Dispose() }
+    $staged = Lock-File $copy
+    try {
+        if ((Get-FileSha256 $copy) -cne $Package.Checksum) {
+            Stop-Check -Problem 'The package changed while it was copied' -File $Package.Archive
+        }
+        $tar = "$env:SystemRoot\System32\tar.exe"
+        Push-Location -LiteralPath $Folder
+        try {
+            if ($Package.HasFileList) {
+                try {
+                    $names = @(& $tar -tzf download.tgz 2>$null)
+                    if ($LASTEXITCODE) { throw 'Cannot read archive' }
+                    $details = @(& $tar -tvzf download.tgz 2>$null)
+                    if ($LASTEXITCODE) { throw 'Cannot read archive' }
+                } catch { Stop-Check -Problem 'The archive file list is damaged' -File $Package.Archive }
+                Assert-PackageEntries $names $details
+                Assert-InstallerSigner $Package $Folder $FileListSignature
+            }
+            $null = Invoke-WindowsTool $tar @('-xzf', 'download.tgz')
+            if ($LASTEXITCODE -ne 0) {
+                Stop-Check -Problem 'The package could not be extracted' -File $Package.Archive `
+                    -ToDo 'Check the available disk space and download the package again.'
+            }
+        } finally { Pop-Location }
+    } finally {
+        $staged.Dispose()
+        Remove-Item -LiteralPath $copy -Force
     }
 
-    # The owner of a file can always change its rights. Make the Administrators group the
-    # owner, instead of the account that runs this script.
-    # "/T" includes everything in the folder.
+    Assert-NoPackageLinks $Folder
     $administrators = '*S-1-5-32-544'
-    $null = Invoke-WindowsTool 'icacls' @($Folder, '/setowner', $administrators, '/T', '/Q')
+    $null = Invoke-WindowsTool 'icacls' @($Folder, '/setowner', $administrators, '/T', '/L', '/Q')
     if ($LASTEXITCODE -ne 0) {
         Stop-Check -Problem 'Windows could not change the owner of the extracted files' `
             -File $Folder -ToDo $RunAgain
@@ -787,7 +928,7 @@ $script:Refusal = $null
 $script:PackageLock = $null
 $script:Reservation = $null
 $script:CreatedFolder = $false
-Write-Host "TokenTimer agent $Version"
+Write-Host ("TokenTimer agent $Version" -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', '?')
 try {
     Invoke-AllSteps
 } catch {

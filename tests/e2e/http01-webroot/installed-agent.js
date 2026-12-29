@@ -22,6 +22,7 @@ const tls = require("node:tls");
 
 const { buildCandidate } = require("../../../scripts/certops-agent-package");
 const { createApiFixture } = require("../helpers/certops-api-fixture");
+const { renewByToken, verifyServedLeaf } = require("./automation-renewal");
 
 const REPO = path.resolve(__dirname, "../../..");
 const API = "http://127.0.0.1:4000";
@@ -178,6 +179,7 @@ async function serve(certificate) {
 async function issue(names, name, challenge) {
   const certificate = { names, certPath: path.join(deployDir, name) };
   const port = await serve(certificate);
+  certificate.port = port;
   const { job } = await api("jobs", "POST", issueBody(names, certificate.certPath, challenge, port), 201);
   assert.ok(job.subjectId);
   certificate.id = job.subjectId;
@@ -364,4 +366,26 @@ step("the scheduler renews both certificates after a restart", async () => {
   }
   assert.equal(servedTokens(SITE_NAMES[0]).size, tokens + 1);
   assert.deepEqual(fs.readdirSync(challengeDir), []);
+});
+
+step("a workspace token renews the served certificate after independent approval", async () => {
+  const previous = readLeaf(site);
+  await verifyServedLeaf(site.port, SITE_NAMES[0], previous);
+  const challenges = servedTokens(SITE_NAMES[0]).size;
+  const reviewer = await createApiFixture(API);
+  try {
+    await fixture.pool.query(
+      "INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'workspace_manager')",
+      [fixture.workspaceId, reviewer.userId],
+    );
+    await fixture.pool.query("UPDATE workspaces SET certops_require_approval_always=true WHERE id=$1", [fixture.workspaceId]);
+    await renewByToken({ origin: API, owner: fixture, reviewer, certificateId: site.id, finishedJob });
+    const renewed = readLeaf(site);
+    assert.notEqual(renewed.serialNumber, previous.serialNumber);
+    await verifyServedLeaf(site.port, SITE_NAMES[0], renewed);
+    assert.equal(servedTokens(SITE_NAMES[0]).size, challenges + 1);
+    assert.deepEqual(fs.readdirSync(challengeDir), []);
+  } finally {
+    await reviewer.cleanup();
+  }
 });

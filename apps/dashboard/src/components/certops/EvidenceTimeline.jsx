@@ -658,7 +658,7 @@ export default function EvidenceTimeline({
                   <Text fontSize='sm' fontWeight='bold'>
                     {jobOperationLabel(job.operation)}
                   </Text>
-                  <JobStatusBadge status={job.status} />
+                  <JobStatusBadge job={job} />
                   {job.source ? (
                     <CertOpsBadge>{job.source}</CertOpsBadge>
                   ) : null}

@@ -3,6 +3,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { once } = require("node:events");
 const http = require("node:http");
 const path = require("node:path");
@@ -159,6 +160,25 @@ describe("SAML protocol layer", () => {
         "sso/saml-protocol.js",
       ],
     );
+  });
+
+  it("allows only the POST form's submit handler and fallback button script", async (t) => {
+    const connection = connectionFor("acme", { authnRequestBinding: "HTTP-POST" });
+    const { browser } = await startCaller(t, { loadConnection: async () => connection });
+    const response = await browser().get("/auth/saml/acme");
+    assert.equal(response.status, 200);
+    assert.match(response.headers["content-type"], /^text\/html/);
+    const handler = response.text.match(/<body onload="([^"]+)">/);
+    const scripts = [...response.text.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.ok(handler);
+    assert.equal(scripts.length, 1);
+    const hash = (code) => `'sha256-${createHash("sha256").update(code).digest("base64")}'`;
+    assert.equal(response.headers["content-security-policy"], [
+      "default-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+      "form-action https://idp.example.test",
+      `script-src 'unsafe-hashes' ${hash(handler[1])}`,
+      `script-src-elem ${hash(scripts[0][1])}`,
+    ].join("; "));
   });
 
   it("runs a sign-in for a caller with its own connections, state and accounts", async (t) => {

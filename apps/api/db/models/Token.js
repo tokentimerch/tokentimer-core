@@ -387,7 +387,16 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
     updateFields.push(`name = $${paramIndex++}`);
     values.push(name);
   }
+  let expiryGuard = "";
   if (expiration !== undefined) {
+    // Imports and confirmed duplicates can reach this write without the
+    // manual edit checks. Only the linked token's UTC date is valid.
+    expiryGuard = `AND NOT EXISTS (
+      SELECT 1 FROM workspace_automation_tokens a
+       WHERE a.inventory_token_id = tokens.id
+         AND (a.workspace_id IS DISTINCT FROM tokens.workspace_id
+              OR (a.expires_at AT TIME ZONE 'UTC')::date IS DISTINCT FROM $${paramIndex}::date)
+    )`;
     updateFields.push(`expiration = $${paramIndex++}`);
     values.push(expiration);
   }
@@ -543,6 +552,7 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
     UPDATE tokens 
     SET ${updateFields.join(", ")}
     WHERE id = $1
+    ${expiryGuard}
     RETURNING *
   `;
 
@@ -552,6 +562,14 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
       const token = result.rows[0];
 
       if (!token) {
+        if (expiryGuard && (await db.query(
+          "SELECT 1 FROM workspace_automation_tokens WHERE inventory_token_id = $1", [id],
+        )).rowCount) {
+          const error = new Error("This reminder follows the automation token's expiration. Create a replacement token in Workspaces to change it.");
+          error.code = "AUTOMATION_TOKEN_EXPIRY_MANAGED";
+          error.statusCode = 409;
+          throw error;
+        }
         throw new Error("Token not found or update failed");
       }
 
@@ -576,6 +594,7 @@ const update = async (id, tokenData, { client: transactionClient = null, manualE
     return await runUpdate(pool);
   } catch (error) {
     // Enhanced error logging for database operations
+    if (error?.code === "AUTOMATION_TOKEN_EXPIRY_MANAGED") throw error;
     logger.error("update() database error:", {
       message: error.message,
       code: error.code,

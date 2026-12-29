@@ -497,7 +497,7 @@ export default function ExecutorJobsPanel({
                     >
                       {jobOperationLabel(job.operation)}
                     </Text>
-                    <JobStatusBadge status={job.status} />
+                    <JobStatusBadge job={job} />
                     <Text
                       fontSize='xs'
                       color={muted}

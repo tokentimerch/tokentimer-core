@@ -24,7 +24,7 @@ import { postJson, formatPayload } from "./notify/webhooks.js";
 import { deliverPagerDutyExpiration, reconcilePagerDutyIncidents } from "./pagerduty-incidents.js";
 import { uniqueWebhookDestinations, webhookDestinationId } from "./shared/webhookDestinations.js";
 import alertEligibility from "@tokentimer/alert-eligibility";
-import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
+import { recordAlertDelivery, webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deliveryWindow.js";
 import crypto from "node:crypto";
 import { failureMetadata } from "./failure-metadata.js";
@@ -301,15 +301,24 @@ function buildEmailContent(alert, resolvedDays) {
 // Read only the failure code and the retry decision saved when this alert
 // was queued. Do not send job payloads or internal errors to recipients.
 const RENEWAL_DELIVERY_JOB_SQL = `SELECT j.id, j.error_code,
-  (SELECT l.metadata->>'retryStage' FROM certificate_job_log l
+  queued.metadata->>'retryStage' AS retry_stage,
+  queued.metadata->>'retryBlockReason' AS retry_block_reason
+  FROM certificate_jobs j LEFT JOIN LATERAL (
+  SELECT l.metadata FROM certificate_job_log l
     WHERE l.workspace_id = j.workspace_id AND l.job_id = j.id
       AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
       AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
       AND l.metadata->>'renewalAlert' = 'queued'
-    ORDER BY l.created_at DESC LIMIT 1) AS retry_stage
-  FROM certificate_jobs j WHERE j.id = $1 AND j.workspace_id = $2`;
+    ORDER BY l.created_at DESC LIMIT 1
+  ) queued ON TRUE WHERE j.id = $1 AND j.workspace_id = $2`;
 
 function renewalRetryAdvice(job) {
+  if (job?.retry_block_reason === "ca_capacity") {
+    return "The next automatic retry is waiting for capacity at its certificate authority. Check in-flight jobs before intervening.";
+  }
+  if (job?.retry_block_reason === "agent_offline") {
+    return "The next automatic retry is queued, but its assigned agent is offline or retired. Check the agent and the job status before intervening.";
+  }
   if (job?.retry_stage === "eligible") {
     return "An automatic retry is eligible after one hour. Check the job log and current status before intervening.";
   }
@@ -2293,19 +2302,12 @@ async function deliverAlerts({
                   ? "RECIPIENT_VERIFICATION_UNAVAILABLE"
                   : (gated.code || "NO_VERIFIED_RECIPIENTS");
                 errorMessage = errorCode;
-                await client.query(
-                  `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,'email',$5,$6,$7)`,
-                  [
-                    alert.id,
-                    alert.owner_user_id,
-                    alert.token_id,
-                    alert.workspace_id,
-                    infrastructure ? "failed" : "blocked",
-                    errorCode,
-                    JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
-                  ],
-                );
+                await recordAlertDelivery(client, alert, {
+                  channel: "email",
+                  status: infrastructure ? "failed" : "blocked",
+                  errorMessage: errorCode,
+                  metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
+                });
               } else if (trimmed.length === 0) {
                 success = false;
                 errorCode = eligibilityTerminal ? gated.code || "NO_VERIFIED_RECIPIENTS" : null;
@@ -2376,38 +2378,22 @@ async function deliverAlerts({
                     if (liveCode === "RECIPIENT_VERIFICATION_UNAVAILABLE") {
                       verificationDeferred = true;
                       channelRecipients[recipientKey] = { state: "unavailable", code: liveCode };
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "email",
-                          "failed",
-                          liveCode,
-                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "email",
+                        status: "failed",
+                        errorMessage: liveCode,
+                        metadata: JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
+                      });
                       continue;
                     }
                     emailEligibilitySkips += 1;
                     channelRecipients[recipientKey] = { state: "excluded", code: liveCode };
-                    await client.query(
-                      `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                      [
-                        alert.id,
-                        alert.owner_user_id,
-                        alert.token_id,
-                        alert.workspace_id,
-                        "email",
-                        "blocked",
-                        errorCode,
-                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
-                      ],
-                    );
+                    await recordAlertDelivery(client, alert, {
+                      channel: "email",
+                      status: "blocked",
+                      errorMessage: errorCode,
+                      metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
+                    });
                     continue;
                   }
                   if (priorEmailSuccess.has(recipientKey)) {
@@ -2431,24 +2417,16 @@ async function deliverAlerts({
                       await deliveryState.assertRecipient(client, alert.workspace_id, "email", { contactId: contactIdByEmail.get(rcpt), destination: rcpt });
                     },
                   });
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "email",
-                      res.success ? "success" : "failed",
-                      res.success ? null : res.error || null,
-                      JSON.stringify({
-                        group_id: groupIdUsed,
-                        recipient: rcpt,
-                        ...renewalAlertGroups,
-                      }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "email",
+                    status: res.success ? "success" : "failed",
+                    errorMessage: res.success ? null : res.error || null,
+                    metadata: JSON.stringify({
+                      group_id: groupIdUsed,
+                      recipient: rcpt,
+                      ...renewalAlertGroups,
+                    }),
+                  });
                   // Increment metric for each email delivery attempt
                   try {
                     cDelivery
@@ -2547,27 +2525,21 @@ async function deliverAlerts({
                     webhookEndpoints[blankHash] = "permanent";
                     if (priorPermanent.has(blankHash)) continue;
                     errors.push(`${kind}: Invalid webhook URL`);
-                    await client.query(
-                      `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                       VALUES ($1, $2, $3, $4, 'webhooks', 'failed', $5, $6)`,
-                      [
-                        alert.id,
-                        alert.owner_user_id,
-                        alert.token_id,
-                        alert.workspace_id,
-                        "Invalid webhook URL",
-                        JSON.stringify({
-                          kind,
-                          urlDomain: null,
-                          urlHash: blankHash,
-                          group_id: groupIdUsedForWebhooks,
-                          ...renewalAlertGroups,
-                          terminal: true,
-                          code: "WEBHOOK_INVALID_URL",
-                          retryGeneration: webhookGeneration,
-                        }),
-                      ],
-                    );
+                    await recordAlertDelivery(client, alert, {
+                      channel: "webhooks",
+                      status: "failed",
+                      errorMessage: "Invalid webhook URL",
+                      metadata: JSON.stringify({
+                        kind,
+                        urlDomain: null,
+                        urlHash: blankHash,
+                        group_id: groupIdUsedForWebhooks,
+                        ...renewalAlertGroups,
+                        terminal: true,
+                        code: "WEBHOOK_INVALID_URL",
+                        retryGeneration: webhookGeneration,
+                      }),
+                    });
                     continue;
                   }
                   consideredEndpoints += 1;
@@ -2831,43 +2803,35 @@ async function deliverAlerts({
                     priorSuccess.add(urlHash);
                   }
                   // Log each individual webhook delivery attempt
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "webhooks",
-                      res.success ? "success" : "failed",
-                      res.success ? null : res.error || null,
-                      JSON.stringify({
-                        kind,
-                        urlDomain: webhookLogDomain(url),
-                        urlHash,
-                        ...(kind === "pagerduty" && { destination_id: urlHash }),
-                        group_id: groupIdUsedForWebhooks,
-                        ...renewalAlertGroups,
-                        payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
-                          ? "endpoint_health"
-                          : isCertRenewalFailedWebhook
-                            ? "cert_renewal_failed"
-                            : isAgentHealthWebhook
-                              ? "agent_health"
-                              : "token_expiry",
-                        endpoint_transition: isEndpointHealthWebhook
-                          ? tokenData?.transition || null
-                          : null,
-                        agent_transition: isAgentHealthWebhook
-                          ? tokenData?.transition || null
-                          : null,
-                        terminal: endpointTerminal === true,
-                        retryGeneration: webhookGeneration,
-                        ...(res.code ? { code: res.code } : {}),
-                      }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "webhooks",
+                    status: res.success ? "success" : "failed",
+                    errorMessage: res.success ? null : res.error || null,
+                    metadata: JSON.stringify({
+                      kind,
+                      urlDomain: webhookLogDomain(url),
+                      urlHash,
+                      ...(kind === "pagerduty" && { destination_id: urlHash }),
+                      group_id: groupIdUsedForWebhooks,
+                      ...renewalAlertGroups,
+                      payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
+                        ? "endpoint_health"
+                        : isCertRenewalFailedWebhook
+                          ? "cert_renewal_failed"
+                          : isAgentHealthWebhook
+                            ? "agent_health"
+                            : "token_expiry",
+                      endpoint_transition: isEndpointHealthWebhook
+                        ? tokenData?.transition || null
+                        : null,
+                      agent_transition: isAgentHealthWebhook
+                        ? tokenData?.transition || null
+                        : null,
+                      terminal: endpointTerminal === true,
+                      retryGeneration: webhookGeneration,
+                      ...(res.code ? { code: res.code } : {}),
+                    }),
+                  });
                 }
                 if (delegatedDistributionRecovery) {
                   const historical = await client.query(`SELECT destination_id,resolved_at FROM certops_distribution_pagerduty
@@ -3001,19 +2965,12 @@ async function deliverAlerts({
                     ? "RECIPIENT_VERIFICATION_UNAVAILABLE"
                     : (gatedPhones.code || "NO_VERIFIED_RECIPIENTS");
                   errorMessage = errorCode;
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,'whatsapp',$5,$6,$7)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      infrastructure ? "failed" : "blocked",
-                      errorCode,
-                      JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "whatsapp",
+                    status: infrastructure ? "failed" : "blocked",
+                    errorMessage: errorCode,
+                    metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
+                  });
                 } else if (trimmed.length === 0) {
                   success = false;
                   errorCode = eligibilityTerminal ? gated.code || "NO_VERIFIED_RECIPIENTS" : null;
@@ -3046,24 +3003,16 @@ async function deliverAlerts({
                     errorMessage = isDistributionAlert(alert)?"WHATSAPP_DISTRIBUTION_TEMPLATE_NOT_CONFIGURED":"WHATSAPP_ENDPOINT_TEMPLATE_NOT_CONFIGURED";
                     errorCode = errorMessage;
                     try {
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "whatsapp",
-                          "failed",
-                          errorMessage,
-                          JSON.stringify({
-                            group_id: groupIdUsed,
-                            reason:
-                              "Set TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN and TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED in environment variables or System Settings",
-                          }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "whatsapp",
+                        status: "failed",
+                        errorMessage,
+                        metadata: JSON.stringify({
+                          group_id: groupIdUsed,
+                          reason:
+                            "Set TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN and TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED in environment variables or System Settings",
+                        }),
+                      });
                     } catch (_logErr) {
                       logger.debug("Delivery log write failed", {
                         ...failureMetadata(_logErr),
@@ -3202,18 +3151,12 @@ async function deliverAlerts({
                         if (liveCode === "RECIPIENT_VERIFICATION_UNAVAILABLE") {
                           verificationDeferred = true;
                           channelRecipients[String(rcpt).trim()] = { state: "unavailable", code: liveCode };
-                          await client.query(
-                            `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                             VALUES ($1,$2,$3,$4,'whatsapp','failed',$5,$6)`,
-                            [
-                              alert.id,
-                              alert.owner_user_id,
-                              alert.token_id,
-                              alert.workspace_id,
-                              liveCode,
-                              JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
-                            ],
-                          );
+                          await recordAlertDelivery(client, alert, {
+                            channel: "whatsapp",
+                            status: "failed",
+                            errorMessage: liveCode,
+                            metadata: JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
+                          });
                           continue;
                         }
                         whatsAppEligibilitySkips += 1;
@@ -3254,35 +3197,27 @@ async function deliverAlerts({
                       } catch (_) {
                         logger.debug("Metrics recording failed", failureMetadata(_));
                       }
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "whatsapp",
-                          res.success ? "success" : "failed",
-                          res.success ? null : res.error || null,
-                          JSON.stringify({
-                            group_id: groupIdUsed,
-                            recipient: rcpt,
-                            messageSid: res.messageSid || null,
-                            contentSid: selectedContentSid,
-                            payload_type: isEndpointHealthWhatsApp
-                              ? "endpoint_health"
-                              : "token_expiry",
-                            template_kind: isEndpointHealthWhatsApp
-                              ? endpointTransition === "down"
-                                ? "endpoint_down"
-                                : "endpoint_recovered"
-                              : isExpired
-                                ? "token_expired"
-                                : "token_expires",
-                          }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "whatsapp",
+                        status: res.success ? "success" : "failed",
+                        errorMessage: res.success ? null : res.error || null,
+                        metadata: JSON.stringify({
+                          group_id: groupIdUsed,
+                          recipient: rcpt,
+                          messageSid: res.messageSid || null,
+                          contentSid: selectedContentSid,
+                          payload_type: isEndpointHealthWhatsApp
+                            ? "endpoint_health"
+                            : "token_expiry",
+                          template_kind: isEndpointHealthWhatsApp
+                            ? endpointTransition === "down"
+                              ? "endpoint_down"
+                              : "endpoint_recovered"
+                            : isExpired
+                              ? "token_expired"
+                              : "token_expires",
+                        }),
+                      });
                       channelRecipients[String(rcpt).trim()] = res.success
                         ? { state: "sent" }
                         : { state: "failed", code: res.error || "PARTIAL_FAILURE" };
@@ -3310,20 +3245,12 @@ async function deliverAlerts({
               // make a later replay treat the opt-out as retryable.
               if (!success && trimmed.length === 0 && !eligibilityTerminal) {
                 try {
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "whatsapp",
-                      errorMessage === "ORG_RATE_LIMIT" ? "deferred" : "failed",
-                      errorMessage,
-                      JSON.stringify({ group_id: groupIdUsed }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "whatsapp",
+                    status: errorMessage === "ORG_RATE_LIMIT" ? "deferred" : "failed",
+                    errorMessage,
+                    metadata: JSON.stringify({ group_id: groupIdUsed }),
+                  });
                 } catch (error) {
                   logger.warn("WhatsApp operation failed", failureMetadata(error));
                 }
@@ -3356,19 +3283,11 @@ async function deliverAlerts({
             // Catch-all: if an exception occurred during WhatsApp processing, log it
             if (channel === "whatsapp") {
               try {
-                await client.query(
-                  `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-                  [
-                    alert.id,
-                    alert.owner_user_id,
-                    alert.token_id,
-                    alert.workspace_id,
-                    "whatsapp",
-                    "failed",
-                    e.message,
-                  ],
-                );
+                await recordAlertDelivery(client, alert, {
+                  channel: "whatsapp",
+                  status: "failed",
+                  errorMessage: e.message,
+                });
               } catch (error) {
                 logger.warn("WhatsApp operation failed", failureMetadata(error));
               }
@@ -3388,19 +3307,11 @@ async function deliverAlerts({
             channel !== "whatsapp"
           ) {
             const endTimer = hLatency.labels(channel, channel).startTimer();
-            await client.query(
-              `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-              [
-                alert.id,
-                alert.owner_user_id,
-                alert.token_id,
-                alert.workspace_id,
-                channel,
-                success ? "success" : "failed",
-                errorMessage,
-              ],
-            );
+            await recordAlertDelivery(client, alert, {
+              channel,
+              status: success ? "success" : "failed",
+              errorMessage,
+            });
             try {
               endTimer();
             } catch (_err) {
