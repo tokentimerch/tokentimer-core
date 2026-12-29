@@ -419,6 +419,7 @@
           "claim-first versus stop has a deterministic claimed result with reconciliation",
           "stop-first while claimant holds job row cancels the claim without a deadlock",
           "INSERT cannot bypass lifecycle protection by directly creating claimed work",
+          "rejects a result if PostgreSQL rolls back a transaction after a handled statement error",
           "unchanged endpoint captures remain independent of a held quota lock",
           "endpoint rotation acquires quota before monitor ownership, allowing deletion to finish",
           "late endpoint result cannot create tokens, management or mutate a recreated endpoint",
