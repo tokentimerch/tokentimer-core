@@ -1568,7 +1568,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
         entries.push({
           label: 'Recipient',
           value:
-            md.recipient_type === 'existing_user' ? 'existing user' : 'new user',
+            md.recipient_type === 'existing_user'
+              ? 'existing user'
+              : 'new user',
         });
       }
       if (md.invitation_id)
@@ -1576,7 +1578,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       if (md.invited_by)
         entries.push({ label: 'Invited by', value: md.invited_by });
       if (md.reason) entries.push({ label: 'Reason', value: md.reason });
-      return entries.map(({ label, value }) => ({ label, value: String(value) }));
+      return entries.map(({ label, value }) => ({
+        label,
+        value: String(value),
+      }));
     } catch (_) {
       return [];
     }
