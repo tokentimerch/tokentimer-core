@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Bind the test harness to the reviewed product
         shell: pwsh
@@ -24,7 +24,10 @@ jobs:
           $parent = 'b0ed10dc80504a12f89c184cc66c75921659e8a4'
           $first = 'fc64ad07e5b7866b53a2d5e405d0953b29522622'
           $second = '0f8f699503788f229a77450e0b80e5a13b0fa65e'
-          $direct = git show --no-patch --format=%P HEAD
+          $third = 'f6be8808c6b9714530336b15e31777b0c6794dc1'
+          $current = git show --no-patch --format=%P HEAD
+          if ($LASTEXITCODE -or $current -cne $third) { throw 'Unexpected third harness revision' }
+          $direct = git show --no-patch --format=%P $third
           if ($LASTEXITCODE -or $direct -cne $second) { throw 'Unexpected second harness revision' }
           $parents = git show --no-patch --format=%P $second
           if ($LASTEXITCODE -or $parents -cne $first) { throw 'Unexpected first harness revision' }

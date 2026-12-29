@@ -109,7 +109,11 @@ if ($Step -eq 'Install') {
     $env:Path = "$lab;$env:Path"
     $arguments = @('--api-url',$env:TT_API,'--workspace-id',$env:TT_WORKSPACE,'--ca-bundle',"$lab\ca.pem")
     $script:Checkpoint = 'installer'
-    & "$lab\package\scripts\install-agent.ps1" @arguments
+    # Use the native Windows PowerShell installer environment. The install
+    # lock calls the .NET Framework Mutex constructor with a security descriptor.
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $env:PSModulePath = $null
+    & $powershell -NoProfile -NonInteractive -File "$lab\package\scripts\install-agent.ps1" @arguments
     if ($LASTEXITCODE) { throw 'Installer failed' }
     return
 }
