@@ -38,6 +38,7 @@ export default function WindowsStoreBindingGuide({
   enabled,
   group,
   names,
+  keyAlgorithm,
   store,
 }) {
   const saved = certopsProgress(ctx).materialWindowsStoreBinding;
@@ -146,6 +147,7 @@ export default function WindowsStoreBindingGuide({
           setup,
           workspaceId: ctx.workspaceId,
           names,
+          keyAlgorithm,
           address: store.address,
           mount: store.mount,
           caFile: store.caFile,
@@ -204,14 +206,18 @@ export default function WindowsStoreBindingGuide({
           </Button>
         </StatusPanel>
       )}
-      <PrimaryButton
-        wrapLabel
-        isDisabled={!canAssign}
-        isLoading={busy}
-        onClick={assign}
-      >
-        Authorize Windows store installation
-      </PrimaryButton>
+      {binding ? (
+        <Text fontSize='sm'>This agent is already authorized.</Text>
+      ) : (
+        <PrimaryButton
+          wrapLabel
+          isDisabled={!canAssign}
+          isLoading={busy}
+          onClick={assign}
+        >
+          Authorize Windows store installation
+        </PrimaryButton>
+      )}
       {error && <StatusPanel status='error'>{error}</StatusPanel>}
       {local && (
         <>
@@ -228,9 +234,9 @@ export default function WindowsStoreBindingGuide({
                 {usesTokenFile ? (
                   <ListItem>
                     Save a read-only store token for this server in{' '}
-                    <Code>{WINDOWS_STORE_TOKEN_FILE}</Code>, then restrict the
-                    file with the command below. Replace the token before it
-                    expires.
+                    <Code display='inline'>{WINDOWS_STORE_TOKEN_FILE}</Code>,
+                    then restrict the file with the command below. Replace the
+                    token before it expires.
                   </ListItem>
                 ) : (
                   <ListItem>
@@ -240,18 +246,21 @@ export default function WindowsStoreBindingGuide({
                 )}
                 <ListItem>
                   Merge the settings below into{' '}
-                  <Code>{agentConfigPathFor('windows')}</Code>. Keep the
-                  existing agentId, serverUrl and workspaceId, and add to
-                  existing lists instead of replacing them. Save as UTF-8
-                  without a byte order mark.
+                  <Code display='inline'>{agentConfigPathFor('windows')}</Code>.
+                  Keep the existing agentId, serverUrl and workspaceId, keep
+                  your own execution.keysDir if you set one, and add to existing
+                  lists instead of replacing them. Save as UTF-8 without a byte
+                  order mark.
                 </ListItem>
                 <ListItem>
                   If an application reads the private key under its own account,
                   add that account&apos;s SID to serviceAccountSids.
                 </ListItem>
                 <ListItem>
-                  Restart the agent. Nothing is installed until you request the
-                  rollout.
+                  Check the other operations this agent allows: these settings
+                  turn on execution and turn off dry run for the whole agent.
+                  Then restart it. This certificate is installed only when you
+                  request the rollout.
                 </ListItem>
               </OrderedList>
               {usesTokenFile && (
