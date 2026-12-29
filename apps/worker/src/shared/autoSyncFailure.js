@@ -41,12 +41,18 @@ export async function requestAutoSyncApi(runId, phase, send) {
 export function sanitizeAutoSyncError(value) {
   if (value == null) return null;
   const text = String(value);
-  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.)$/;
+  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.|Integration host is not listed in (?:VAULT|AZURE_VAULT|GITHUB|GITLAB)_ADDRESS_ALLOWLIST\.)$/;
   return safe.test(text) ? text : "Auto-sync failed; review provider access and scan settings.";
 }
 
 export function formatAutoSyncError(err) {
   const status = Number(err?.response?.status);
+  const { code, setting } = err?.response?.data || {};
+  if (status === 400 && code === "INTEGRATION_HOST_ALLOWLIST_DENIED") {
+    // Only our own wording passes the filter. Anything else keeps the status line.
+    const message = `Integration host is not listed in ${setting}.`;
+    if (sanitizeAutoSyncError(message) === message) return message;
+  }
   if (Number.isInteger(status) && status >= 400 && status <= 599) return `Provider request failed (HTTP ${status}).`;
   if (["ECONNABORTED", "ETIMEDOUT"].includes(err?.code)) return "Provider request timed out.";
   return "Auto-sync failed; review provider access and scan settings.";
