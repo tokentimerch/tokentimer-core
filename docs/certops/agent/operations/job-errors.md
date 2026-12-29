@@ -26,7 +26,8 @@ jobs arrives as `policy.checked` items; execution steps report
   For Windows ACME store jobs, open the job details and choose **Recover on
   original agent** after entering a reason and acknowledging uncertainty.
   Keep that agent and its protected state in place. If the continuation verifies
-  the installation, the historical job details identify the resolving job.
+  the installation, **Jobs** shows the original job as **Reconciled** and its
+  details identify the resolving job.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
   If **Recover on original agent** is unavailable, preserve the agent journal,
