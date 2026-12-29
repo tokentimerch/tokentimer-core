@@ -604,6 +604,9 @@ const shadows = {
   none: 'none',
 };
 
+// The opaque muted color used by modal fields also works on nested panels.
+const fieldPlaceholder = { color: 'dashboard.modal.muted', opacity: 1 };
+
 // Component styles
 const components = {
   Button: {
@@ -728,14 +731,7 @@ const components = {
           bg: 'rgba(255, 255, 255, 0.95)',
           color: 'gray.900',
         },
-        _placeholder: {
-          _light: {
-            color: 'gray.500', // Better contrast for placeholders in light mode
-          },
-          _dark: {
-            color: 'gray.500',
-          },
-        },
+        _placeholder: fieldPlaceholder,
         _dark: {
           borderColor: 'gray.600',
         },
@@ -988,14 +984,7 @@ const components = {
       _light: {
         borderColor: 'gray.400',
       },
-      _placeholder: {
-        _light: {
-          color: 'gray.500',
-        },
-        _dark: {
-          color: 'gray.500',
-        },
-      },
+      _placeholder: fieldPlaceholder,
       _dark: {
         borderColor: 'gray.600',
       },

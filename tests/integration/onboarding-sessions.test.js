@@ -259,6 +259,42 @@ describe("Onboarding sessions", function () {
     expect(viewerEndpoint.blockers[0].code).to.equal("ROLE_REQUIRED");
   });
 
+  it("guards resets against newer revisions and replacement sessions at the same revision", async () => {
+    const url = path(otherWorkspaceId, "/mega");
+    const write = async (expectedRevision, goal) => {
+      const { body } = await request(BASE)
+        .put(url)
+        .set("Cookie", owner.cookie)
+        .send({ expectedRevision, intent: { goal } })
+        .expect(200);
+      return body.session;
+    };
+    const reset = (body) => request(BASE)
+      .post(url + "/reset")
+      .set("Cookie", owner.cookie)
+      .send(body);
+    const first = await write(0, "track_asset");
+    const guard = { expectedId: first.id, expectedRevision: first.revision };
+    await reset({ expectedRevision: 1 }).expect(400);
+    await reset({ ...guard, expectedId: "invalid" }).expect(400);
+    await reset({ ...guard, expectedRevision: 0 }).expect(400);
+    const updated = await write(1, "monitor_https");
+    const stale = await reset(guard).expect(409);
+    expect(stale.body.code).to.equal("REVISION_CONFLICT");
+    expect(stale.body.current).to.deep.equal(updated);
+    const fresh = { ...guard, expectedRevision: updated.revision };
+    const results = await Promise.all([reset(fresh), reset(fresh)]);
+    expect(results.map((r) => r.status).sort()).to.deep.equal([200, 409]);
+    expect(results.find((r) => r.status === 409).body.current.exists).to.equal(false);
+    const replacement = await write(0, "certops_observe");
+    expect(replacement.revision).to.equal(first.revision);
+    expect(replacement.id).not.to.equal(first.id);
+    const previous = await reset(guard).expect(409);
+    expect(previous.body.current).to.deep.equal(replacement);
+    const kept = await request(BASE).get(url).set("Cookie", owner.cookie).expect(200);
+    expect(kept.body.session).to.deep.equal(replacement);
+  });
+
   it("resets only the session, never created assets", async () => {
     const res = await request(BASE)
       .post(path(workspaceId, "/mega/reset"))

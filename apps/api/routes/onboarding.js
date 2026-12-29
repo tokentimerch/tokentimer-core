@@ -12,6 +12,7 @@ const { isCertOpsEnabled } = require("../services/certops/settings");
 const {
   OnboardingValidationError,
   assertFlow,
+  validateSessionReset,
   validateSessionWrite,
 } = require("../services/onboarding/sessionSchema");
 const {
@@ -223,6 +224,7 @@ router.post(`${BASE}/:flow/reset`, ...guards, async (req, res) => {
       userId: req.user.id,
       workspaceId: req.workspace.id,
       flow,
+      condition: validateSessionReset(req.body),
     });
     if (removed) await audit(req, "ONBOARDING_RESET", { flow });
     res.json({ reset: removed });
