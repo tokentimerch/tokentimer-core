@@ -1,0 +1,62 @@
+name: "Trial / Automation token renewal on systemd"
+on:
+  push:
+    branches: [test/automation-native-1284]
+    paths:
+      - .github/workflows/trial-automation-linux.yml
+      - native/linux/**
+permissions:
+  contents: read
+env:
+  TT_TRIAL_EDITION: core
+  TT_TRIAL_CORE_SHA: "c2993659da955fd07ac7d6d372030c1c4a3b80ad"
+  TT_TRIAL_EDITION_SHA: "c2993659da955fd07ac7d6d372030c1c4a3b80ad"
+jobs:
+  linux:
+    name: Installed systemd service and token renewal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TT_TRIAL_CORE_SHA }}
+          persist-credentials: false
+      - name: Verify candidate and installed-service checks
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TT_TRIAL_CORE_SHA"
+          git log -1 --format='%H %s'
+          grep -F 'a workspace token renews the served certificate' tests/e2e/http01-webroot/installed-agent.js
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: "11.28.8"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the candidate workflow's Certbot version
+        run: |
+          sudo python3 -m venv /opt/certbot
+          sudo /opt/certbot/bin/pip install certbot==4.2.0
+      - name: Start the application
+        run: docker compose -f deploy/compose/docker-compose.test.yml up --detach --build --wait api
+      - name: Verify installed service, approval and certificate over TLS
+        env:
+          NODE_ENV: test
+          CERTOPS_ENABLED: "true"
+          CERTOPS_CSR_DISPOSABLE_STACK: "1"
+          CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+        run: |
+          set -euo pipefail
+          sudo --preserve-env env "PATH=$PATH" node --test --test-reporter=tap tests/e2e/http01-webroot/installed-agent.js | tee "$RUNNER_TEMP/results.tap"
+          grep -E '^ok [0-9]+ - a workspace token renews the served certificate after independent approval$' "$RUNNER_TEMP/results.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/results.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/results.tap"
+      - name: Stop the application and check service removal
+        if: always()
+        run: |
+          docker compose -f deploy/compose/docker-compose.test.yml down --volumes --remove-orphans
+          if systemctl is-active --quiet tokentimer-agent.service; then exit 1; fi
+          test ! -e /etc/systemd/system/tokentimer-agent.service
