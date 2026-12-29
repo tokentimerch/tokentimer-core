@@ -1542,36 +1542,43 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     }
   }
 
-  function formatMemberMetadata(ev) {
+  function getMemberMetadataEntries(ev) {
     try {
       const md = ev?.metadata || {};
-      const parts = [];
+      const entries = [];
       if (
         ev.action === 'WORKSPACE_ADMIN_RECOVERED' &&
         ev.subject_user_id != null
       ) {
-        parts.push(`New owner ID: ${ev.subject_user_id}`);
+        entries.push({ label: 'New owner ID', value: ev.subject_user_id });
       }
-      if (md.email) parts.push(`Email: ${md.email}`);
+      if (md.email) entries.push({ label: 'Email', value: md.email });
       const previousRole = md.previous_role ?? md.old_role;
       const role = md.role ?? md.new_role;
       if (previousRole && role) {
-        parts.push(`Role: ${previousRole} -> ${role}`);
+        entries.push({ label: 'Role', value: `${previousRole} -> ${role}` });
       } else if (role) {
-        parts.push(`Role: ${role}`);
+        entries.push({ label: 'Role', value: role });
       }
-      if (md.removed_role) parts.push(`Removed role: ${md.removed_role}`);
-      if (md.workspace_name) parts.push(`Workspace: ${md.workspace_name}`);
-      if (md.recipient_type)
-        parts.push(
-          `Recipient: ${md.recipient_type === 'existing_user' ? 'existing user' : 'new user'}`
-        );
-      if (md.invitation_id) parts.push(`Invitation ID: ${md.invitation_id}`);
-      if (md.invited_by) parts.push(`Invited by: ${md.invited_by}`);
-      if (md.reason) parts.push(`Reason: ${md.reason}`);
-      return parts.length > 0 ? parts.join(' | ') : '';
+      if (md.removed_role)
+        entries.push({ label: 'Removed role', value: md.removed_role });
+      if (md.workspace_name)
+        entries.push({ label: 'Workspace', value: md.workspace_name });
+      if (md.recipient_type) {
+        entries.push({
+          label: 'Recipient',
+          value:
+            md.recipient_type === 'existing_user' ? 'existing user' : 'new user',
+        });
+      }
+      if (md.invitation_id)
+        entries.push({ label: 'Invitation ID', value: md.invitation_id });
+      if (md.invited_by)
+        entries.push({ label: 'Invited by', value: md.invited_by });
+      if (md.reason) entries.push({ label: 'Reason', value: md.reason });
+      return entries.map(({ label, value }) => ({ label, value: String(value) }));
     } catch (_) {
-      return '';
+      return [];
     }
   }
 
@@ -2121,7 +2128,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       action === 'INVITE_EMAIL_SENT' ||
       action === 'INVITATION_CANCELLED'
     ) {
-      const formatted = formatMemberMetadata(ev);
+      const formatted = getMemberMetadataEntries(ev)
+        .map(({ label, value }) => `${label}: ${value}`)
+        .join(' | ');
       if (formatted) return formatted;
     }
 
@@ -2259,6 +2268,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
   function getEventMetadataEntries(ev) {
     const certOpsEntries = getRecentCertOpsMetadataEntries(ev);
     if (certOpsEntries?.length) return certOpsEntries;
+    if (ev.action === 'WORKSPACE_ADMIN_RECOVERED') {
+      const entries = getMemberMetadataEntries(ev);
+      if (entries.length) return entries;
+    }
     const formatted = formatEventMetadata(ev);
     if (!formatted) return [];
 
