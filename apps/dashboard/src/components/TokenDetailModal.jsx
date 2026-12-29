@@ -497,7 +497,7 @@ function TokenDetailModal({
                   : null}
                 {renderContactGroupsField()}
 
-                {isEditing
+                {isEditing && !token.automation_token_expires_on
                   ? renderEditable(
                       'Asset expiration',
                       'expiresAt',
@@ -513,6 +513,14 @@ function TokenDetailModal({
                           : 'Asset expiration',
                         token.expiresAt
                       )}
+                {token.automation_token_expires_on
+                  ? renderField(
+                      'Expiration source',
+                      token.expiresAt === token.automation_token_expires_on
+                        ? 'Automation token. Create a replacement in Workspaces to change the expiry.'
+                        : `Reminder date differs from the automation token expiry (${token.automation_token_expires_on} UTC). Check the token in Workspaces.`
+                    )
+                  : null}
                 {token.source_dimensions?.kvDeadline === 'manual'
                   ? renderField('Expiration source', 'Set in TokenTimer')
                   : token.source_dimensions?.kvDeadline === 'secret_field'
