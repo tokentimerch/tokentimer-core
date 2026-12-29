@@ -13,6 +13,7 @@ import CreateManualJobModal from '../../src/components/certops/CreateManualJobMo
 import SetupRenewalModal from '../../src/components/certops/SetupRenewalModal.jsx';
 
 const mocks = vi.hoisted(() => ({
+  killSwitch: vi.fn(),
   agents: vi.fn(),
   createJob: vi.fn(),
   setUpCertificateRenewal: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock('../../src/components/certops/useCertOpsControllerClusters.js', () => ({
 }));
 vi.mock('../../src/components/certops/useCertOps.js', () => ({
   useCertOpsIsWorkspaceAdmin: () => false,
-  useCertOpsWorkspaceKillSwitch: () => ({ certOpsPaused: false }),
+  useCertOpsWorkspaceKillSwitch: mocks.killSwitch,
 }));
 vi.mock('../../src/components/certops/AgentShellConsole.jsx', () => ({
   default: () => <div data-testid='agent-shell-console' />,
@@ -81,6 +82,7 @@ const fill = (label, value) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.killSwitch.mockReturnValue({ certOpsPaused: false });
   const agents = [
     {
       id: 'web-agent',
@@ -100,6 +102,57 @@ beforeEach(() => {
   mocks.createJob.mockResolvedValue({ job: { id: 'job-1' } });
   mocks.setUpCertificateRenewal.mockResolvedValue({ job: { id: 'job-1' } });
   mocks.listRenewalProfiles.mockResolvedValue({ items: [] });
+});
+
+describe('solo issue', () => {
+  it.each(['http-01', 'dns-01'])(
+    'submits %s only after explicit confirmation',
+    async challenge => {
+      mocks.killSwitch.mockReturnValue({
+        certOpsPaused: false,
+        certOpsRequireApprovalAlways: false,
+        jobApprovalMode: 'solo_confirmation',
+      });
+      show(<CreateManualJobModal isOpen onClose={vi.fn()} />);
+      fill(/^Operation/, 'issue');
+      fill(/^Idempotency key/, 'key-1');
+      const confirm = screen.getByRole('button', {
+        name: 'Confirm and create job',
+      });
+      expect(confirm).toBeDisabled();
+      fill(/^Target domain/, 'www.example.com');
+      fill(/^Command ref/, 'certbot-csr');
+      fill(/^CA endpoint/, CA);
+      fill(/^Cert file path/, '/etc/ssl/www.pem');
+      fill(/^Agent/, 'web-agent');
+      if (challenge === 'http-01') {
+        fill(/^Domain validation/, 'http-01');
+        fill(/^Webroot name/, 'site');
+      } else {
+        fill(/^DNS provider/, 'cloudflare');
+        fill(/^DNS zone/, 'example.com');
+      }
+      expect(mocks.createJob).not.toHaveBeenCalled();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+      await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+      const body = mocks.createJob.mock.calls[0][1];
+      expect(body).toMatchObject({
+        operation: 'issue',
+        assignedAgentId: 'web-agent',
+        soloConfirm: true,
+      });
+      expect(body.payload).toEqual({
+        target: { type: 'domain', reference: 'www.example.com' },
+        commandRef: 'certbot-csr',
+        caEndpoint: CA,
+        certPath: '/etc/ssl/www.pem',
+        ...(challenge === 'http-01'
+          ? { challengeType: 'http-01', webrootRef: 'site' }
+          : { dnsProvider: 'cloudflare', dnsZone: 'example.com' }),
+      });
+    }
+  );
 });
 
 describe('manual issue job', () => {
