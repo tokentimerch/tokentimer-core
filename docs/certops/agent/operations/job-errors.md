@@ -9,6 +9,12 @@ jobs arrives as `policy.checked` items; execution steps report
 
 ## Uncertain results
 
+- **Windows Certificate Store requires FullLanguage PowerShell**. Check the
+  agent account's [App Control or AppLocker policy](../windows-runtime.md#restricted-powershell).
+  The current attempt stopped before issuing or installing a certificate.
+  If an earlier attempt reported an unknown effect, check the issuer and
+  `LocalMachine\My` before recovery. A certificate may already exist.
+
 - **`orphaned_unknown_effect` / `needsOperatorReconciliation`**: live host
   state is uncertain (failed multi-target rollback, first-ever deploy with
   no prior backup after a post-deploy failure, unresolved local side-effect

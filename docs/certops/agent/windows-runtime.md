@@ -152,10 +152,14 @@ The agent supports native Windows service installation. Its runtime differs from
     owner check on credential and state files, and the removal of the used
     bootstrap token from the service registry value. The owner check refuses a
     file owned by the built-in Administrator account, because the mode does not
-    expose that account's exact SID. SYSTEM and Administrators are accepted.
-  - Do not work: the key and certificate checks of jobs that target the Windows
-    Certificate Store destination, including the IIS updates that follow. Those
-    jobs fail.
+    expose that account's exact SID. For a verified file with the wrong owner,
+    an administrator can use `icacls "C:\path\to\file" /setowner *S-1-5-32-544`
+    to assign ownership to Administrators. Verify the file's origin and access
+    rules first. Never take ownership of an unknown file to force acceptance.
+  - Windows Certificate Store renewals and recoveries require `FullLanguage`.
+    The agent checks before issuing a certificate. If the policy changes during
+    a job, the certificate may already be issued or installed. [Check the job
+    result before retrying](operations/job-errors.md#uncertain-results).
   - Depend on the policy, untested: the installer and the packaged scripts for
     external ACME clients and shared certificate import. The policy must trust
     their publisher.

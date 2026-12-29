@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { X509Certificate } = require("node:crypto");
 const { createHash } = require("node:crypto");
-const { inspectStoreOnlyCertificate, inspectPendingStoreRequest, observeStoreOnlyPredecessor, installStoreOnlyCertificate } = require("./store-only");
+const { storeOnlyPowerShellError, inspectStoreOnlyCertificate, inspectPendingStoreRequest, observeStoreOnlyPredecessor, installStoreOnlyCertificate } = require("./store-only");
 const { storeSnapshotTargetError } = require("../adcs-windows-iis");
 
 const certificatePem = fs.readFileSync(path.join(__dirname, "../verify/fixtures/selfsigned.crt.pem"), "utf8");
@@ -31,6 +31,27 @@ function exec(response, error = null) {
 function inspect(response, error) {
   return inspectStoreOnlyCertificate({ certificatePem, containerName, now, execFileImpl: exec(response, error) });
 }
+
+test("store jobs require a successful FullLanguage probe without exposing command output", async () => {
+  for (const [stdout, error] of [["FullLanguage\r\n"], ["ConstrainedLanguage"], ["RestrictedLanguage"],
+    ["NoLanguage"], [""], ["unexpected secret"], ["FullLanguage", new Error("secret")]]) {
+    const calls = [];
+    const message = await storeOnlyPowerShellError({ execFileImpl(file, args, options, done) {
+      calls.push(file);
+      assert.deepEqual(args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+      assert.match(args[3], /\$PSModuleAutoLoadingPreference = 'None'/);
+      assert.match(args[3], /\$ExecutionContext\.SessionState\.LanguageMode$/);
+      assert.ok(!Object.keys(options.env).some(key => key.toLowerCase() === "psmodulepath"));
+      done(error, stdout, "secret");
+    } });
+    assert.deepEqual(calls, ["powershell.exe"]);
+    if (stdout === "FullLanguage\r\n" && !error) assert.equal(message, null);
+    else {
+      assert.match(message, /FullLanguage PowerShell/);
+      assert.doesNotMatch(message, /secret/);
+    }
+  }
+});
 
 test("native store proof requires the exact certificate and protected machine key", async () => {
   assert.equal((await inspect(facts())).status, "complete");
@@ -411,4 +432,27 @@ test("lease loss after installation keeps the result recoverable without a secon
     const recovery = await require("../index").runWindowsIisDeployTail({ ...args, storeRecovery: true });
     assert.equal(recovery.status, "succeeded"); assert.equal(accepts, 1); assert.equal(evidence, 1);
   } finally { store.installStoreOnlyCertificate = original; }
+});
+
+test("checks the PowerShell policy before Windows Store issuance or recovery", async () => {
+  const native = require("../capabilities/store-platform").isNativeWindowsAmd64();
+  for (const issuerKind of ["adcs", "acme"]) {
+    for (const action of ["renew", "continue-enrollment"]) {
+      const probes = [];
+      const result = await require("../index").executeJob({
+        job: { action, issuerKind, keyMode: "os-store-managed", mode: "real",
+          target: { type: "windows-cert-store", reference: "app.example.com", store: "My" } },
+        jobId: "store-policy-test",
+        executionContext: { execution: {}, windowsExecFileImpl(file, args, options, done) {
+          probes.push(file);
+          assert.match(args.at(-1), /LanguageMode$/);
+          done(null, "ConstrainedLanguage\r\n", "");
+        } },
+        client: {},
+      });
+      assert.equal(result.status, "blocked");
+      assert.deepEqual(probes, native ? ["powershell.exe"] : []);
+      assert.match(result.errorMessage, native ? /FullLanguage PowerShell.*App Control/ : /not qualified/);
+    }
+  }
 });

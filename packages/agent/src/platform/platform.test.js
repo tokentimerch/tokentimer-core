@@ -566,8 +566,8 @@ describe("platform: owner check under PowerShell Constrained Language Mode", () 
       "", // Get-Acl returned no descriptor
       "G:SYD:P(A;;FA;;;S-1-5-18)", // the only SID belongs to an access entry
       "D:P(A;;FA;;;SY)O:SY", // the owner is not where the format puts it
-      "O:LAG:SYD:P(A;;FA;;;SY)", // built-in Administrator, not one fixed SID
-      "O:DAG:SYD:P(A;;FA;;;SY)",
+      "O:LONGG:SYD:P(A;;FA;;;SY)",
+      "O:DAG-no-descriptor",
       "O:SYSTEMG:SYD:P(A;;FA;;;SY)",
       "O:S-1-5-18xG:SYD:P(A;;FA;;;SY)",
       "O:G:SYD:P(A;;FA;;;SY)",
@@ -828,5 +828,23 @@ describe("platform: clearWindowsServiceBootstrapToken", () => {
       attempted: false, cleared: false, reason: "not running on Windows",
     });
     assert.deepEqual(spawn.calls, []);
+  });
+});
+
+describe("platform: untrusted security descriptor owner aliases", () => {
+  const owner = stdout => platform.readWindowsOwnerSid("C:\\state\\credential", {
+    spawn: fakeSpawn({ powershell: () => ({ stdout }) }),
+  });
+
+  it("identifies untrusted owner aliases without echoing the security descriptor", () => {
+    for (const alias of ["LA", "DA"]) {
+      assert.throws(() => owner(`sddl=O:${alias}G:SYD:P(A;;FA;;;SY)\r\n`), error => {
+        assert.match(error.message, new RegExp(`untrusted owner ${alias}`));
+        assert.match(error.message, /set the owner to Administrators or SYSTEM/);
+        assert.doesNotMatch(error.message, /G:SYD/);
+        if (alias === "LA") assert.match(error.message, /built-in Administrator/);
+        return true;
+      });
+    }
   });
 });
