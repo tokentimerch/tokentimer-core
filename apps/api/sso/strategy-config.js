@@ -450,7 +450,8 @@ function createProviderStrategyConfig(factoryDeps = {}) {
       authnRequestBinding: usesHttpPost ? "HTTP-POST" : "HTTP-Redirect",
       skipRequestCompression: usesHttpPost,
       wantAssertionsSigned: true,
-      wantAuthnResponseSigned: toBool(wantAuthnResponseSigned, false),
+      // Verify the enclosing response before node-saml decrypts an assertion.
+      wantAuthnResponseSigned: isSet(decryptionKey) || toBool(wantAuthnResponseSigned, false),
       acceptedClockSkewMs: security.clockSkewSec * 1000,
       validateInResponseTo,
       audience: isSet(audience) ? audience : issuer,

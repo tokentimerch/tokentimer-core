@@ -62,6 +62,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **SAML sign-in handles unexpected messages safely.** The API rejects malformed or unusually large messages and records `message_refused` for affected callbacks. [Large group lists](docs/authentication/sso.md#map-groups-and-recover-access) can trigger this limit. **Operator action:** before upgrading, configure any IdP whose provider has a decryption key to sign both the response and the assertion.
+
 - **Assistant access ends on account deletion.** Deleting an account revokes its assistant connections and unused setup codes. Unclaimed certificate requests are cancelled. A deleted workspace creator can no longer grant an assistant implicit administrator access.
 
 - **Revocation checks refuse more metadata addresses.** An agent no longer contacts an approved CRL or OCSP name that resolves to a known cloud metadata address outside the link-local ranges. Private PKI addresses still work.
