@@ -40,6 +40,9 @@ router.post("/api/v1/workspaces/:workspaceId/automation-tokens", ...manage, asyn
       workspaceId: req.workspace.id, userId: req.user.id, options,
     }));
   } catch (error) {
+    if (error?.code === "INSUFFICIENT_ROLE") {
+      return res.status(403).json({ error: error.message, code: error.code });
+    }
     return next(error);
   }
 });
@@ -53,6 +56,9 @@ router.delete("/api/v1/workspaces/:workspaceId/automation-tokens/:tokenId", ...m
     if (!token) return res.status(404).json({ error: "Automation token not found" });
     return res.json({ token });
   } catch (error) {
+    if (error?.code === "INSUFFICIENT_ROLE") {
+      return res.status(403).json({ error: error.message, code: error.code });
+    }
     return next(error);
   }
 });

@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "5d2e514518e7e48479d9c7a7484e57b20aec8e96b035abfd6e010de911eba65a"
+          "sha256": "db8440ae590acf4b9f6d2dce504d095722fd25e00b436d9f7be8e4712c1e1519"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "5d2e514518e7e48479d9c7a7484e57b20aec8e96b035abfd6e010de911eba65a"
+          "sha256": "db8440ae590acf4b9f6d2dce504d095722fd25e00b436d9f7be8e4712c1e1519"
         },
         {
           "id": "auth-route-compat-contract",

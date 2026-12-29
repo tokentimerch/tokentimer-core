@@ -78,6 +78,58 @@ async function setupWorkspace(t) {
   return { app, path, vault, issue, users, workspace, other };
 }
 
+test("creation and revocation wait for the manager's current role", async (t) => {
+  const { app, path, users, workspace } = await setupWorkspace(t);
+  const create = user => request(app).post(path).set("x-test-user", user)
+    .send({ name: "Managed credential", scopes: ["scan"] });
+  // The owner has no membership row. An explicit viewer role must override that fallback.
+  const { body: { token } } = await create("owner").expect(201);
+  const revoke = user => request(app).delete(`${path}/${token.id}`).set("x-test-user", user);
+  const snapshot = async () => (await pool.query(`SELECT
+    (SELECT count(*) FROM workspace_automation_tokens WHERE workspace_id=$1) AS credentials,
+    (SELECT count(*) FROM tokens WHERE workspace_id=$1) AS inventory,
+    (SELECT count(*) FROM audit_events WHERE workspace_id=$1) AS audit,
+    (SELECT inventory_token_id FROM workspace_automation_tokens WHERE id=$2 AND revoked_at IS NULL) AS linked`,
+  [workspace, token.id])).rows[0];
+  const before = await snapshot();
+  assert.equal(before.linked, token.inventory_token_id);
+  for (const [user, change, operation] of [
+    ["manager", "UPDATE workspace_memberships SET role='viewer' WHERE workspace_id=$1 AND user_id=$2", create],
+    ["creator", "DELETE FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2", revoke],
+    ["owner", "INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'viewer')", revoke],
+  ]) {
+    const blocker = await pool.connect();
+    let pending;
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspace]);
+      await blocker.query(change, [workspace, users[user]]);
+      pending = Promise.resolve(operation(user));
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        const waiters = await blocker.query(
+          "SELECT pid FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))",
+        );
+        if (waiters.rowCount) break;
+        assert.ok(Date.now() < deadline, "The request must wait for the role change");
+        await delay(20);
+      }
+      await blocker.query("COMMIT");
+      const response = await pending;
+      assert.equal(response.status, 403);
+      assert.equal(response.body.code, "INSUFFICIENT_ROLE");
+      assert.equal(Object.hasOwn(response.body, "plaintextToken"), false);
+      assert.deepEqual(await snapshot(), before);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await pending?.catch(() => {});
+    }
+  }
+  await pool.query("DELETE FROM workspace_memberships WHERE workspace_id=$1 AND user_id=$2", [workspace, users.owner]);
+  await revoke("owner").expect(200);
+});
+
 test("a mixed transfer is rejected atomically and only the actor sees their personal audit", async (t) => {
   const { app, issue, path, workspace, other, users } = await setupWorkspace(t);
   await pool.query("INSERT INTO workspace_memberships(workspace_id,user_id,role) VALUES ($1,$2,'workspace_manager')", [other, users.manager]);
