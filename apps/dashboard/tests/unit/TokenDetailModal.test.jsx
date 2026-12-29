@@ -131,6 +131,16 @@ describe('TokenDetailModal', () => {
     ).toBeGreaterThan(10);
   });
 
+  it('keeps a linked reminder date read-only and identifies a stale date', () => {
+    renderModal({ ...baseToken, automation_token_expires_on: '2027-03-27' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByDisplayValue(baseToken.name)).toBeEnabled();
+    expect(screen.queryByDisplayValue(baseToken.expiresAt)).toBeNull();
+    expect(
+      screen.getByText(/Reminder date differs.*2027-03-27 UTC/)
+    ).toBeInTheDocument();
+  });
+
   it('preserves editing and saving for every general-asset field', async () => {
     const updated = { ...baseToken, name: 'Updated credential' };
     const onTokenUpdated = vi.fn();

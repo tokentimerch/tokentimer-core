@@ -153,6 +153,37 @@ test("file import preview and confirmation select the manual match before linked
   assert.deepEqual(await rows(), [linked, { id: manual.id, expiration: "2098-09-01", source_object_id: null }]);
 });
 
+test("a linked reminder exposes its UTC expiry and refuses manual changes through either write route", async (t) => {
+  const { app, workspace, issue } = await setupWorkspace(t);
+  const { body: { token } } = await issue();
+  const expiry = token.expires_at.slice(0, 10);
+  const url = `/api/tokens/${token.inventory_token_id}`;
+  const { body: reminder } = await request(app).get(url).set("x-test-user", "manager").expect(200);
+  assert.equal(reminder.automation_token_expires_on, expiry);
+  const { body: list } = await request(app).get("/api/tokens").query({ workspace_id: workspace })
+    .set("x-test-user", "manager").expect(200);
+  assert.equal(list.items.find(item => item.id === reminder.id).automation_token_expires_on, expiry);
+  const edit = patch => request(app).put(url).set("x-test-user", "manager").send(patch);
+  const duplicate = request(app).post("/api/tokens").set("x-test-user", "manager")
+    .send({ workspace_id: workspace, name: reminder.name, location: reminder.location, type: "api_key",
+      category: "key_secret", expiresAt: "2098-01-01", confirm_duplicate: true });
+  for (const action of [edit({ expiresAt: "2098-01-01" }), edit({ expiration: null }), duplicate]) {
+    const { body } = await action.expect(409);
+    assert.equal(body.code, "AUTOMATION_TOKEN_EXPIRY_MANAGED");
+  }
+  const { body: edited } = await edit({ notes: "Rotation owner", expiresAt: expiry }).expect(200);
+  assert.equal(edited.notes, "Rotation owner");
+  assert.equal(edited.expiresAt, expiry);
+  assert.equal(edited.automation_token_expires_on, expiry);
+  await pool.query(`UPDATE workspace_automation_tokens SET created_at = NOW() - INTERVAL '2 days',
+    expires_at = NOW() - INTERVAL '1 day' WHERE id=$1`, [token.id]);
+  const { body: stale } = await request(app).get(url).set("x-test-user", "manager").expect(200);
+  assert.notEqual(stale.automation_token_expires_on, stale.expiresAt);
+  await edit({ expiresAt: "2020-01-01" }).expect(409);
+  const { body: repaired } = await edit({ expiresAt: stale.automation_token_expires_on }).expect(200);
+  assert.equal(repaired.expiresAt, stale.automation_token_expires_on);
+});
+
 test("a quick expiry edit preserves cost and key size until explicitly cleared", async (t) => {
   const { app, workspace } = await setupWorkspace(t);
   const { body: token } = await request(app).post("/api/tokens").set("x-test-user", "manager")
