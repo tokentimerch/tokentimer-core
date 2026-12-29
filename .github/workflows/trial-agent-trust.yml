@@ -1,0 +1,42 @@
+name: Trial / Windows agent verification on a disposable host
+on:
+  push:
+    branches: [test/windows-generic-trust-024]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/test/windows-generic-trust-024'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the source, signing run and original release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD^) -ne '74beb12e87800e553cca6f91d5c84291a0d22ba8') { throw 'Unexpected source' }
+          if ((git diff --name-only HEAD^ HEAD) -join ',' -ne '.github/workflows/trial-agent-trust.yml,native/check-agent-trust.ps1') { throw 'Unexpected changes' }
+          $run = gh api repos/tokentimerch/tokentimer-core/actions/runs/52553458010 | ConvertFrom-Json
+          if ($run.run_attempt -ne 3 -or $run.head_sha -ne 'bf87d2a0d1c8a058087c6eed33d28c2bb446269e' -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/windows-agent-release-signing.yml' -or $run.event -ne 'workflow_dispatch') { throw 'Unexpected signing source' }
+          $art = gh api repos/tokentimerch/tokentimer-core/actions/artifacts/18161512012 | ConvertFrom-Json
+          if ($art.name -ne 'agent-signed-release-attempt-3' -or $art.workflow_run.id -ne $run.id -or $art.digest -ne 'sha256:c3c4cbc278cfa4ad38e41f8bbab7a1b37a96fa1cf0261ea9aaa2d507373839d3' -or $art.expired) { throw 'Unexpected artifact' }
+          gh release download v0.23.0 -R tokentimerch/tokentimer-core --dir historical -p 'tokentimer-agent-0.23.0.tgz' -p 'tokentimer-agent-0.23.0.tgz.sha256' -p windows-authenticode.json
+          if ($LASTEXITCODE) { throw 'Release download failed' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: 18161512012
+          run-id: 52553458010
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: rehearsal
+      - name: Verify publisher and package online and without outbound connectivity
+        shell: pwsh
+        run: ./native/check-agent-trust.ps1
