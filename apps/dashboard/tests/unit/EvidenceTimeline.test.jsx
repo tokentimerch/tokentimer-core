@@ -557,6 +557,22 @@ describe('EvidenceTimeline', () => {
     expect(onJobChanged).toHaveBeenCalledOnce();
   });
 
+  it('shows a job whose outcome was verified later as reconciled', () => {
+    useCertOpsJobTimelineMock.mockReturnValue({
+      job: baseJob({
+        status: 'orphaned_unknown_effect',
+        needsOperatorReconciliation: false,
+      }),
+      logEntries: [],
+      evidence: [],
+      loading: false,
+      error: '',
+    });
+    renderWithProviders(<EvidenceTimeline jobId='job-1' />);
+    expect(screen.getByText('Reconciled')).toBeInTheDocument();
+    expect(screen.queryByText('Needs reconciliation')).not.toBeInTheDocument();
+  });
+
   it('does not offer cancellation on a completed job', () => {
     useCertOpsJobTimelineMock.mockReturnValue({
       job: baseJob(),
