@@ -3,6 +3,8 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
+const fs = require("node:fs");
+const Module = require("node:module");
 const { pathToFileURL } = require("url");
 
 async function importFresh(relativePath) {
@@ -59,6 +61,57 @@ describe("autoSyncFailure helpers", () => {
       assert.equal(mod.sanitizeAutoSyncError(message), "Auto-sync failed; review provider access and scan settings.");
       assert.equal(mod.formatAutoSyncError({ response: { status: 403, data: { error: message } } }), "Provider request failed (HTTP 403).");
     }
+  });
+
+  it("keeps only the fixed host allowlist diagnostic in worker and public run history", async () => {
+    const worker = await importFresh("apps/worker/src/shared/autoSyncFailure.js");
+    const file = path.resolve(__dirname, "../../apps/api/services/autoSyncProvenance.js");
+    const module = new Module(file);
+    module.require = () => ({}); // The function under test uses no dependency.
+    module._compile(fs.readFileSync(file, "utf8"), file);
+    const { sanitizePublicAutoSyncError } = module.exports;
+    const code = "INTEGRATION_HOST_ALLOWLIST_DENIED";
+    const detail = "provider body https://fixture.example.test/";
+    for (const setting of ["VAULT", "AZURE_VAULT", "GITHUB", "GITLAB"]) {
+      const key = setting + "_ADDRESS_ALLOWLIST";
+      const data = { code, setting: key, error: detail };
+      const result = worker.formatAutoSyncError({ response: { status: 400, data } });
+      assert.equal(result, "Integration host is not listed in " + key + ".");
+      assert.equal(worker.sanitizeAutoSyncError(result), result);
+      assert.equal(sanitizePublicAutoSyncError(result), result);
+      assert.equal(worker.formatAutoSyncError({ response: { status: 403, data } }),
+        "Provider request failed (HTTP 403).");
+    }
+    const data = { code, setting: detail, error: detail };
+    assert.equal(worker.formatAutoSyncError({ response: { status: 400, data } }),
+      "Provider request failed (HTTP 400).");
+    assert.equal(sanitizePublicAutoSyncError(detail),
+      "Auto-sync failed; review provider access and scan settings.");
+
+    const recorded = [];
+    const client = {
+      async query(sql, values) {
+        if (sql.includes("UPDATE auto_sync_configs")) {
+          recorded.push(values[0]);
+          return { rows: [{ consecutive_failures: 3 }] };
+        }
+        if (sql.includes("INSERT INTO operational_notifications")) {
+          recorded.push(values[7]);
+          return { rows: [{ id: "fixture-incident" }] };
+        }
+        assert.match(sql, /INSERT INTO audit_events/);
+        recorded.push(values[2].error);
+        return { rows: [] };
+      },
+    };
+    const errorMessage = worker.formatAutoSyncError({ response: {
+      status: 400, data: { code, setting: "VAULT_ADDRESS_ALLOWLIST", error: detail },
+    } });
+    await worker.recordAutoSyncFailure(client, {
+      configId: "fixture-config", workspaceId: "fixture-workspace", provider: "vault",
+      createdBy: 1, errorMessage, httpStatus: 400,
+    }, (email) => recorded.push(email.message));
+    assert.deepEqual(recorded, Array(4).fill("Integration host is not listed in VAULT_ADDRESS_ALLOWLIST."));
   });
 
   it("formatAutoSyncError reports HTTP status without provider bodies", async () => {

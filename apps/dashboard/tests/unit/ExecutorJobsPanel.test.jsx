@@ -1111,6 +1111,28 @@ describe('ExecutorJobsPanel manual-reconciliation visibility', () => {
     ).toBe(true);
   });
 
+  it('shows a verified outcome as reconciled and keeps the open one flagged', () => {
+    const unknown = { status: 'orphaned_unknown_effect' };
+    useCertOpsJobsMock.mockReturnValue(
+      jobsState({
+        jobs: [
+          job({ ...unknown, id: 'verified', needsOperatorReconciliation: false }),
+          job({ ...unknown, id: 'open', needsOperatorReconciliation: true }),
+        ],
+      })
+    );
+
+    renderPanel();
+
+    expect(screen.getAllByText('Reconciled')).toHaveLength(1);
+    expect(
+      screen
+        .getAllByText('Needs reconciliation')
+        .filter(node => node.tagName !== 'OPTION')
+    ).toHaveLength(1);
+    expect(screen.getAllByText('Needs review')).toHaveLength(1);
+  });
+
   it('shows the advisory line for a job needing reconciliation with no errorMessage', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({
