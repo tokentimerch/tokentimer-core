@@ -2644,6 +2644,11 @@ paths:
       summary: Start browser sign-in with a SAML provider
       security: []
       responses:
+        "200":
+          description: The browser submits this HTML form to the identity provider when the request uses HTTP-POST.
+          content:
+            text/html:
+              schema: { type: string }
         "302":
           description: Redirect the browser to the provider or the sign-in error page.
           headers:
@@ -2709,6 +2714,15 @@ paths:
           content:
             application/xml:
               schema: { type: string }
+        "409":
+          description: The service provider certificate configuration prevents metadata export. Check the signing and encryption certificates against their respective keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
         "501":
           description: Metadata generation is unavailable.
         "404":
@@ -18420,6 +18434,13 @@ components:
           type: string
           format: uuid
           description: Created job for a real renewal, or the active job for CERTOPS_RENEWAL_ALREADY_IN_PROGRESS.
+        activeJobId:
+          type: string
+          format: uuid
+          description: Dry run only. Renewal that is already in progress for this certificate.
+        replayed:
+          type: boolean
+          description: Present and true when an earlier request with the same idempotency key created the job.
         errorCode:
           type: string
           description: >-
@@ -18561,7 +18582,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof]
+          enum: [renew, deploy, deploy-from-store, cleanup-from-store, reconcile-from-store, reload, revoke, revoke-from-issuer, verify-issuer-revocation, noop, issue, distribute-trust, revoke-trust, continue-enrollment, adcs-preflight, adcs-installation-proof, protocol_smoke]
         status:
           type: string
           enum: [pending_approval, approved, rejected, pending, claimed, running, succeeded, failed, blocked, cancelled, dry_run_complete, orphaned_unknown_effect, awaiting_issuer]
@@ -18571,7 +18592,8 @@ components:
         subjectType:
           type: string
           nullable: true
-          enum: [managed_certificate, certificate_instance, certificate_target, token, domain, endpoint, external, trust_anchor]
+          description: Null when the job has no subject, such as an agent diagnostic.
+          enum: [managed_certificate, certificate_instance, certificate_target, token, domain, endpoint, external, trust_anchor, null]
         subjectId:
           type: string
           maxLength: 128

@@ -686,6 +686,15 @@ function NameCell({ token, mode, getCategoryVisual, mutedTextColor }) {
   );
 }
 
+function renewalBlockedReason(token) {
+  if (token.automation_token_expires_on) {
+    return 'Create a replacement automation token in Workspaces';
+  }
+  return token.__certificateLinkAmbiguous
+    ? AMBIGUOUS_CERTIFICATE_LINK_MESSAGE
+    : undefined;
+}
+
 function InventoryRowActions({
   token,
   isViewer,
@@ -693,6 +702,7 @@ function InventoryRowActions({
   onOpenRenew,
   onDeleteToken,
 }) {
+  const renewalBlock = renewalBlockedReason(token);
   const detailsColor = useColorModeValue(
     'gray.600',
     'rgba(203, 213, 225, 0.9)'
@@ -729,17 +739,10 @@ function InventoryRowActions({
       </Tooltip>
       {!isViewer && (
         <>
-          <Tooltip
-            label={
-              token.__certificateLinkAmbiguous
-                ? AMBIGUOUS_CERTIFICATE_LINK_MESSAGE
-                : 'Renew'
-            }
-            shouldWrapChildren
-          >
+          <Tooltip label={renewalBlock || 'Renew'} shouldWrapChildren>
             <IconButton
               {...actionButtonProps}
-              isDisabled={token.__certificateLinkAmbiguous}
+              isDisabled={Boolean(renewalBlock)}
               aria-label={`Renew token ${token.name}`}
               icon={<CalendarClock size={16} />}
               onClick={() => onOpenRenew(token)}
@@ -916,6 +919,7 @@ function AssetInventoryMobileCard({
   onToggleSelect,
   helpers,
 }) {
+  const renewalBlock = renewalBlockedReason(token);
   const cardTitleColor = useColorModeValue('gray.900', 'white');
   const cardBg = useColorModeValue('white', 'rgba(13, 19, 26, 0.96)');
   const cardHoverBg = useColorModeValue('gray.50', 'rgba(17, 24, 39, 0.98)');
@@ -1103,12 +1107,8 @@ function AssetInventoryMobileCard({
               <Button
                 {...mobileActionButtonProps}
                 leftIcon={<CalendarClock size={14} />}
-                isDisabled={token.__certificateLinkAmbiguous}
-                title={
-                  token.__certificateLinkAmbiguous
-                    ? AMBIGUOUS_CERTIFICATE_LINK_MESSAGE
-                    : undefined
-                }
+                isDisabled={Boolean(renewalBlock)}
+                title={renewalBlock}
                 onClick={() => helpers.onOpenRenew(token)}
               >
                 Renew

@@ -411,6 +411,15 @@ async function updateProvider(pool, slug, payload, meta = {}, opts = {}) {
           existing.type,
         )
       : existing.config;
+    // A manifest can withdraw its public encryption certificate without
+    // rotating the decryption key. Preserve certificates set in the dashboard.
+    if (
+      existing.type === "saml" && opts.bypassLocks && Array.isArray(payload.locked_fields) &&
+      locked_fields.includes("config.decryption_cert") && payload.config &&
+      !Object.hasOwn(payload.config, "decryption_cert")
+    ) {
+      delete config.decryption_cert;
+    }
     if (existing.type === "oidc" && String(config.issuer).trim() !== String(existing.config.issuer).trim()) {
       const linked = await client.query(
         "SELECT 1 FROM external_identities WHERE provider_slug = $1 LIMIT 1",

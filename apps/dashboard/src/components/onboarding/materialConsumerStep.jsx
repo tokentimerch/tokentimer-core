@@ -53,6 +53,7 @@ import {
   materialProvider,
   materialProviderReady,
   materialCertificateInput,
+  publishedCertificateInput,
 } from './materialSetupModel.js';
 
 function VerificationRequest({
@@ -219,6 +220,7 @@ function VerificationRequest({
         />
       ) : (
         <PrimaryButton
+          wrapLabel
           onClick={request}
           isLoading={busy}
           isDisabled={requestBlocked}
@@ -662,12 +664,7 @@ function MaterialConsumerForm({ ctx }) {
     vaultAddress: address,
     mount,
     caFile: setup.provider === 'azure-key-vault' ? '' : caFile,
-    ...materialCertificateInput(saved),
-    // An existing publication can cover other names than the ones entered
-    // earlier in this guide. The agent accepts only the published ones.
-    ...(group?.publication?.names?.length
-      ? { names: group.publication.names }
-      : {}),
+    ...publishedCertificateInput(saved, group),
     consumerDeliveryMode: assurance === 'installed' ? 'files' : 'service',
     consumerReloadService: service,
     deployPath: path,
@@ -986,6 +983,7 @@ function MaterialConsumerForm({ ctx }) {
             enabled={storeEnabled}
             group={group}
             names={config.names}
+            keyAlgorithm={config.keyAlgorithm}
             store={{ address, setAddress, mount, setMount, caFile, setCaFile }}
           />
         ) : (

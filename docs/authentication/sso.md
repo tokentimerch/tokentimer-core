@@ -11,7 +11,7 @@ Before entering a secret, check the [API keyring and network settings](../CONFIG
 
 If the provider has a SAML decryption key, configure the IdP to sign **both the response and the assertion** before upgrading. This applies even when the IdP sends an unencrypted assertion.
 
-In **Advanced**, add the matching **SP signing certificate** to export metadata for signed requests. To advertise encryption, add a separate **SP encryption certificate** (`decryption_cert`) matching the decryption key. Leave it blank for manual setup at the IdP. Download the XML again after rotating a certificate. Test sign-in before enforcing SSO. Keycloak 26.8.1’s default RSA-OAEP-11 transport for encrypted assertions is unsupported.
+In **Advanced**, add the matching public **SP signing certificate** to export metadata for signed requests. To advertise encryption, add a separate public **SP encryption certificate** (`decryption_cert`) matching the decryption key. Leave it blank for manual setup at the IdP. If metadata returns HTTP 409, check that each certificate matches its own key. Download the XML again after rotating a certificate. Test sign-in before enforcing SSO. Keycloak 26.8.1’s default RSA-OAEP-11 transport for encrypted assertions is unsupported.
 
 Select **Save and run test** to save changes and check connectivity. **Test** checks the existing settings. A successful connection does not confirm which workspace a user can open. Review [Default workspace access](roles.md#default-workspace-on-join) and [group mappings](#map-groups-and-recover-access) before enabling sign-in.
 

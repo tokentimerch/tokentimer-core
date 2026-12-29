@@ -11,6 +11,7 @@ const { MIGRATION_V1_SQL, MIGRATION_V2_SQL } = require("../../apps/api/migration
 const { migrations } = require("../../apps/api/migrations/migrate.js");
 const registry = require("../../apps/api/sso/provider-registry.js");
 const { reconcileSsoProvidersFromEnv, upsertManifestProvider } = require("../../apps/api/sso/bootstrap-from-env.js");
+const { generateSelfSignedCert } = require("../../scripts/proxy-smoke/cert-gen.js");
 
 const schema = "sso_provider_test_" + randomUUID().replaceAll("-", "");
 const connection = {
@@ -1077,6 +1078,37 @@ it("returns the committed provider and bounded warnings when post-commit status 
   assert.deepEqual(final.audits.filter((event) => event.action.startsWith("SSO_PROVIDER_SECRET_"))
     .map((event) => event.metadata.secret_name), ["client_secret", "client_secret"]);
   assert.doesNotMatch(JSON.stringify(final.audits), /fixture-password|private diagnostic text/);
+});
+
+it("withdraws only a manifest-managed SAML encryption certificate when omitted", async () => {
+  const slug = "encryption-rotation";
+  const signing = generateSelfSignedCert().certPem;
+  const entry = { slug, type: "saml", config: { ...saml, signing_cert: signing } };
+  const encryption = generateSelfSignedCert().certPem;
+  const rotated = generateSelfSignedCert().certPem;
+  const read = () => registry.getProvider(pool, slug);
+  await upsertManifestProvider(pool, {
+    ...entry, config: { ...entry.config, decryption_cert: encryption },
+  });
+  assert.ok((await read()).locked_fields.includes("config.decryption_cert"));
+  await assert.rejects(
+    registry.updateProvider(pool, slug, { config: { decryption_cert: "" } }),
+    { code: "field_locked" },
+  );
+  await upsertManifestProvider(pool, entry);
+  const withdrawn = await read();
+  assert.equal(Object.hasOwn(withdrawn.config, "decryption_cert"), false);
+  assert.equal(withdrawn.config.signing_cert, signing);
+  assert.ok(!withdrawn.locked_fields.includes("config.decryption_cert"));
+
+  await registry.updateProvider(pool, slug, { config: { decryption_cert: rotated } });
+  await upsertManifestProvider(pool, entry);
+  assert.equal((await read()).config.decryption_cert, rotated);
+  await upsertManifestProvider(pool, { ...entry, config: { ...entry.config, decryption_cert: encryption } });
+  await upsertManifestProvider(pool, { ...entry, config: { ...entry.config, decryption_cert: rotated } });
+  const updated = await read();
+  assert.equal(updated.config.decryption_cert, rotated);
+  assert.ok(updated.locked_fields.includes("config.decryption_cert"));
 });
 
 it("preserves saved provider policy when the manifest omits it", async (t) => {

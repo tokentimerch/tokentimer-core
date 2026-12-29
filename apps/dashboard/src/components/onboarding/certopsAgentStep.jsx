@@ -61,6 +61,7 @@ import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
 import {
   WINDOWS_DOWNLOAD_NOTE,
   WindowsPackageDownloads,
+  WindowsPackageCheck,
   windowsPackageChecks,
 } from './WindowsPackagePreparation.jsx';
 
@@ -526,7 +527,7 @@ export function AgentStep({ ctx }) {
             </>
           ) : null}
           <VStack align='stretch' spacing={2} data-testid='controller-status'>
-            <HStack>
+            <HStack flexWrap='wrap'>
               <Text as='h3' fontSize='sm' fontWeight='semibold'>
                 Controller status
               </Text>
@@ -719,10 +720,9 @@ export function AgentStep({ ctx }) {
                 This goal needs different installer options. Run the command
                 below again on the server. The installer asks for a bootstrap
                 token again: create another one with the token button in step{' '}
-                {os === 'windows' ? 5 : 3}
-                of this card.
+                {os === 'windows' ? 5 : 3} of this card.
               </Text>
-              <DashboardActionButton size='sm' onClick={confirmRerun}>
+              <DashboardActionButton wrapLabel size='sm' onClick={confirmRerun}>
                 I ran the command again
               </DashboardActionButton>
             </VStack>
@@ -776,7 +776,12 @@ export function AgentStep({ ctx }) {
               )}
               <HStack data-testid='package-doc-links'>
                 {ctx
-                  .docs('certops.agentPackage', 'Where to get the package')
+                  .docs(
+                    os === 'windows'
+                      ? 'certops.agentPackageWindows'
+                      : 'certops.agentPackage',
+                    'Where to get the package'
+                  )
                   .map(link => (
                     <DocsLink key={link.url} href={link.url}>
                       {link.label}
@@ -788,7 +793,7 @@ export function AgentStep({ ctx }) {
               <>
                 {windowsPackageChecks(windowsPackages).map((check, i) => (
                   <InstallStep key={check.label} n={i + 2} text={check.text}>
-                    <CopyBlock label={check.label} text={check.command} />
+                    <WindowsPackageCheck check={check} />
                   </InstallStep>
                 ))}
                 <InstallStep

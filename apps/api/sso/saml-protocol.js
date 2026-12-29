@@ -18,8 +18,9 @@ const { samlMetadataCertificates } = require("./saml-certificates.js");
 const sha256 = (value, encoding) =>
   createHash("sha256").update(value).digest(encoding);
 
-// Match the pinned node-saml POST form's onload handler.
+// Match the pinned node-saml POST form's onload handler and fallback button script.
 const postSubmitHash = sha256("document.forms[0].submit()", "base64");
+const postHideFormHash = sha256('document.forms[0].style.display="none";', "base64");
 
 // Connection options can hold private keys. Keep them off the request, which
 // error handlers and loggers may print.
@@ -139,7 +140,8 @@ function createSamlRouter(passport, express, hooks) {
     if (options.authnRequestBinding === "HTTP-POST") {
       const idpOrigin = new URL(options.entryPoint).origin;
       res.setHeader("Content-Security-Policy",
-        `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action ${idpOrigin}; script-src 'unsafe-hashes' 'sha256-${postSubmitHash}'`);
+        `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action ${idpOrigin}; ` +
+        `script-src 'unsafe-hashes' 'sha256-${postSubmitHash}'; script-src-elem 'sha256-${postHideFormHash}'`);
     }
     // Passport skips per-call parameters when it sends an AuthnRequest by POST.
     req.samlRelayState = await hooks.createRelayState(req, {

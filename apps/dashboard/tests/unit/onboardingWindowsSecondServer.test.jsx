@@ -366,9 +366,12 @@ describe('an IIS order placed before this guide session', () => {
     ).toBe(`/certops/jobs?workspace=${WS}&job=iis`);
     expect(screen.queryByText('Certificate issued')).toBeNull();
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'I reviewed the job, request again' })
-    );
+    const again = screen.getByRole('button', {
+      name: 'I reviewed the job, request again',
+    });
+    // On a phone the label wraps instead of leaving the button.
+    expect(again).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(again);
     await waitFor(() =>
       expect(ctx.session.progress.certops.issueJobId).toBeNull()
     );

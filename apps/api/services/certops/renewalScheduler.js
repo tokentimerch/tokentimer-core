@@ -35,9 +35,10 @@ const {
 } = require("./jobs");
 const {
   CERTOPS_WORKSPACE_PAUSED,
+  getWorkspaceCertOpsPauseState,
   lockWorkspaceForCertOpsSideEffect,
 } = require("./workspaceKillSwitch");
-const { CERTOPS_DISABLED } = require("./settings");
+const { CERTOPS_DISABLED, isCertOpsEnabled } = require("./settings");
 const {
   CERTOPS_RENEWAL_PROFILE_INCOMPLETE,
   CERTOPS_RENEWAL_PROFILE_INVALID,
@@ -56,7 +57,8 @@ const {
   normalizeCaBucket,
   resolveRenewalPerCaCap,
 } = require("./renewalCapacity");
-const { nextRenewalAttempt } = require("./renewalRetry");
+const { RENEWAL_RETRY_BLOCK, findRetriesBlockedByOfflineAgent, nextRenewalAttempt } = require("./renewalRetry");
+const { queueBlockedRenewalRetryAlert } = require("./renewalFailureAlerts");
 const { writeAudit } = require("../audit");
 const { createEnrollment, findOpenEnrollment, dispatchPreflight, retryDryRunBlockedRenewal, isSafeRetryableAutomaticEnrollment } = require("./certificateEnrollments");
 const { validateAdcsRenewalProfile } = require("./adcsRenewalRules");
@@ -235,6 +237,28 @@ async function countInFlightRenewalJobsByCaEndpoint({
 function renewalIdempotencyKey(certificateId, notAfter) {
   const epoch = new Date(notAfter).getTime();
   return `certops-renewal:${certificateId}:${epoch}`;
+}
+
+async function reportRetryAdmissionBlock({ dbPool, certificate, env, logger, retryBlockReason }) {
+  if (certificate.profile_issuer_kind === "adcs") return;
+  const workspaceId = certificate.workspace_id;
+  try {
+    const next = await nextRenewalAttempt({
+      client: dbPool,
+      workspaceId,
+      certificateId: certificate.id,
+      initialKey: renewalIdempotencyKey(certificate.id, certificate.not_after),
+    });
+    if (!(next.attempt > 1)) return;
+    const state = await getWorkspaceCertOpsPauseState({ workspaceId, dbPool, env });
+    if (!state.certOpsActive || state.certOpsRequireApprovalAlways) return;
+
+    const payload = buildRenewalJobPayload({ certificate });
+    if (payload.publication || payload.target?.type === "windows-cert-store") return;
+    await queueBlockedRenewalRetryAlert({ dbPool, workspaceId, jobId: next.previousJobId, retryBlockReason });
+  } catch (error) {
+    logger?.warn?.("certops-renewal-retry-alert-failed", { workspaceId, certificateId: certificate.id, code: error.code });
+  }
 }
 
 async function retryableAdcsRenewalKey(dbPool, workspaceId, initialKey) {
@@ -929,6 +953,9 @@ async function runRenewalSchedulerSweep({
       const inFlight = inFlightByCa.get(capKey) || 0;
       if (inFlight >= perCaCap) {
         summary.skippedByCaCap += 1;
+        if (mode === "real") {
+          await reportRetryAdmissionBlock({ dbPool, certificate, env, logger, retryBlockReason: RENEWAL_RETRY_BLOCK.CA_CAPACITY });
+        }
         continue;
       }
       try {
@@ -972,6 +999,9 @@ async function runRenewalSchedulerSweep({
         }
         if (error?.code === CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED) {
           summary.skippedByCaCap += 1;
+          if (mode === "real") {
+            await reportRetryAdmissionBlock({ dbPool, certificate, env, logger, retryBlockReason: RENEWAL_RETRY_BLOCK.CA_CAPACITY });
+          }
           continue;
         }
         if (
@@ -1020,6 +1050,18 @@ async function runRenewalSchedulerSweep({
     }
 
     if (mode === "real") {
+      try {
+        if (await isCertOpsEnabled({ dbPool, env })) {
+          const blocked = await findRetriesBlockedByOfflineAgent({ client: dbPool, env });
+          for (const retry of blocked) {
+            await queueBlockedRenewalRetryAlert({
+              dbPool, ...retry, retryBlockReason: RENEWAL_RETRY_BLOCK.AGENT_OFFLINE,
+            });
+          }
+        }
+      } catch (error) {
+        logger?.warn?.("certops-renewal-retry-alert-failed", { code: error.code });
+      }
       // Reconcile live incidents after committed admissions, including issuers
       // whose last certificate was stopped, renewed or removed.
       try {

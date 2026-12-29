@@ -1,3 +1,4 @@
+import agentPackage from '../../../../packages/agent/package.json';
 import {
   cleanup,
   fireEvent,
@@ -60,10 +61,37 @@ function mount(goal, certops, items = []) {
   return { ctx, update };
 }
 function assertWindowsSteps() {
-  expect(
-    within(screen.getByTestId('windows-release-links')).getAllByRole('link')
-  ).toHaveLength(6);
-  for (const label of ['Check the script signature', 'Check the package']) {
+  const { version } = agentPackage;
+  const taggedGuide = ['0.21.0', '0.21.1', '0.22.0', '0.23.0'].includes(
+    version
+  );
+  const links = within(
+    screen.getByTestId('windows-release-links')
+  ).getAllByRole('link');
+  expect(links).toHaveLength(taggedGuide ? 3 : 6);
+  for (const link of links) {
+    expect(link.getAttribute('href')).toContain(
+      `/releases/download/v${version}/`
+    );
+  }
+  const guide = screen.queryByRole('link', {
+    name: 'Windows verification guide for this release',
+  });
+  if (taggedGuide) {
+    expect(guide).toBeVisible();
+    expect(guide.getAttribute('href')).toContain(
+      `/blob/v${version}/docs/certops/agent/`
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Copy Check the package' })
+    ).not.toBeInTheDocument();
+  } else {
+    expect(guide).not.toBeInTheDocument();
+  }
+  const labels = taggedGuide
+    ? ['Check the checksum']
+    : ['Check the script signature', 'Check the package'];
+  for (const label of labels) {
     expect(
       screen.getByRole('group', { name: `${label} (command)` })
     ).toBeVisible();

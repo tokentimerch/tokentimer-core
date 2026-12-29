@@ -3,11 +3,18 @@ import {
   agentRequirements,
   featureReady,
   materialConfigs,
+  publishedCertificateInput,
+  windowsStoreConfig,
   materialStoreSatisfied,
   materialConsumersSatisfied,
   materialSetupPatch,
 } from '../../src/components/onboarding/materialSetupModel.js';
-import { materialContext, GROUP, WS } from './materialOnboardingFixtures.js';
+import {
+  materialContext,
+  GROUP,
+  ISSUER,
+  WS,
+} from './materialOnboardingFixtures.js';
 import {
   isStepSatisfied,
   planJourney,
@@ -247,5 +254,63 @@ describe('customer-local material configuration', () => {
     for (const provider of ['unknown', '__proto__', 'constructor', 'toString'])
       expect(materialConfigs(input(provider)).ok).toBe(false);
     expect(materialConfigs(input('azure-key-vault')).ok).toBe(false);
+  });
+});
+
+describe('settings for a published certificate', () => {
+  const saved = {
+    names: 'asked.example.test',
+    zone: 'example.test',
+    dnsProvider: 'cloudflare',
+  };
+  const publication = {
+    names: ['published.example.test'],
+    keyAlgorithm: 'rsa',
+  };
+  const setup = {
+    provider: 'openbao-kv2',
+    issuerAgentId: ISSUER,
+    materialStoreRef: 'customer',
+    issuanceProfileRef: 'wildcard',
+    profileRevision: 1,
+    groupId: GROUP,
+  };
+  const scope = { sans: ['published.example.test'], keyAlgorithm: 'rsa' };
+
+  it('uses the published names and key type, and the answers before that', () => {
+    expect(publishedCertificateInput(saved, { publication })).toMatchObject({
+      ...publication,
+      zone: 'example.test',
+    });
+    const before = publishedCertificateInput(saved, { publication: null });
+    expect(before.names).toEqual(['asked.example.test']);
+    expect(before).not.toHaveProperty('keyAlgorithm');
+  });
+
+  it('allows the published RSA certificate on Linux agents', () => {
+    const configs = materialConfigs({
+      setup,
+      address: 'https://store.example.test',
+      workspaceId: WS,
+      groupId: GROUP,
+      consumerDeliveryMode: 'files',
+      ...publishedCertificateInput(saved, { publication }),
+    });
+    for (const role of ['issuer', 'consumer'])
+      expect(configs[role].materialStores.customer.groups[GROUP]).toMatchObject(
+        scope
+      );
+  });
+
+  it('allows the published RSA certificate on Windows agents', () => {
+    const { config } = windowsStoreConfig({
+      setup,
+      address: 'https://store.example.test',
+      workspaceId: WS,
+      ...publishedCertificateInput(saved, { publication }),
+      wireAgentId: 'consumer-wire',
+      binding: { id: 'binding' },
+    });
+    expect(config.materialStores.customer.groups[GROUP]).toMatchObject(scope);
   });
 });
