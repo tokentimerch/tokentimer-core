@@ -379,6 +379,8 @@ describe('Connect and validate consumers', () => {
     mockAssignedConsumer();
     const ctx = materialContext();
     show(ctx);
+    // On a phone the label wraps instead of being cut.
+    expect(verificationButton()).toHaveStyle({ whiteSpace: 'normal' });
     await requestVerification();
     await waitFor(() => expect(requestRollout).toHaveBeenCalledTimes(1));
     expect(requestRollout).toHaveBeenCalledWith(

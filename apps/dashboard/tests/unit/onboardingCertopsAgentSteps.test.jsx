@@ -403,6 +403,7 @@ describe('installer options after the agent registered', () => {
       /This goal needs different installer options\. Run the command below again on the server\./
     );
     expect(prompt).toMatch(/bootstrap token again/);
+    expect(prompt).toContain('with the token button in step 3 of this card.');
     const steps = screen.getByTestId('install-steps').textContent;
     expect(steps).toContain("--write-path '/etc/ssl/tokentimer'");
     expect(steps).toContain('--reload-service haproxy');
@@ -432,9 +433,12 @@ describe('installer options after the agent registered', () => {
     const ctx = makeCtx('certops_automate', automate, registered);
     mount(AgentStep, ctx);
     expect(ctx.session.progress.certops.installerKey).toBeUndefined();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'I ran the command again' })
-    );
+    const confirm = screen.getByRole('button', {
+      name: 'I ran the command again',
+    });
+    // On a phone the label wraps instead of leaving its panel.
+    expect(confirm).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(ctx.session.progress.certops.installerKey).toBe(key)
     );

@@ -219,6 +219,7 @@ function VerificationRequest({
         />
       ) : (
         <PrimaryButton
+          wrapLabel
           onClick={request}
           isLoading={busy}
           isDisabled={requestBlocked}

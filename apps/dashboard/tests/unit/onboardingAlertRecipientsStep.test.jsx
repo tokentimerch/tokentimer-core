@@ -1792,7 +1792,10 @@ describe('RecipientsStep AD CS renewal profile coverage', () => {
     expect(note).toHaveTextContent('checks again every 10 seconds');
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByTestId('default-only-note')).toBeNull();
-    fireEvent.click(screen.getByTestId('adcs-back-to-profile'));
+    const back = screen.getByTestId('adcs-back-to-profile');
+    // On a phone the label wraps instead of leaving its panel.
+    expect(back).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(back);
     expect(goToStep).toHaveBeenCalledWith('certops_adcs');
     // The step is still shown once, with the explicit default confirmation.
     fireEvent.click(

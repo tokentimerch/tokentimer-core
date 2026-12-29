@@ -526,7 +526,7 @@ export function AgentStep({ ctx }) {
             </>
           ) : null}
           <VStack align='stretch' spacing={2} data-testid='controller-status'>
-            <HStack>
+            <HStack flexWrap='wrap'>
               <Text as='h3' fontSize='sm' fontWeight='semibold'>
                 Controller status
               </Text>
@@ -719,10 +719,9 @@ export function AgentStep({ ctx }) {
                 This goal needs different installer options. Run the command
                 below again on the server. The installer asks for a bootstrap
                 token again: create another one with the token button in step{' '}
-                {os === 'windows' ? 5 : 3}
-                of this card.
+                {os === 'windows' ? 5 : 3} of this card.
               </Text>
-              <DashboardActionButton size='sm' onClick={confirmRerun}>
+              <DashboardActionButton wrapLabel size='sm' onClick={confirmRerun}>
                 I ran the command again
               </DashboardActionButton>
             </VStack>
