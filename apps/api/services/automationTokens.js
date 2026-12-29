@@ -3,6 +3,7 @@
 const { pool } = require("../db/database");
 const Token = require("../db/models/Token");
 const { writeAudit } = require("./audit");
+const { effectiveWorkspaceRole, hasAtLeastRole } = require("./rbac");
 const family = require("./credentials/automationTokenFamily");
 const { safeCompareSha256Hex, sha256Hex } = require("./credentials/primitives");
 
@@ -57,10 +58,28 @@ function parseCreation(body = {}) {
   return { name, scopes: [...new Set(scopes)], days, track };
 }
 
+async function lockTokenManager(client, workspaceId, userId) {
+  // The audit and creator foreign keys need the actor. Match the order used
+  // by account and role changes: user, workspace, then membership.
+  await client.query("SELECT id FROM users WHERE id = $1 FOR KEY SHARE", [userId]);
+  const { rows: [workspace] } = await client.query(
+    "SELECT created_by FROM workspaces WHERE id = $1 FOR SHARE", [workspaceId],
+  );
+  const { rows: [member] } = await client.query(
+    "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2 FOR SHARE",
+    [workspaceId, userId],
+  );
+  const role = effectiveWorkspaceRole({ membershipRole: member?.role, workspaceCreatedBy: workspace?.created_by, userId });
+  if (!hasAtLeastRole(role, "workspace_manager")) {
+    throw Object.assign(new Error("Forbidden: insufficient role"), { code: "INSUFFICIENT_ROLE" });
+  }
+}
+
 async function createAutomationToken({ workspaceId, userId, options }) {
-  const plaintextToken = family.generate();
-  const { lookupPrefix } = family.parse(plaintextToken);
   return transaction(async (client) => {
+    await lockTokenManager(client, workspaceId, userId);
+    const plaintextToken = family.generate();
+    const { lookupPrefix } = family.parse(plaintextToken);
     const { rows: [token] } = await client.query(
       `INSERT INTO workspace_automation_tokens
          (workspace_id, name, token_prefix, token_hash, scopes, created_by, expires_at)
@@ -100,6 +119,7 @@ async function listAutomationTokens(workspaceId) {
 
 async function revokeAutomationToken({ workspaceId, tokenId, userId }) {
   return transaction(async (client) => {
+    await lockTokenManager(client, workspaceId, userId);
     // Deleting the inventory row locks it first, then clears the reference
     // via ON DELETE SET NULL. Take locks in the same order and re-read the
     // credential after any concurrent deletion or revocation has finished.

@@ -26,7 +26,7 @@ For a token-based scan, send these JSON fields. Use provider credentials with re
 | `azure-ad` | `token` |
 | `gcp` | `projectId` and `accessToken`. Set `include.certificates` to `true` to scan certificates. |
 | `github` or `gitlab` | `baseUrl` and `token` |
-| `vault` | `address`, `token` and optional `mounts`. Include the trailing slash in each mount, as in `["secret/"]`. If `summary` is empty, check the mount names before importing. |
+| `vault` | `address`, `token` and optional `mounts`. Match the case and trailing slash, as in `["Ops/"]`. Before importing, check that `summary` lists exactly the requested mounts. Older servers can also return names that differ only in case. |
 
 For GitHub, add `"include":{"tokens":false}` to the scan body before applying the completeness check below. GitHub cannot list personal access tokens, so its default summary includes an informational entry.
 
