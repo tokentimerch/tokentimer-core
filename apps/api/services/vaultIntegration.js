@@ -877,17 +877,12 @@ async function scanVault({
     throw wrapped;
   }
 
+  // Vault and OpenBao can have separate mounts named Ops/ and ops/.
+  const selected = Array.isArray(mountFilters) && mountFilters.length
+    ? new Set(mountFilters)
+    : null;
   const toScan = mounts.filter((m) => {
-    if (
-      mountFilters &&
-      Array.isArray(mountFilters) &&
-      mountFilters.length > 0
-    ) {
-      const match = mountFilters.some(
-        (f) => String(f).toLowerCase() === String(m.path).toLowerCase(),
-      );
-      if (!match) return false;
-    }
+    if (selected && !selected.has(m.path)) return false;
     if (m.type === "kv" && (include.kv || metadataOnly)) {
       // Only v2 for metadata listing
       return String(m.options?.version || "1") === "2";

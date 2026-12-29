@@ -8,6 +8,33 @@ const { scanVault } = require(
     path.resolve(__dirname, "../../apps/api/services/vaultIntegration.js"),
 );
 
+test("Vault scans only the exact case-sensitive mounts selected for this run", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/v1/sys/mounts") {
+      const kv = { type: "kv", options: { version: "2" } };
+      return Response.json({ data: { "Ops/": kv, "ops/": kv } });
+    }
+    requests.push(path);
+    return Response.json({ data: { keys: [] } });
+  });
+  const scan = (mounts) => scanVault({
+    address: "https://vault.fixture.invalid",
+    token: "fixture-scanner",
+    include: { kv: true, pki: false },
+    mounts,
+  });
+  const single = await scan(["Ops/"]);
+  assert.deepEqual(single.summary.map((entry) => entry.mount), ["Ops/"]);
+  assert.deepEqual(requests, ["/v1/Ops/metadata/"]);
+  const absent = await scan(["OPS/"]);
+  assert.deepEqual(absent.summary, []);
+  assert.equal(requests.length, 1);
+  const both = await scan(["Ops/", "ops/"]);
+  assert.deepEqual(both.summary.map((entry) => entry.mount).sort(), ["Ops/", "ops/"]);
+});
+
 test("Vault scanner never requests material bundle bytes, including an exact prefix", async (t) => {
   const version = "22222222-2222-4222-8222-222222222222";
   const hits = [];
