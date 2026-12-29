@@ -45,7 +45,8 @@ async function scanAndImport(env = process.env, request = fetch) {
         if (detail?.code === "INTEGRATION_PRIVATE_ADDRESS_BLOCKED") {
           throw new Error(`${message}. Check the private address policy (INTEGRATION_ALLOW_PRIVATE_IPS)`);
         }
-        if (detail?.error === "Vault address not allowed" || detail?.code === "OUTBOUND_POLICY_DENIED") {
+        if (detail?.code === "INTEGRATION_HOST_ALLOWLIST_DENIED" || detail?.code === "OUTBOUND_POLICY_DENIED" ||
+            detail?.error === "Vault address not allowed") { // Servers before 0.24.0 send no code.
           throw new Error(`${message}. Check the Vault host and outbound allowlists`);
         }
         if (detail?.code === "VAULT_PERMISSION_DENIED") {

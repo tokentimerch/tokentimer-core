@@ -206,6 +206,17 @@ describe("CertOps material provider references on PostgreSQL", function () {
         assert.equal(reality.items[0].provider, provider);
         assert.equal(reality.items[0].active, true);
         assert.equal(reality.items[0].publication.materialVersionId, materialVersionId);
+        assert.deepEqual(reality.items[0].publication.names, payload.sans);
+        assert.equal(reality.items[0].publication.keyAlgorithm, cert.publicKey.asymmetricKeyType);
+        // A later discovery can put another certificate in the inventory record.
+        await client.query("SAVEPOINT rediscovered");
+        await client.query(
+          "UPDATE managed_certificates SET fingerprint_sha256=$3,subject_alt_names=$4 WHERE workspace_id=$1 AND id=$2",
+          [workspaceId, source.id, crypto.randomBytes(32).toString("hex"), ["old.example.com"]],
+        );
+        const rediscovered = await require("../../apps/api/services/onboarding/certopsReality").loadDistributionReality(client, workspaceId, { groupId: group.id });
+        assert.deepEqual(rediscovered.items[0].publication, reality.items[0].publication);
+        await client.query("ROLLBACK TO SAVEPOINT rediscovered");
         assert.equal(reality.items[0].completed, false, "Publication alone never completes consumer onboarding");
         const otherWorkspaceReality = await require("../../apps/api/services/onboarding/certopsReality").loadDistributionReality(client, crypto.randomUUID(), { groupId: group.id });
         assert.deepEqual(otherWorkspaceReality.items, [], "A selected group cannot cross workspace scope");

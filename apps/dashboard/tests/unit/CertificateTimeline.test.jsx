@@ -90,6 +90,29 @@ describe('CertificateTimeline', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('shows a job whose outcome was verified later as reconciled', () => {
+    useCertOpsJobsMock.mockReturnValue({
+      enabled: true,
+      jobs: [
+        {
+          id: 'job-verified',
+          operation: 'renew',
+          status: 'orphaned_unknown_effect',
+          needsOperatorReconciliation: false,
+          createdAt: '2026-08-29T10:33:00.000Z',
+        },
+      ],
+      pagination: null,
+      loading: false,
+      error: '',
+    });
+
+    renderTimeline();
+
+    expect(screen.getByText('Reconciled')).toBeInTheDocument();
+    expect(screen.queryByText('Needs reconciliation')).not.toBeInTheDocument();
+  });
+
   it('omits its section wrapper when no jobs are available', () => {
     useCertOpsJobsMock.mockReturnValue({
       enabled: true,

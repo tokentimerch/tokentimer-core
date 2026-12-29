@@ -76,6 +76,7 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
 
 ## If the run fails
 
+- For `400 INTEGRATION_HOST_ALLOWLIST_DENIED`, ask your administrator to compare the host in the scan URL with the list named in `setting`.
 - For `400 INTEGRATION_PRIVATE_ADDRESS_BLOCKED`, review [integration base URLs](CONFIGURATION.md#integration-base-urls) with your administrator.
 - For `401`, check the automation token and the provider credential.
 - For `403 EBADCSRFTOKEN`, send the `ttauto_` token without cookies. For other `403` responses, check scope, workspace, scan provenance and provider permissions. Keep the cleanup selection unchanged.

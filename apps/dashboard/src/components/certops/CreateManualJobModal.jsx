@@ -1713,7 +1713,7 @@ export default function CreateManualJobModal({
                       : 'Optional. Reusing a key returns the existing job instead of creating a duplicate.'}
                 </FormHelperText>
               </FormControl>
-              {isControllerIssue || soloConfirmation ? null : (
+              {isControllerIssue ? null : (
                 <FormControl
                   isInvalid={payloadMode === 'json' && Boolean(payloadError)}
                 >

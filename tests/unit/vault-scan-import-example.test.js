@@ -73,6 +73,7 @@ test("Vault example does not echo secrets on HTTP, transport, or item failure", 
 test("Vault example reports known scan refusals without echoing response data", async () => {
   for (const [status, detail, hint] of [
     [400, { code: "INTEGRATION_PRIVATE_ADDRESS_BLOCKED" }, "INTEGRATION_ALLOW_PRIVATE_IPS"],
+    [400, { code: "INTEGRATION_HOST_ALLOWLIST_DENIED" }, "allowlists"],
     [400, { error: "Vault address not allowed" }, "allowlists"],
     [403, { code: "OUTBOUND_POLICY_DENIED" }, "allowlists"],
     [403, { code: "VAULT_PERMISSION_DENIED" }, "Vault token"],

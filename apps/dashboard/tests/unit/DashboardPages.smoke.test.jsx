@@ -460,7 +460,8 @@ describe('Dashboard page smoke tests', () => {
     expect(exportButtons()).toHaveLength(2);
   });
 
-  it('shows the recovered owner and reason without an audit actor', async () => {
+  it('shows the recovered owner and the full literal reason without an audit actor', async () => {
+    const reason = 'No owner after upgrade | New owner ID: needs follow-up';
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
     });
@@ -472,7 +473,7 @@ describe('Dashboard page smoke tests', () => {
         actor_user_id: null,
         subject_user_id: 4321,
         target_id: null,
-        metadata: { role: 'admin', reason: 'No owner after upgrade' },
+        metadata: { role: 'admin', reason },
       },
     ]);
     renderWithProviders(<Audit {...baseProps} />);
@@ -481,7 +482,7 @@ describe('Dashboard page smoke tests', () => {
     );
     expect(screen.getByText('New owner ID')).toBeInTheDocument();
     expect(screen.getByText('4321')).toBeInTheDocument();
-    expect(screen.getByText('No owner after upgrade')).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
   });
 
   it('filters by a typed exact action that has no suggestion', async () => {

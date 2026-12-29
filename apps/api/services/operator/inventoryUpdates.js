@@ -22,7 +22,9 @@ const hash = (value) => crypto.createHash("sha256").update(JSON.stringify(canoni
 
 async function currentRecord(client, workspaceId, tokenId, lock = false) {
   if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 2147483647) throw inventory.invalid();
-  const query = `SELECT id,name,type,category,expiration::text AS expiration,location,used_by,section,domains,description,source_provider,source_kind,${AUTO_SYNC_PROJECTION},updated_at::text AS version FROM tokens WHERE workspace_id=$1 AND id=$2${lock ? " FOR UPDATE" : ""}`;
+  const query = `SELECT id,name,type,category,expiration::text AS expiration,location,used_by,section,domains,description,source_provider,source_kind,${AUTO_SYNC_PROJECTION},updated_at::text AS version,
+    EXISTS (SELECT 1 FROM workspace_automation_tokens WHERE inventory_token_id=tokens.id) AS automation_reminder
+    FROM tokens WHERE workspace_id=$1 AND id=$2${lock ? " FOR UPDATE" : ""}`;
   const row = (await client.query(query, [workspaceId, tokenId])).rows[0];
   if (!row) throw fail("NOT_FOUND", "Inventory record not found");
   // Provider and certificate records have additional reconciliation rules.
@@ -31,7 +33,15 @@ async function currentRecord(client, workspaceId, tokenId, lock = false) {
     expiresAt: row.expiration === "2099-12-31" ? null : row.expiration,
     location: row.location, usedBy: row.used_by, sections: row.section || [], domains: row.domains || [], description: row.description };
   inventory.assertSafe(record);
-  return { record, version: row.version };
+  return { record, version: row.version, automationReminder: row.automation_reminder };
+}
+
+function reviewedChanges(current, changes) {
+  const normalized = normalizeUpdate(current.record, changes);
+  if (current.automationReminder && Object.hasOwn(normalized, "expiresAt") && normalized.expiresAt !== current.record.expiresAt) {
+    throw fail("OPERATOR_UPDATE_UNSUPPORTED", "This reminder follows the automation token's expiration. Create a replacement token in Workspaces to change it.");
+  }
+  return normalized;
 }
 
 function effectFor(decision) {
@@ -53,7 +63,7 @@ async function previewUpdate({ client, operator, tokenId, changes }) {
   const pending = await client.query("SELECT COUNT(*)::int AS count FROM operator_inventory_plans WHERE connection_id=$1 AND imported_at IS NULL AND expires_at>NOW()", [operator.connectionId]);
   if (pending.rows[0].count >= 10) throw fail("OPERATOR_PENDING_LIMIT", "Too many inventory previews are open");
   const current = await currentRecord(client, operator.workspaceId, tokenId);
-  const normalized = normalizeUpdate(current.record, changes);
+  const normalized = reviewedChanges(current, changes);
   if (normalized.location && inventory.publicLocation(normalized.location)?.value !== normalized.location) throw inventory.invalid();
   const before = Object.fromEntries(Object.keys(normalized).map((key) => [key, current.record[key]]));
   const identity = { name: current.record.name, location: current.record.location };
@@ -86,7 +96,7 @@ async function updateInventory({ client, operator, planId, planHash, requestId }
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [identity]);
   }
   const current = await currentRecord(client, operator.workspaceId, decision.tokenId, true);
-  const changes = normalizeUpdate(current.record, decision.changes);
+  const changes = reviewedChanges(current, decision.changes);
   const before = Object.fromEntries(Object.keys(changes).map((key) => [key, current.record[key]]));
   if (current.version !== decision.version || hash(before) !== hash(decision.before) || current.record.name !== decision.identity.name || current.record.location !== decision.identity.location) throw fail("OPERATOR_INTENT_STALE", "Inventory changed since the preview; preview again");
   await ensureIdentityAvailable(client, operator.workspaceId, decision.tokenId, decision.destination.name, decision.destination.location);

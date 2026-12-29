@@ -10,7 +10,7 @@ Prepare a Vault or OpenBao KV v2 mount or an Azure Key Vault Secrets vault reach
 
 Open the [setup guide](setup-guide.md) and choose **Share one certificate across servers**, then **Linux server** or **Windows Server** for the destination. Select existing agents where appropriate. Preserve their identity, allowlists and local custody state.
 
-Complete **Turn on execution safely → Send a test job** for the issuing agent before **Configure material store**. Use the inline **Send a test job** control for each consumer as well, with `execution.enabled: true` and `execution.dryRun: true`. The guide shows the returned status, evidence and read-only Agent output. This checks dispatch/reporting, not later publication or deployment permissions. Do it before queuing real work: enabling polling with local dry-run protection can claim and block a queued real publication.
+Complete **Turn on execution safely → Send a test job** for the issuing agent before **Configure material store**. Use the inline **Send a test job** control for each Linux consumer as well, with `execution.enabled: true` and `execution.dryRun: true`. The guide shows the returned status, evidence and read-only Agent output. This checks dispatch/reporting, not later publication or deployment permissions. Do it before queuing real work: enabling polling with local dry-run protection can claim and block a queued real publication.
 
 ## Allocate the group and configure hosts
 

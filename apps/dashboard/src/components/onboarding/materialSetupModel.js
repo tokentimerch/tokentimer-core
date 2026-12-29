@@ -63,6 +63,19 @@ export function materialCertificateInput(saved) {
     caEndpoint: input.caEndpoint || undefined,
   };
 }
+/**
+ * The certificate the servers must allow. A publication chosen in this guide
+ * can cover other names or use another key type than the ones asked for here,
+ * and an agent accepts only the published ones.
+ */
+export function publishedCertificateInput(saved, group) {
+  const { names, keyAlgorithm } = group?.publication || {};
+  return {
+    ...materialCertificateInput(saved),
+    ...(names?.length ? { names } : {}),
+    ...(keyAlgorithm ? { keyAlgorithm } : {}),
+  };
+}
 export function setupErrors(setup) {
   const errors = [];
   if (!materialProvider(setup.provider))
@@ -149,8 +162,8 @@ export function withoutDistribution(saved) {
 }
 
 /**
- * Whether the agent is no longer in the workspace. The summary lists only some
- * agents of a large workspace, so a partial list proves nothing.
+ * Whether the agent is no longer in the workspace. An older server lists only
+ * some agents of a large workspace, and a partial list proves nothing.
  */
 function agentGone(agents, id) {
   const items = agents?.items;
@@ -424,6 +437,7 @@ export function windowsStoreConfig({
   setup,
   workspaceId,
   names,
+  keyAlgorithm = 'ec',
   address,
   mount = 'secret',
   caFile = '',
@@ -467,7 +481,7 @@ export function windowsStoreConfig({
             workspaceId,
             prefix: `tokentimer/${workspaceId}/${setup.groupId}`,
             sans: names,
-            keyAlgorithm: 'ec',
+            keyAlgorithm,
           },
         },
       },
