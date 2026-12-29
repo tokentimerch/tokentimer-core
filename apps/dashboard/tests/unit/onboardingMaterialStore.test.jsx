@@ -437,6 +437,24 @@ describe('Configure material store', () => {
       screen.getByRole('button', { name: 'Request real publication' })
     ).toBeDisabled();
   });
+  it('shows issuer settings for the names and key type of an existing publication', () => {
+    const ctx = materialContext();
+    Object.assign(ctx.summary.certops.distribution.items[0].publication, {
+      names: ['published.example.test'],
+      keyAlgorithm: 'rsa',
+    });
+    show(ctx);
+    fireEvent.change(
+      screen.getByLabelText('Customer-local store HTTPS address'),
+      { target: { value: 'https://store.example.test' } }
+    );
+    const block = screen.getByRole('group', { name: /Issuer configuration/ });
+    const config = JSON.parse(block.querySelector('pre').textContent);
+    expect(config.materialStores.customer.groups[GROUP]).toMatchObject({
+      sans: ['published.example.test'],
+      keyAlgorithm: 'rsa',
+    });
+  });
   it('clears unsaved host-local values when the workspace changes', () => {
     const first = materialContext(),
       next = materialContext();

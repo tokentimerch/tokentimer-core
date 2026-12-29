@@ -41,7 +41,7 @@ function summarizeAgents(items, { now = Date.now(), since = null } = {}) {
     executionEnabled: live.some((a) =>
       (a.supportedOperations || []).some((op) => EXECUTION_OPERATIONS.has(op)),
     ),
-    items: agents.slice(0, 10).map((a) => ({
+    items: agents.map((a) => ({
       id: a.id,
       wireAgentId: a.agentId,
       name: a.name,
@@ -70,6 +70,9 @@ function summarizeAgents(items, { now = Date.now(), since = null } = {}) {
   };
 }
 
+// Job payloads and agent settings name the same key type differently.
+const AGENT_KEY_ALGORITHMS = new Map([["ecdsa", "ec"], ["rsa", "rsa"]]);
+
 /**
  * Service distribution is verified only with live consumer evidence. Files-only
  * installation can complete its policy without claiming a served certificate.
@@ -95,17 +98,19 @@ async function loadDistributionReality(
             g.issuer_agent_id, g.issuance_profile_ref, g.profile_revision,
             (g.state='active' AND period.ended_at IS NULL) AS active,
             publication.id AS material_version_id, publication.published_at, publication.valid_to,
-            managed.subject_alt_names AS certificate_names,
+            publication.certificate_names, publication.certificate_key_algorithm,
             latest.generation AS latest_generation, latest.state AS latest_rollout_state,
             latest.verification_only,
             CASE WHEN latest.state='verified' THEN latest.observed_at END AS last_verified_at,
             CASE WHEN latest.state IN ('installed','verified') THEN latest.observed_at END AS last_completed_at
        FROM certops_distribution_groups g
        JOIN certops_management_periods period ON period.workspace_id=g.workspace_id AND period.id=g.management_period_id
-       LEFT JOIN managed_certificates managed ON managed.workspace_id=g.workspace_id AND managed.id=g.managed_certificate_id
        LEFT JOIN LATERAL (
-         SELECT v.id,v.published_at,v.valid_to FROM certops_material_versions v
+         SELECT v.id,v.published_at,v.valid_to,
+           job.payload->'sans' AS certificate_names,job.payload->>'keyAlgorithm' AS certificate_key_algorithm
+         FROM certops_material_versions v
          JOIN certops_certificate_identities identity ON identity.workspace_id=v.workspace_id AND identity.id=v.certificate_identity_id
+         JOIN certificate_jobs job ON job.workspace_id=v.workspace_id AND job.id=v.publishing_job_id
          WHERE v.workspace_id=g.workspace_id AND v.group_id=g.id AND v.management_period_id=period.id
            AND v.state='published' AND identity.lifecycle_status='active' AND v.valid_to>clock_timestamp()
          ORDER BY v.published_at DESC,v.id DESC LIMIT 1
@@ -158,8 +163,11 @@ async function loadDistributionReality(
           materialVersionId: g.material_version_id,
           publishedAt: new Date(g.published_at).toISOString(),
           validTo: new Date(g.valid_to).toISOString(),
-          // Destinations must allow exactly these names.
+          // Destinations must allow exactly these names and this key type.
+          // Both come from the approved publication: the inventory record can
+          // describe another certificate after a later discovery.
           names: Array.isArray(g.certificate_names) ? g.certificate_names : [],
+          keyAlgorithm: AGENT_KEY_ALGORITHMS.get(g.certificate_key_algorithm) || null,
         } : null,
         createdAt:
           createdMs === null ? null : new Date(createdMs).toISOString(),

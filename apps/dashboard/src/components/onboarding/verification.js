@@ -343,8 +343,8 @@ export function evaluateVerification({
               ? check(
                   'distribution',
                   CHECK_STATUS.PASS,
-                  'Certificate files distributed',
-                  'The selected rollout completed file installation. This does not verify that a service is using the certificate.'
+                  'Certificate installed',
+                  'The selected rollout finished installing the certificate. This does not verify that a service is using it.'
                 )
               : check(
                   'distribution',
