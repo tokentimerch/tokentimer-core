@@ -1184,6 +1184,7 @@ export function buildVaultConfigs({
   workspaceId,
   groupId,
   names,
+  keyAlgorithm = 'ec',
   zone,
   dnsProvider,
   caEndpoint = LETS_ENCRYPT_STAGING,
@@ -1256,7 +1257,7 @@ export function buildVaultConfigs({
     ...(caFile ? { caFile } : {}),
     timeoutMs: 10000,
   };
-  const group = { workspaceId, prefix, sans: names, keyAlgorithm: 'ec' };
+  const group = { workspaceId, prefix, sans: names, keyAlgorithm };
   const issuer = {
     agentId: issuerAgentId || 'REPLACE_WITH_ISSUER_WIRE_ID',
     // Job routing reads these, not the policy (same as first issuance).

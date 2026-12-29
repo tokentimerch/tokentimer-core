@@ -374,7 +374,7 @@ describe('Vault consumer delivery choices', () => {
       result.checks.find(check => check.id === 'distribution')
     ).toMatchObject({
       status: CHECK_STATUS.PASS,
-      label: 'Certificate files distributed',
+      label: 'Certificate installed',
     });
     const view = show(<DoneCard ctx={ctx} />);
     expect(screen.getByText('You are set up')).toBeVisible();
