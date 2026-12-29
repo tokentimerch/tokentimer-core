@@ -224,6 +224,14 @@ function VerifyEmailWrapper({ session }) {
   return <VerifyEmail />;
 }
 
+// While the app loads, the workspace provider can put the old address back with
+// ?workspace=. Reading the location makes the redirect run again. A fixed target
+// would leave an empty page.
+function RedirectTo({ pathname }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname, search, hash }} replace />;
+}
+
 function AdminOnlyRoute({ session, children }) {
   const [isAllowed, setIsAllowed] = useState(null);
 
@@ -2680,7 +2688,7 @@ function App() {
                           <Route
                             path='/alert-preferences'
                             element={
-                              <Navigate to='/workspace-preferences' replace />
+                              <RedirectTo pathname='/workspace-preferences' />
                             }
                           />
                           <Route
@@ -2701,7 +2709,7 @@ function App() {
                           />
                           <Route
                             path='/usage'
-                            element={<Navigate to='/control-center' replace />}
+                            element={<RedirectTo pathname='/control-center' />}
                           />
                           <Route
                             path='/onboarding/*'
