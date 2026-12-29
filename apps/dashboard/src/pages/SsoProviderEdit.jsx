@@ -167,6 +167,8 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
       const res = await apiClient.get(`/api/admin/sso/providers/${slug}`);
       const p = res.data;
       setProvider(p);
+      setSecretDraft('');
+      setSigningKeyDraft('');
       setForm(providerForm(p));
     } catch (e) {
       showWarning(e?.response?.data?.error || 'Failed to load provider');
@@ -227,6 +229,12 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
       const res = await apiClient.put(`/api/admin/sso/providers/${slug}`, body);
       setProvider(res.data);
       setForm(current => (current === form ? providerForm(res.data) : current));
+      if (res.data.warnings?.some(w => w.code === 'secrets_not_persisted')) {
+        showWarning(
+          'Provider settings saved, but the API could not store the secrets. Configure the SSO keyring and save again.'
+        );
+        return null;
+      }
       setSecretDraft(current => (current === secretDraft ? '' : current));
       setSigningKeyDraft(current =>
         current === signingKeyDraft ? '' : current
@@ -624,9 +632,14 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                           />
                           <LockedHint text={lockHelp('secrets.signing_key')} />
                         </FormControl>
-                        <FormControl>
+                        <FormControl
+                          isDisabled={isFieldLocked(
+                            provider,
+                            'config.signing_cert'
+                          )}
+                        >
                           <FormLabel fontSize='sm'>
-                            SP signing certificate (PEM, optional)
+                            SP signing certificate (PEM)
                           </FormLabel>
                           <Textarea
                             rows={3}
@@ -643,9 +656,71 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                               }))
                             }
                           />
+                          <FormHelperText fontSize='xs'>
+                            Required to download metadata when signing requests.
+                          </FormHelperText>
+                          <LockedHint text={lockHelp('config.signing_cert')} />
                         </FormControl>
                       </>
                     )}
+                    <FormControl
+                      isDisabled={isFieldLocked(
+                        provider,
+                        'secrets.decryption_key'
+                      )}
+                    >
+                      <FormLabel fontSize='sm'>
+                        SP decryption key (PEM)
+                      </FormLabel>
+                      <Textarea
+                        rows={4}
+                        fontFamily='mono'
+                        fontSize='xs'
+                        autoComplete='off'
+                        spellCheck={false}
+                        placeholder='Leave blank to keep unchanged'
+                        value={secretDraft}
+                        onChange={e => setSecretDraft(e.target.value)}
+                      />
+                      <FormHelperText fontSize='xs'>
+                        Before adding this key, configure the IdP to sign both
+                        the response and the assertion.
+                      </FormHelperText>
+                      <LockedHint text={lockHelp('secrets.decryption_key')} />
+                    </FormControl>
+                    <FormControl
+                      isDisabled={isFieldLocked(
+                        provider,
+                        'config.decryption_cert'
+                      )}
+                    >
+                      <FormLabel fontSize='sm'>
+                        SP encryption certificate (PEM, optional)
+                      </FormLabel>
+                      <Textarea
+                        rows={3}
+                        fontFamily='mono'
+                        fontSize='xs'
+                        spellCheck={false}
+                        value={form.config?.decryption_cert || ''}
+                        onChange={e =>
+                          setForm(f => ({
+                            ...f,
+                            config: {
+                              ...f.config,
+                              decryption_cert: e.target.value,
+                            },
+                          }))
+                        }
+                      />
+                      <FormHelperText fontSize='xs'>
+                        Metadata publishes this public certificate. It must
+                        match the decryption key and use a separate key from
+                        signing. Leave blank to configure encryption manually at
+                        the IdP.
+                      </FormHelperText>
+                      <LockedHint text={lockHelp('config.decryption_cert')} />
+                    </FormControl>
                   </>
                 )}
                 <Divider />

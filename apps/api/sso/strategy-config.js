@@ -451,6 +451,7 @@ function createProviderStrategyConfig(factoryDeps = {}) {
       validateInResponseTo,
       cacheProvider,
       decryptionKey: isSet(secrets.decryption_key) ? secrets.decryption_key : null,
+      decryptionCert: pickConfigString(config, "decryption_cert"),
       signAuthnRequests: security.signAuthnRequests,
       signingKey: isSet(secrets.signing_key) ? secrets.signing_key : null,
       signingCert: pickConfigString(config, "signing_cert"),

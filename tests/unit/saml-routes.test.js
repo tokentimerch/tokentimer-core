@@ -30,12 +30,13 @@ describe("SAML sign-in routes", () => {
     }),
   };
 
-  const configure = ({ enabled = true, ready = true } = {}) => {
+  const configure = ({ enabled = true, ready = true, options } = {}) => {
     saml._setSamlRuntimeForTests("acme", {
       enabled,
       strategyConfig: {
         callbackUrl: "http://localhost/auth/saml/acme/callback",
         entryPoint: "https://idp.example.test/saml",
+        ...options,
       },
     });
     setProviderRuntimeStatus("acme", { type: "saml", signInReady: ready });
@@ -49,6 +50,8 @@ describe("SAML sign-in routes", () => {
     const { pathname, search } = location ? new URL(location) : {};
     return {
       status: response.status,
+      contentType: response.headers.get("content-type"),
+      text: await response.text(),
       landing: location && pathname + search,
       attemptsLeft: Number(response.headers.get("ratelimit-remaining")),
     };
@@ -116,6 +119,33 @@ describe("SAML sign-in routes", () => {
     assert.equal((await request("/auth/saml/acme/metadata")).status, 200);
     configure({ enabled: false });
     assert.equal((await request("/auth/saml/acme/metadata")).status, 501);
+  });
+
+  it("reports a missing signing certificate in JSON", async () => {
+    configure({ options: { privateKey: "test-only" } });
+    const result = await request("/auth/saml/acme/metadata");
+    assert.equal(result.status, 409);
+    assert.match(result.contentType, /^application\/json/);
+    assert.match(JSON.parse(result.text).error, /signing_cert/);
+    assert.doesNotMatch(result.text, /test-only/);
+  });
+
+  it("keeps metadata generation failures generic and correctly typed", async (t) => {
+    const original = passport._strategy;
+    t.after(() => { passport._strategy = original; });
+    for (const mode of ["callback", "throw"]) {
+      passport._strategy = () => ({
+        generateServiceProviderMetadata(_req, _encryption, _signing, done) {
+          const err = new Error("internal detail");
+          if (mode === "throw") throw err;
+          done(err);
+        },
+      });
+      const reply = await request("/auth/saml/acme/metadata");
+      assert.equal(reply.status, 500);
+      assert.match(reply.contentType, /^application\/json/);
+      assert.deepEqual(JSON.parse(reply.text), { error: "Failed to generate SAML metadata" });
+    }
   });
 
   it("lands on the requested page of the dashboard and nowhere else", async () => {

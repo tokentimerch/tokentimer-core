@@ -5,6 +5,8 @@ const { safeFetch, validateOutboundUrl, outboundBlockHint } = require("./safe-fe
 const { loadDecryptedSecret } = require("./provider-registry.js");
 const { buildComputedUrls } = require("./sso-computed-urls.js");
 const { recordLastTestChecks } = require("./sso-runtime-status.js");
+const { resolveProviderSecurityConfig } = require("./sso-global-settings.js");
+const { samlMetadataCertificates } = require("./saml-certificates.js");
 
 function pushCheck(checks, name, ok, detail) {
   checks.push({ name, ok: !!ok, detail: detail || null });
@@ -182,16 +184,24 @@ async function runProviderTest(pool, provider) {
         String(config.cert).includes("BEGIN CERTIFICATE");
       pushCheck(checks, "idp_cert_parseable", hasCertMarkers, null);
     }
-    if (config.decryption_key || security.decryption_key) {
+    const { signAuthnRequests } = resolveProviderSecurityConfig(provider);
+    const hasDecryptionKey = provider.secrets_set?.includes("decryption_key") ||
+      config.decryption_key || security.decryption_key;
+    if (hasDecryptionKey || config.decryption_cert || signAuthnRequests) {
       try {
-        const key = await loadDecryptedSecret(
-          pool,
-          provider.slug,
-          "decryption_key",
-        );
-        pushCheck(checks, "decryption_key_decryptable", !!key, null);
-      } catch (e) {
-        pushCheck(checks, "decryption_key_decryptable", false, e.message);
+        const decryptionPvk = hasDecryptionKey || config.decryption_cert
+          ? await loadDecryptedSecret(pool, provider.slug, "decryption_key") : null;
+        const privateKey = signAuthnRequests
+          ? await loadDecryptedSecret(pool, provider.slug, "signing_key") : null;
+        if (hasDecryptionKey) pushCheck(checks, "decryption_key_decryptable", !!decryptionPvk);
+        const { error } = samlMetadataCertificates({
+          privateKey, decryptionPvk,
+          publicCert: config.signing_cert, decryptionCert: config.decryption_cert?.trim(),
+        });
+        const reason = signAuthnRequests && !privateKey ? "Set the SP signing key." : error;
+        pushCheck(checks, "saml_metadata_certificates", !reason, reason);
+      } catch {
+        pushCheck(checks, "saml_metadata_certificates", false, "Check the SAML keys and the API keyring.");
       }
     }
     try {

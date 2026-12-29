@@ -32,6 +32,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **SAML metadata downloads.** Providers that sign requests or decrypt assertions can now export SP metadata. Add the matching public signing certificate for signed requests. The [encryption certificate](docs/authentication/sso.md#connect-a-provider) is optional.
+
 - **Account Settings.** If a password or two-factor change was saved before your session ended, the page prompts you to sign in again. Export limits show when to retry next to the export button.
 - Editing contact groups preserves the assignments of an existing empty group. In **Workspace preferences → Contact groups**, check groups marked **no recipients** and repair them. [Contact group routing](docs/CONFIGURATION_BASICS.md#unreachable-group)
 - When **Job approval** is on, another manager can approve the first renewal of a discovered file certificate. The renewal profile is linked only after a verified success. **Operator guidance:** If an older setup still reports `CERTOPS_RENEWAL_PROFILE_INCOMPLETE`, reject it and run **Set up renewal** again.

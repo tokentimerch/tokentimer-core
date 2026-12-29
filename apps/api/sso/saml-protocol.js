@@ -13,6 +13,7 @@ const { createHash, randomBytes } = require("node:crypto");
 const { resolveSessionCookieOptions } = require("../session-cookie-options");
 const { bindSamlCacheToBrowser } = require("./saml-cache-provider.js");
 const { hasAcceptableSamlMessage } = require("./saml-message-limits.js");
+const { samlMetadataCertificates } = require("./saml-certificates.js");
 
 const sha256 = (value, encoding) =>
   createHash("sha256").update(value).digest(encoding);
@@ -192,13 +193,22 @@ function createSamlRouter(passport, express, hooks) {
         strategy &&
         typeof strategy.generateServiceProviderMetadata === "function"
       ) {
-        res.type("application/xml");
-        return strategy.generateServiceProviderMetadata(req, null, null, (err, xml) => {
-          if (err) {
-            return res.status(500).json({ error: "Failed to generate SAML metadata" });
-          }
-          return res.send(xml);
-        });
+        const { options } = connection;
+        const { signingCert, decryptionCert, error } = samlMetadataCertificates(options);
+        if (error) return res.status(409).json({ error });
+        if (options.decryptionPvk && !decryptionCert) {
+          // Manual IdP setup. Omit encryption from this document only, without
+          // changing the keys used by concurrent sign-ins.
+          connections.set(req, { options: { ...options, decryptionPvk: undefined } });
+        }
+        return strategy.generateServiceProviderMetadata(
+          req, decryptionCert, signingCert, (err, xml) => {
+            if (err || !xml) {
+              return res.status(500).json({ error: "Failed to generate SAML metadata" });
+            }
+            return res.type("application/xml").send(xml);
+          },
+        );
       }
       return res
         .status(501)
