@@ -301,15 +301,24 @@ function buildEmailContent(alert, resolvedDays) {
 // Read only the failure code and the retry decision saved when this alert
 // was queued. Do not send job payloads or internal errors to recipients.
 const RENEWAL_DELIVERY_JOB_SQL = `SELECT j.id, j.error_code,
-  (SELECT l.metadata->>'retryStage' FROM certificate_job_log l
+  queued.metadata->>'retryStage' AS retry_stage,
+  queued.metadata->>'retryBlockReason' AS retry_block_reason
+  FROM certificate_jobs j LEFT JOIN LATERAL (
+  SELECT l.metadata FROM certificate_job_log l
     WHERE l.workspace_id = j.workspace_id AND l.job_id = j.id
       AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
       AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
       AND l.metadata->>'renewalAlert' = 'queued'
-    ORDER BY l.created_at DESC LIMIT 1) AS retry_stage
-  FROM certificate_jobs j WHERE j.id = $1 AND j.workspace_id = $2`;
+    ORDER BY l.created_at DESC LIMIT 1
+  ) queued ON TRUE WHERE j.id = $1 AND j.workspace_id = $2`;
 
 function renewalRetryAdvice(job) {
+  if (job?.retry_block_reason === "ca_capacity") {
+    return "The next automatic retry is waiting for capacity at its certificate authority. Check in-flight jobs before intervening.";
+  }
+  if (job?.retry_block_reason === "agent_offline") {
+    return "The next automatic retry is queued, but its assigned agent is offline or retired. Check the agent and the job status before intervening.";
+  }
   if (job?.retry_stage === "eligible") {
     return "An automatic retry is eligible after one hour. Check the job log and current status before intervening.";
   }
