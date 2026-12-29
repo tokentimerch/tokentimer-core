@@ -6642,7 +6642,8 @@ paths:
       description: >-
         Returns the caller's persisted onboarding intent, progress and
         non-secret operation references for this workspace. A session that has
-        never been written has revision 0.
+        never been written has revision 0. A saved session includes its
+        setup record UUID (id) and revision for conditional resets.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/onboardingFlowParam"
@@ -7234,10 +7235,30 @@ paths:
       tags: [Workspaces]
       summary: Reset the caller's onboarding session
       operationId: resetOnboardingSession
-      description: Deletes the caller's session. Created assets are not touched.
+      description: >-
+        Deletes only the caller's setup progress. Created assets are kept.
+        To restart a displayed guide, send its id and revision together.
+        A request without a body or with an empty object explicitly clears the current session.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/onboardingFlowParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+                - maxProperties: 0
+                - required: [expectedId, expectedRevision]
+              properties:
+                expectedId:
+                  type: string
+                  format: uuid
+                expectedRevision:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
       responses:
         "200":
           description: Reset result
@@ -7252,6 +7273,22 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session changed or was removed. Resume the current session instead of retrying the reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, error, current]
+                properties:
+                  code:
+                    type: string
+                    enum: [REVISION_CONFLICT]
+                  error:
+                    type: string
+                  current:
+                    type: object
+                    additionalProperties: true
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/workspaces/{id}/contacts/{contactId}:

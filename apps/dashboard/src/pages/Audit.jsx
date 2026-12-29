@@ -2759,6 +2759,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                     size='sm'
                     h={AUDIT_CONTROL_HEIGHT}
                     pl='36px'
+                    aria-label='Search action or metadata'
                     placeholder='Search action or metadata...'
                     value={query}
                     onChange={e => {
@@ -2802,6 +2803,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 </datalist>
                 {canViewOrganizationAudit ? (
                   <Select
+                    aria-label='Audit scope'
                     value={scope}
                     onChange={e => {
                       const v = e.target.value;
@@ -2822,6 +2824,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   </Select>
                 ) : (
                   <Select
+                    aria-label='Audit scope'
                     value={scopeUI}
                     onChange={e => {
                       const v = e.target.value;
@@ -2843,6 +2846,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 )}
                 {isManagerOrAdminAny && (
                   <Select
+                    aria-label='Audit workspace'
                     value={auditWorkspaceId || workspaceId || ''}
                     onChange={e => {
                       const nextId = e.target.value;
@@ -2963,6 +2967,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                       <Select
                         size='sm'
                         w='84px'
+                        aria-label='Show audit events per page'
                         value={auditPageSize}
                         onChange={event => {
                           setAuditPageSize(Number(event.target.value));

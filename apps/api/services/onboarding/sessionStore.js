@@ -17,6 +17,7 @@ const COLUMNS = `id, flow, schema_version, planner_version, status, intent,
 function mapRow(row) {
   return {
     exists: true,
+    id: row.id,
     flow: row.flow,
     schemaVersion: row.schema_version,
     plannerVersion: row.planner_version,
@@ -126,12 +127,20 @@ async function writeSession(
   return mapRow(rows[0]);
 }
 
-async function resetSession(pool, { userId, workspaceId, flow }) {
+async function resetSession(pool, { userId, workspaceId, flow, condition }) {
+  const params = [userId, workspaceId, flow];
+  if (condition) params.push(condition.expectedId, condition.expectedRevision);
   const { rowCount } = await pool.query(
     `DELETE FROM onboarding_sessions
-      WHERE user_id = $1 AND workspace_id = $2 AND flow = $3`,
-    [userId, workspaceId, flow],
+      WHERE user_id = $1 AND workspace_id = $2 AND flow = $3
+      ${condition ? "AND id = $4 AND revision = $5" : ""}`,
+    params,
   );
+  if (condition && !rowCount) {
+    throw new RevisionConflictError(
+      await getSession(pool, { userId, workspaceId, flow }),
+    );
+  }
   return rowCount > 0;
 }
 

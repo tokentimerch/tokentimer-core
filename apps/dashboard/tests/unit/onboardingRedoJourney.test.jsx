@@ -73,7 +73,14 @@ vi.mock('../../src/utils/onboardingApi.js', () => {
         };
         return clone(server.session);
       },
-      resetSession: async () => {
+      resetSession: async (_workspace, _flow, displayed) => {
+        if (server.delay) await server.delay;
+        if (displayed.id && displayed.id !== server.session?.id) {
+          throw Object.assign(new RevisionConflictError(), {
+            name: 'RevisionConflictError',
+            current: clone(server.session),
+          });
+        }
         server.session = null;
         server.resets += 1;
         return true;
@@ -206,6 +213,7 @@ const badges = () =>
 vi.setConfig({ testTimeout: 30000 });
 
 beforeEach(() => {
+  server.delay = null;
   server.resets = 0;
   server.now = 500;
   window.matchMedia = vi.fn(query => ({
@@ -220,6 +228,71 @@ beforeEach(() => {
 });
 
 describe('a finished journey done again', () => {
+  it('disables both restart actions while the first request is pending', async () => {
+    server.session = structuredClone(finishedObserve);
+    server.summary = summary([agent('web-01', 200)]);
+    let release;
+    server.delay = new Promise(resolve => {
+      release = resolve;
+    });
+    mount();
+    const action = await screen.findByRole('button', {
+      name: 'Track something else',
+    });
+    const rail = screen.getAllByRole('button', {
+      name: 'Change what I am setting up',
+      hidden: true,
+    })[0];
+    fireEvent.click(action);
+    expect(action.disabled).toBe(true);
+    expect(rail.disabled).toBe(true);
+    fireEvent.click(action);
+    fireEvent.click(rail);
+    release();
+    await screen.findByRole('heading', {
+      name: 'What do you want to do first?',
+    });
+    expect(server.resets).toBe(1);
+  });
+
+  it.each(['Track something else', 'Change what I am setting up'])(
+    'shows the other tab’s progress after a stale reset via %s',
+    async button => {
+      server.session = { ...structuredClone(finishedObserve), id: 'previous' };
+      server.summary = summary([agent('web-01', 200)]);
+      mount();
+      await screen.findByRole('button', { name: 'Track something else' });
+      server.session = {
+        ...server.session,
+        id: 'new',
+        status: 'in_progress',
+        intent: { goal: 'certops_observe' },
+        progress: {
+          certops: { objective: 'observe', infrastructure: 'linux' },
+        },
+      };
+      const toggle = screen
+        .getAllByRole('button', { hidden: true })
+        .find(
+          item =>
+            item.hasAttribute('aria-controls') &&
+            /^Step /.test(item.textContent)
+        );
+      if (button === 'Change what I am setting up') {
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      }
+      await pressFirst(button);
+      await screen.findByText(/Setup changed in another tab/);
+      await screen.findByRole('heading', {
+        name: 'Prepare the agent configuration',
+      });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(server.session.id).toBe('new');
+      expect(server.resets).toBe(0);
+    }
+  );
+
   const OBSERVE = /Discover certificates/i;
   const MONITOR = /website/i;
 
