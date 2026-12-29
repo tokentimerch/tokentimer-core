@@ -1,0 +1,49 @@
+name: Shared RSA certificate on a Windows service
+on:
+  push:
+    branches: [test/rsa-service-windows-024]
+permissions:
+  contents: read
+jobs:
+  store:
+    if: github.repository == 'tokentimerch/tokentimer-core' && github.ref == 'refs/heads/test/rsa-service-windows-024'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the test harness to the reviewed product
+        shell: pwsh
+        run: |
+          $parent = 'b0ed10dc80504a12f89c184cc66c75921659e8a4'
+          $parents = git show --no-patch --format=%P HEAD
+          if ($LASTEXITCODE -or $parents -cne $parent -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected product revision' }
+          $changed = @(git diff --no-renames --name-only $parent HEAD)
+          $expected = @('.github/workflows/rsa-service-windows.yml','scripts/rsa-service/lab.mjs','scripts/rsa-service/native.ps1')
+          if ($LASTEXITCODE -or $changed.Count -ne 3 -or (Compare-Object $expected $changed -CaseSensitive)) { throw 'Unexpected harness files' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Disposable hosted Windows Server required' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: packages/agent/windows-service-host/go.mod
+          cache: false
+      - name: Build unsigned generic agent from source and install on the disposable runner
+        shell: pwsh
+        run: |
+          node packages/agent/scripts/build-windows-service-host.js
+          if ($LASTEXITCODE) { throw 'Service host build failed' }
+          node packages/agent/scripts/build-windows-chain-helper.js
+          if ($LASTEXITCODE) { throw 'Chain helper build failed' }
+          node scripts/rsa-service/lab.mjs --check
+          if ($LASTEXITCODE) { throw 'Protocol test failed' }
+          node scripts/rsa-service/lab.mjs --installed
+          if ($LASTEXITCODE) { throw 'Native installation failed' }
