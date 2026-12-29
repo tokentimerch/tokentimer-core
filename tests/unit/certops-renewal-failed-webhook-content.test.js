@@ -32,7 +32,7 @@ describe("cert_renewal_failed webhook content", () => {
     const { _test } = await import(deliveryWorkerUrl);
     for (const [retry_block_reason, message] of [
       ["ca_capacity", /waiting for capacity at its certificate authority/],
-      ["agent_offline", /assigned agent is offline/],
+      ["agent_offline", /assigned agent is offline or retired/],
     ]) {
       const job = { retry_block_reason, retry_stage: "intermediate" };
       assert.match(_test.buildCertRenewalFailedEmailContent(alert, job).text, message);

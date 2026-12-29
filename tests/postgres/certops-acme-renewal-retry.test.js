@@ -287,6 +287,22 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     assert.equal((await newestJob(3)).status, "pending");
   });
 
+  it("notifies when the agent assigned to a waiting retry was retired", async () => {
+    const intermediate = await failIntermediateRetry();
+    await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+    await sweep();
+    const retry = await newestJob(3);
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=$2 WHERE id=$1", [retry.id, agent.id]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), [], "a live agent can still take it");
+
+    await pool.query("UPDATE certops_agents SET status='retired', retired_at=NOW() WHERE id=$1", [agent.id]);
+    await sweep();
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+    assert.equal((await newestJob(3)).status, "pending");
+  });
+
   it("retries a failed order with growing delays, then stops, and alerts twice at most", async () => {
     const alerts = [];
     await sweep();

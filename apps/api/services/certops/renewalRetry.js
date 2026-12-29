@@ -120,8 +120,8 @@ async function isFollowedByRetry(context) {
   return (await renewalRetryStage(context)) === "intermediate";
 }
 
-// Only an assigned, unclaimed retry and a known offline agent prove this
-// blocker. A waiting job without an assignment could still be claimed.
+// Only an assigned, unclaimed retry and a known offline or retired agent prove
+// this blocker. A waiting job without an assignment could still be claimed.
 async function findRetriesBlockedByOfflineAgent({ client, env }) {
   const result = await client.query(
     `SELECT j.id AS "jobId", j.workspace_id AS "workspaceId"
@@ -145,7 +145,7 @@ async function findRetriesBlockedByOfflineAgent({ client, env }) {
         AND EXISTS (SELECT 1 FROM certops_management_periods period
           WHERE period.workspace_id = mc.workspace_id AND period.managed_certificate_id = mc.id
             AND period.ended_at IS NULL AND period.automation_enabled = TRUE)
-        AND (a.status = 'offline' OR (a.status = 'active' AND COALESCE(a.last_seen_at, a.created_at)
+        AND (a.status IN ('offline', 'retired') OR (a.status = 'active' AND COALESCE(a.last_seen_at, a.created_at)
              <= NOW() - ($1::bigint * INTERVAL '1 millisecond')))
         AND j.source = 'automation' AND ${SAFE_FAILURE_SQL}
         AND NOT EXISTS (SELECT 1 FROM certificate_job_log l
