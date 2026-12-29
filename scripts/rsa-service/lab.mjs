@@ -381,6 +381,24 @@ async function installed() {
       // Never print installer output containing credentials or host identifiers.
       const known = [
         "Vault digest mismatch",
+        "Expected a SHA-256 fingerprint",
+        "Fresh destination required",
+        "install must run from an elevated",
+        "The term",
+        "unexpected package fingerprint",
+        "packaged Node runtime validation failed",
+        "installation preflight refused",
+        "failed to stage the agent package",
+        "unknown argument",
+        "API URL",
+        "workspace-id is required",
+        "bootstrap token is required",
+        "bootstrap token does not look like",
+        "failed to load",
+        "Access to the path",
+        "Access is denied",
+        "access rule",
+        "Installer failed",
         "Failed to establish token owner",
         "Agent already present",
         "Unexpected key ACL",
@@ -401,7 +419,15 @@ async function installed() {
         "Unable to secure local agent",
         "Failed to secure test token",
       ];
-      console.error("Native step failed", step, e.code, known.find((tag) => e.stderr?.includes(tag)) || "");
+      const error = (e.stderr || "").replace(/\x1b\[[0-9;]*m/g, "");
+      const location = error.match(/LAB_FAULT [a-z]+ (?:lab|installer) \d+ [A-Za-z]{2,80}/)?.[0] || "";
+      const progress = ["Legacy generic package", "Node runtime", "Installing agent package",
+        "write config", "operator ACL", "bootstrap", "register service", "start service"];
+      console.error("Native step failed", step, e.code, location, {
+        known: known.filter(tag => error.includes(tag)),
+        reached: progress.filter(tag => e.stdout?.includes(tag)),
+        installerFailure: error.includes("install-agent: ERROR:"),
+      });
       throw Error("native");
     }
   };
