@@ -97,6 +97,15 @@ function writeIntegrationAudit(req, { metadata, ...event }) {
   });
 }
 
+// Name the setting, so an administrator knows which host list to review.
+function integrationHostAllowlistError(setting) {
+  return {
+    error: `Integration host is not listed in ${setting}.`,
+    code: "INTEGRATION_HOST_ALLOWLIST_DENIED",
+    setting,
+  };
+}
+
 function publicScanResult(result) {
   for (const item of result.items || []) {
     delete item.metric_expiration;
@@ -334,7 +343,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "Vault address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("VAULT_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "fetch" });
@@ -567,7 +576,7 @@ router.post(
             .filter(Boolean);
           const hostLc = String(u.hostname || "").toLowerCase();
           if (!allowedHosts.includes(hostLc)) {
-            return res.status(400).json({ error: "Vault address not allowed" });
+            return res.status(400).json(integrationHostAllowlistError("VAULT_ADDRESS_ALLOWLIST"));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "fetch" });
@@ -1105,7 +1114,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "GitLab address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("GITLAB_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "axios" });
@@ -1327,7 +1336,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "GitHub address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("GITHUB_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(new URL(resolveGitHubApiBase(baseUrl)), { proxyMode: "axios" });
@@ -1858,7 +1867,7 @@ router.post(
             return res
               .status(400)
               .json(
-                withQuota({ error: "Azure Key Vault address not allowed" }),
+                withQuota(integrationHostAllowlistError("AZURE_VAULT_ADDRESS_ALLOWLIST")),
               );
           }
         }

@@ -96,7 +96,7 @@ function scanSettingsEqual(left, right) {
 function sanitizePublicAutoSyncError(value) {
   if (value == null) return null;
   const text = String(value);
-  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.)$/;
+  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.|Integration host is not listed in (?:VAULT|AZURE_VAULT|GITHUB|GITLAB)_ADDRESS_ALLOWLIST\.)$/;
   return safe.test(text) ? text : "Auto-sync failed; review provider access and scan settings.";
 }
 
