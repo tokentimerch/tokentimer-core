@@ -18,6 +18,8 @@ Store secrets under your organization's access and backup controls. They can be 
 >
 > Restore the matching keys before starting the API and workers. Verify local administrator access, each active SSO provider, settings decryption, and a test alert. If you use CertOps, also verify agent communication.
 >
+> A restore can reactivate workspace automation tokens revoked after the backup. Before reopening access, compare **Workspaces → Manage automation tokens** with your revocation and rotation records. Revoke superseded tokens again and verify their status. Check the destination certificate and **Jobs** before retrying a renewal submitted after the backup.
+>
 > When rehearsing with a production backup, isolate outbound delivery before starting the API or workers. Block production SMTP, WhatsApp and webhook destinations. Use a test sink for delivery checks.
 
 <a id="compose"></a>

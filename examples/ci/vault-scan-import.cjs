@@ -17,7 +17,7 @@ async function scanAndImport(env = process.env, request = fetch) {
   const base = httpsUrl(env.TOKENTIMER_URL, "TOKENTIMER_URL");
   const address = httpsUrl(env.VAULT_ADDR, "VAULT_ADDR");
   const mounts = [...new Set((env.VAULT_MOUNTS || "").split(",")
-    .map((mount) => mount.trim().replace(/^\/+|\/+$/g, "").toLowerCase())
+    .map((mount) => mount.trim().replace(/^\/+|\/+$/g, ""))
     .filter(Boolean).map((mount) => `${mount}/`))];
   const { TOKENTIMER_AUTOMATION_TOKEN: automationToken, VAULT_TOKEN: vaultToken } = env;
   if (!mounts.length || !automationToken || !vaultToken) {
@@ -39,9 +39,24 @@ async function scanAndImport(env = process.env, request = fetch) {
     }
     if (!response.ok) {
       const message = `Vault ${step} failed (HTTP ${response.status})`;
+      // Provider error text can contain sensitive data. Only print known guidance.
+      const detail = await response.json().catch(() => null);
+      if (response.status === 429) {
+        if (detail?.code === "INTEGRATION_QUOTA_EXCEEDED") {
+          const reset = detail.quota?.resetsAt;
+          const when = typeof reset === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(reset) &&
+            Number.isFinite(Date.parse(reset)) ? ` at ${reset}` : "";
+          throw new Error(`${message}. Wait for the monthly scan quota to reset${when}`);
+        }
+        const seconds = response.headers.get("retry-after");
+        if (/^\d{1,9}$/.test(seconds)) {
+          throw new Error(`${message}. Retry after ${seconds} seconds`);
+        }
+      }
+      if (step === "import" && response.status === 402 && detail?.code === "PLAN_TOKEN_LIMIT") {
+        throw new Error(`${message}. Free inventory slots or upgrade before retrying`);
+      }
       if (step === "scan") {
-        // Only print known guidance. Provider messages can contain sensitive data.
-        const detail = await response.json().catch(() => null);
         if (detail?.code === "INTEGRATION_PRIVATE_ADDRESS_BLOCKED") {
           throw new Error(`${message}. Check the private address policy (INTEGRATION_ALLOW_PRIVATE_IPS)`);
         }
@@ -52,8 +67,6 @@ async function scanAndImport(env = process.env, request = fetch) {
         if (detail?.code === "VAULT_PERMISSION_DENIED") {
           throw new Error(`${message}. Check the Vault token, mount discovery policy and proxy access`);
         }
-      } else {
-        await response.body?.cancel();
       }
       throw new Error(message);
     }
@@ -69,15 +82,20 @@ async function scanAndImport(env = process.env, request = fetch) {
   });
   const summary = Array.isArray(scan?.summary) ? scan.summary : [];
   const partial = summary.filter((entry) => entry?.complete !== true);
-  const missing = mounts.some((mount) =>
-    !summary.some((entry) => typeof entry?.mount === "string" && entry.mount.toLowerCase() === mount));
-  if (!scan?.scan_id || !Array.isArray(scan.items) || partial.length || missing) {
+  // Older servers can include similarly named mounts. Do not import a wider scan.
+  const requested = new Set(mounts);
+  const reported = new Set(summary.map((entry) => entry?.mount));
+  const missing = mounts.some((mount) => !reported.has(mount));
+  const unexpected = summary.some((entry) => !requested.has(entry?.mount)) ||
+    (Array.isArray(scan?.items) && scan.items.some((item) => !requested.has(item?.mount)));
+  if (!scan?.scan_id || !Array.isArray(scan.items) || partial.length || missing || unexpected) {
     const reasons = [];
     if (partial.some((entry) => entry?.permissionDenied)) reasons.push("check Vault list and read permissions");
     if (partial.some((entry) => entry?.hasErrors && !entry.permissionDenied)) reasons.push("check access to listed items and deleted versions");
     if (partial.some((entry) => entry?.truncated)) reasons.push("mount item limit reached");
     if (partial.some((entry) => entry?.hasExcludedPaths)) reasons.push("excluded paths");
     if (missing) reasons.push("check VAULT_MOUNTS and mount discovery permissions");
+    if (unexpected) reasons.push("scan outside VAULT_MOUNTS, check the exact mount names and server version");
     if (!scan?.scan_id) reasons.push("missing scan ID");
     if (!reasons.length) reasons.push("check mount access and provider availability");
     throw new Error(`Vault scan was incomplete (${reasons.join(", ")}). Nothing was imported`);

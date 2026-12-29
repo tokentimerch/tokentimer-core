@@ -3708,11 +3708,18 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: Duplicate token candidate
+          description: >-
+            DUPLICATE_TOKEN asks you to review a matching record before setting
+            confirm_duplicate. Confirmation cannot override an expiry set by a
+            linked automation token (AUTOMATION_TOKEN_EXPIRY_MANAGED) or by a
+            certificate provider or verified observation (VERIFIED_CERTIFICATE_EXPIRY_REQUIRED).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: This reminder follows the automation token's expiration. Create a replacement token in Workspaces to change it.
+                code: AUTOMATION_TOKEN_EXPIRY_MANAGED
         "500":
           $ref: "#/components/responses/InternalError"
   /api/tokens/{id}:
@@ -3819,11 +3826,19 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Managed-backed certificate token must be retired before reclassification (CERTOPS_MANAGED_CERTIFICATE_RETIRE_REQUIRED)
+          description: >-
+            AUTOMATION_TOKEN_EXPIRY_MANAGED means the reminder must match the
+            linked automation token's expiry. VERIFIED_CERTIFICATE_EXPIRY_REQUIRED
+            means the provider or a verified observation controls the expiry.
+            CERTOPS_MANAGED_CERTIFICATE_RETIRE_REQUIRED means you must retire
+            the managed certificate before reclassifying the record.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: This reminder follows the automation token's expiration. Create a replacement token in Workspaces to change it.
+                code: AUTOMATION_TOKEN_EXPIRY_MANAGED
         "500":
           $ref: "#/components/responses/InternalError"
     delete:
@@ -19825,6 +19840,11 @@ components:
           format: date
           nullable: true
           description: Null when a Vault KV v2 metadata-only asset needs an expiration date.
+        automation_token_expires_on:
+          type: string
+          format: date
+          readOnly: true
+          description: UTC expiry date of the linked automation token. Present only on its inventory reminder. To change the expiry, create a replacement token in Workspaces.
         location:
           type: string
           maxLength: 500
