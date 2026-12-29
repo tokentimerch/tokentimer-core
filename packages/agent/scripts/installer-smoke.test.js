@@ -573,8 +573,10 @@ describe("Windows service lifecycle smoke (H-blocker regression guard)", () => {
     const afterConstrained = readTypedEnvironment();
     assert.equal(afterConstrained.status, 0);
     assert.deepEqual(JSON.parse(afterConstrained.stdout), JSON.parse(typedEnvironment.stdout));
-    assert.equal(clearWindowsServiceBootstrapToken({ configDir: serviceConfigDir, spawn: constrainedRegistry }).reason,
-      "registry value already has no token");
+    for (const spawn of [ownedRegistry, constrainedRegistry]) {
+      assert.deepEqual(clearWindowsServiceBootstrapToken({ configDir: serviceConfigDir, spawn }),
+        { attempted: true, cleared: false, tokenAbsent: true, reason: "registry value already has no token" });
+    }
 
     // --- Task 1 (SCM handshake) Stop/Start cycle assertion ---
     const stop = spawnSync("sc.exe", ["stop", SERVICE_NAME], { encoding: "utf8" });

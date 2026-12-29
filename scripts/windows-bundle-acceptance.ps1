@@ -389,8 +389,21 @@ try {
     Wait-Until 'agent stop' 60 { -not (Get-AgentProcess) }
     # No agent runs here, so every later heartbeat comes from the new process.
     $before = Get-Status
+    $hostLog = Join-Path $installRoot 'state\host.log'
+    $logOffset = (Get-Item -LiteralPath $hostLog).Length
     Start-Service -Name $serviceName
     Assert-SameAgent 'restart' $before $state
+    # Read only this start. The service log can contain private operational data.
+    $stream = [IO.File]::Open($hostLog, 'Open', 'Read', 'ReadWrite')
+    try {
+        $stream.Position = $logOffset
+        $reader = [IO.StreamReader]::new($stream)
+        try { $restartLog = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+    if ($restartLog -notmatch 'started child pid=\d+') { throw 'no service startup record after restart' }
+    if ($restartLog -match 'could not confirm the Windows service registry') {
+        throw 'the registered agent warned about a bootstrap token already removed'
+    }
     $checks.restart = $true
 
     Write-Host '== Repair a damaged application with the same package'

@@ -737,9 +737,11 @@ const WINDOWS_BOOTSTRAP_REGISTRY_COMMAND = Buffer.from(WINDOWS_BOOTSTRAP_REGISTR
  *
  * Best-effort and Windows-only: failures are reported without raw registry
  * contents or native errors so they cannot fail registration or expose secrets.
+ * `tokenAbsent` is set only when the owning service's value was read and holds
+ * no token, so there was nothing to clear.
  *
  * @param {{ configDir: string, serviceName?: string, spawn?: Function, platform?: string }} options
- * @returns {{ attempted: boolean, cleared: boolean, reason?: string }}
+ * @returns {{ attempted: boolean, cleared: boolean, tokenAbsent?: boolean, reason?: string }}
  */
 function clearWindowsServiceBootstrapToken({
   configDir,
@@ -796,11 +798,15 @@ function clearWindowsServiceBootstrapToken({
   const snapshot = runRegistry();
   if (snapshot.state === "ready" && Array.isArray(snapshot.ownerCodeUnits)) {
     snapshot.owner = String.fromCharCode(...snapshot.ownerCodeUnits);
-    snapshot.confirmation = snapshot.hasToken === true ? `owner=${snapshot.owner}` : null;
+    // Only an explicit false proves the token absent; anything else is unreadable.
+    if (snapshot.hasToken === true) snapshot.confirmation = `owner=${snapshot.owner}`;
+    else if (snapshot.hasToken === false) snapshot.confirmation = null;
   } else if (snapshot.state === "ready") {
     snapshot.confirmation = snapshot.digest;
   }
   switch (snapshot.state) {
+    // Not proof of absence: the installer always writes this value, so the
+    // agent may run under another service name whose value holds the token.
     case "missing": return refused("no service Environment registry value is present");
     case "invalid": return refused("service Environment is not an unambiguous REG_MULTI_SZ");
     case "owner-mismatch": return refused("service config directory does not match this agent");
@@ -811,7 +817,9 @@ function clearWindowsServiceBootstrapToken({
   if (normalizeOwnedPath(snapshot.owner) !== callerPath) {
     return refused("service config directory does not match this agent");
   }
-  if (snapshot.confirmation === null) return refused("registry value already has no token");
+  if (snapshot.confirmation === null) {
+    return { ...refused("registry value already has no token"), tokenAbsent: true };
+  }
   if (typeof snapshot.confirmation !== "string" ||
       (!snapshot.ownerCodeUnits && !/^[A-Za-z0-9+/]{43}=$/.test(snapshot.confirmation))) {
     return refused("could not read the Windows service Environment");
