@@ -392,7 +392,7 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     let job = await newestJob(1);
     assert.equal(job.payload.challengeType, "http-01");
     // The CA refused, then the agent found a problem before it started Certbot.
-    const refusals = ["HTTP01_WEBROOT_READ_ONLY", "HTTP01_CLIENT_BUSY"].map((code) => ({
+    const refusals = ["HTTP01_WEBROOT_READ_ONLY", "HTTP01_CLIENT_BUSY", "HTTP01_STATE_LOCK_FAILED"].map((code) => ({
       evidence: webrootRefusal({ code, detail: code }, job.id).evidence,
     }));
     const reports = [{ code: "HTTP01_PORT80_UNREACHABLE" }, ...refusals];

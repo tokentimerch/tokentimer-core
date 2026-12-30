@@ -6,6 +6,7 @@ import AlertStateDisplay, {
   AlertEligibilityOverview,
   AlertUpcomingSection,
 } from '../../src/components/AlertStateDisplay.jsx';
+import AlertingDetails from '../../src/components/AlertingDetails.jsx';
 import AlertLifecycleTimeline, {
   AlertLifecycleEventRow,
   formatAlertLifecycleEventTime,
@@ -32,6 +33,10 @@ vi.mock('../../src/utils/apiClient', async importOriginal => {
     },
   };
 });
+
+vi.mock('../../src/components/PagerDutyIncidentActions.jsx', () => ({
+  default: () => null,
+}));
 
 function event(overrides = {}) {
   return {
@@ -247,6 +252,28 @@ describe('AlertLifecycleTimeline', () => {
       expect(screen.getByText(/^Cause unclear/)).toHaveTextContent(findCause);
     }
   );
+
+  it('links to the current workspace after a transfer without changing delivery history', async () => {
+    const prior = Object.freeze(event({ workspace_id: 'previous' }));
+    getAlertTimelineMock.mockResolvedValue({
+      items: [prior],
+      pagination: { hasMore: false },
+    });
+    renderTimeline(
+      <AlertingDetails
+        token={{ id: 17, workspace_id: 'current' }}
+        showDiagnostics
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Current status' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delivery failed/ })
+    );
+    expect(
+      await screen.findByRole('link', { name: 'Control Center' })
+    ).toHaveAttribute('href', '/control-center?workspace=current');
+    expect(prior.workspace_id).toBe('previous');
+  });
 
   it('does not offer a requeue for a delivery stopped by the monthly limit', async () => {
     getAlertTimelineMock.mockResolvedValue({

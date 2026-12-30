@@ -52,9 +52,12 @@ export const pool = new Pool({
 
 async function reportLostConnection(error) {
   // Loaded here because the logger reads settings that loadRootEnv() sets.
-  const { logger } = await import("./logger.js");
-  logger.warn("PostgreSQL connection lost", {
-    code: workerErrorCode(error),
+  const { logger, withoutWorkerRun } = await import("./logger.js");
+  // A pooled connection can outlive its creator and be used by another job.
+  withoutWorkerRun(() => {
+    logger.warn("PostgreSQL connection lost", {
+      code: workerErrorCode(error),
+    });
   });
 }
 

@@ -118,16 +118,18 @@ standard error first. HTTP-01 failures are therefore classified from both:
 | `HTTP01_CHALLENGE_NOT_SERVED` | Another response was served | Check the webroot, rewrites, login pages and other backends |
 | `HTTP01_DNS_LOOKUP_FAILED` | The name does not resolve publicly | Fix the A or AAAA record |
 | `HTTP01_CAA_DENIED` | A CAA record forbids this CA | Allow the CA in the CAA record |
-| `HTTP01_CLIENT_BUSY` | Another run is active | Wait for it to finish, then start the renewal again |
+| `HTTP01_CLIENT_BUSY` | Another run is active | Wait for it to finish |
+| `HTTP01_STATE_LOCK_FAILED` | The agent could not lock Certbot's state directory | Check write access and free space there |
 
 Local refusals use `HTTP01_WEBROOT_*`, `HTTP01_DOMAIN_NOT_ALLOWED` and
 `HTTP01_WILDCARD_UNSUPPORTED`. Policy refusals reuse the existing
 `path_not_allowlisted` and `target_out_of_scope` reasons. A failed order leaves
 the deployed certificate and key in place.
 
-A failed job is final. For an ACME certificate, the scheduler does not create
-another job for the same expiry date, with either challenge. After fixing the
-cause, the operator starts the renewal by hand.
+A failed job is final. The scheduler can create up to seven new attempts for
+[eligible automatic renewals](../certops/agent/operations.md#recover-a-failed-job)
+with either challenge. First issuance and rejected jobs need manual action.
+Before starting another order, confirm that the CA did not issue a certificate.
 
 ### Changing the challenge later
 

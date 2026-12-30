@@ -71,6 +71,7 @@ describe("Weekly digest worker integration", function () {
         ["src/weekly-digest-runner.js"],
         "apps/worker",
         withFixedClock({ ...process.env, NODE_ENV: "test", TZ: "Australia/Sydney" }, time),
+        { captureOutput: true },
       );
 
     await TestUtils.execQuery(
@@ -133,7 +134,7 @@ describe("Weekly digest worker integration", function () {
     );
     expect(outsideWindow.rows).to.have.length(0);
 
-    await runDigest(openMonday.toISOString());
+    const { stdout } = await runDigest(openMonday.toISOString());
     const firstRun = await TestUtils.execQuery(
       `SELECT tokens_count
        FROM weekly_digest_log
@@ -144,12 +145,14 @@ describe("Weekly digest worker integration", function () {
     expect(Number(firstRun.rows[0].tokens_count)).to.be.greaterThan(0);
 
     const firstClaim = await TestUtils.execQuery(
-      `SELECT status, channel, tokens_count, recipient_key
+      `SELECT id, status, channel, tokens_count, recipient_key
        FROM weekly_digest_recipient_log
        WHERE workspace_id = $1 AND week_start_date = $2`,
       [workspaceId, weekStart],
     );
     expect(firstClaim.rows).to.have.length(1);
+    const confirmed = stdout.split("\n").find(line => line.includes("Digest delivery confirmed") && line.includes(workspaceId));
+    expect(confirmed).to.include('"digestRecipientId":' + JSON.stringify(firstClaim.rows[0].id));
     expect(firstClaim.rows[0].status).to.equal("sent");
     expect(firstClaim.rows[0].channel).to.equal("email");
     expect(Number(firstClaim.rows[0].tokens_count)).to.be.greaterThan(0);

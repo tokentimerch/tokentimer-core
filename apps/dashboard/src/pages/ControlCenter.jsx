@@ -735,6 +735,20 @@ function ControlStatCard({ label, value, help, color }) {
   );
 }
 
+function AlertQueueReference({ alert }) {
+  if (
+    !alert.id ||
+    !['failed', 'blocked', 'limit_exceeded', 'partial'].includes(alert.status)
+  ) {
+    return null;
+  }
+  return (
+    <Text fontSize='xs' overflowWrap='anywhere' userSelect='all'>
+      Alert reference: {alert.id}
+    </Text>
+  );
+}
+
 function AlertQueueMobileCard({ alert, channelAttempts }) {
   const { text, muted, border, dashboard } = useDashboardTheme();
   const cardBg = useColorModeValue('white', dashboard.bg.panelHover);
@@ -766,6 +780,7 @@ function AlertQueueMobileCard({ alert, channelAttempts }) {
             <Text color={muted} fontSize='xs' noOfLines={1}>
               {alert.token_type || 'Unknown'}
             </Text>
+            <AlertQueueReference alert={alert} />
           </Box>
           {getStatusBadge(alert.status)}
         </Flex>
@@ -2096,6 +2111,9 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                                                     {alert.token_type ||
                                                       'Unknown'}
                                                   </Text>
+                                                  <AlertQueueReference
+                                                    alert={alert}
+                                                  />
                                                 </VStack>
                                               </Td>
                                               <Td isNumeric>

@@ -232,9 +232,12 @@ function hasFailedDelivery(event) {
   );
 }
 
-function FailedDeliveryGuidance({ event, color }) {
+function FailedDeliveryGuidance({ event, color, workspaceId }) {
   const isSystemAdmin = useIsSystemAdmin();
-  const params = new URLSearchParams({ workspace: event.workspace_id || '' });
+  // The audit row keeps the previous owner. Retry in the asset's current workspace.
+  const params = new URLSearchParams({
+    workspace: workspaceId || event.workspace_id || '',
+  });
   return (
     <Box color={color} fontSize='xs' wordBreak='break-word'>
       <Text>Alert reference: {event.alert_id}</Text>
@@ -376,6 +379,7 @@ function AlertLifecycleExpandableRow({
   focused = false,
   defaultExpanded = false,
   showDiagnostics,
+  workspaceId,
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded || focused);
   const muted = useColorModeValue('gray.600', 'dashboard.modal.muted');
@@ -480,7 +484,11 @@ function AlertLifecycleExpandableRow({
             </Text>
           ) : null}
           {showGuidance ? (
-            <FailedDeliveryGuidance event={event} color={muted} />
+            <FailedDeliveryGuidance
+              event={event}
+              color={muted}
+              workspaceId={workspaceId}
+            />
           ) : null}
         </Box>
       </Collapse>
@@ -488,7 +496,12 @@ function AlertLifecycleExpandableRow({
   );
 }
 
-function ThresholdHistoryGroup({ group, focusedId, showDiagnostics }) {
+function ThresholdHistoryGroup({
+  group,
+  focusedId,
+  showDiagnostics,
+  workspaceId,
+}) {
   const muted = useColorModeValue('gray.600', 'dashboard.modal.muted');
   const text = useColorModeValue('gray.800', 'dashboard.modal.text');
   const border = useColorModeValue('gray.200', 'dashboard.modal.border');
@@ -520,6 +533,7 @@ function ThresholdHistoryGroup({ group, focusedId, showDiagnostics }) {
       <VStack align='stretch' spacing={0}>
         {group.events.map(event => (
           <AlertLifecycleExpandableRow
+            workspaceId={workspaceId}
             showDiagnostics={showDiagnostics}
             key={event.id}
             event={event}
@@ -539,6 +553,7 @@ function ThresholdHistoryGroup({ group, focusedId, showDiagnostics }) {
 
 export default function AlertLifecycleTimeline({
   tokenId,
+  workspaceId,
   alertState,
   enabled = true,
   pageSize = 20,
@@ -658,6 +673,7 @@ export default function AlertLifecycleTimeline({
                   : String(group.threshold_days)
               }
               group={group}
+              workspaceId={workspaceId}
               focusedId={focusedId}
               showDiagnostics={showDiagnostics}
             />

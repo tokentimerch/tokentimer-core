@@ -115,6 +115,14 @@ function webRequests(host) {
   return fs.readFileSync("/logs/access.log", "utf8").split("\n").filter((line) => line.startsWith(`${host} `));
 }
 
+function requireFreshChallenges() {
+  childProcess.execFileSync(
+    "/opt/certbot/bin/python",
+    ["/lab/require-fresh-challenges.py", "compose", "/opt/lab-ca.pem"],
+    { timeout: 30_000 },
+  );
+}
+
 /** Distinct tokens served to the CA, which fetches each one from several places. */
 function servedTokens(host) {
   const served = webRequests(host).filter((line) => line.startsWith(`${host} 200 /.well-known/acme-challenge/`));
@@ -187,13 +195,15 @@ function defineScenarios() {
 
   if (process.env.LAB_PHASE === "renew") {
     it("renews after a restart with a new validation and the same ACME account", async () => {
-      const previousTokens = servedTokens(SERVED);
+      requireFreshChallenges();
+      const names = [SERVED, `www.${SERVED}`];
+      const previousCounts = names.map((name) => servedTokens(name).length);
       const accounts = () => fs.readdirSync(path.join(CERTBOT_CONFIG_DIR, "accounts", "pebble:14000", "dir"));
       const accountsBefore = accounts();
-      const renewed = await issue([SERVED, `www.${SERVED}`]);
+      const renewed = await issue(names);
       assert.equal(renewed.ok, true, JSON.stringify(renewed));
       assert.notEqual(renewed.serial, fs.readFileSync(serialFile, "utf8"));
-      assert.equal(servedTokens(SERVED).length, previousTokens.length + 1);
+      names.forEach((name, i) => assert.equal(servedTokens(name).length, previousCounts[i] + 1, name));
       assert.deepEqual(accounts(), accountsBefore);
       assert.equal(accountsBefore.length, 1);
     });
@@ -252,6 +262,7 @@ function defineScenarios() {
   });
 
   it("cleans up when the execution lease is cancelled", async () => {
+    requireFreshChallenges();
     await withStalledWebServer(SERVED, async () => {
       const lease = new AbortController();
       const pending = issue([SERVED], { signal: lease.signal });

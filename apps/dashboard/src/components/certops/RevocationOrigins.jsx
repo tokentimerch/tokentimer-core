@@ -433,6 +433,8 @@ function AgentOrigins({ agent, showCertificate, truncated }) {
             <Text fontSize='xs' color='dashboard.modal.muted' mb={2}>
               These addresses come from the certificates themselves. Approve
               only the ones you recognize: the agent will send requests to them.
+              It cannot yet confirm the status of Let’s Encrypt or Google Trust
+              Services certificates.
             </Text>
             {!agent.reportsAddresses ? (
               <StatusPanel

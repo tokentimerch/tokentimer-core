@@ -431,6 +431,14 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
           ? { payload: { challengeType: "http-01", webrootRef: "site", commandRef: "renew.web", caEndpoint: "https://acme.example.test/directory" } }
           : { operation: "renew", subjectType: "managed_certificate", subjectId: cert.managedId };
         const send = assignedAgentId => request(app).post(path).set(as(manager)).send({ ...body, assignedAgentId });
+        if (setup) {
+          for (const field of ["dnsProvider", "dnsZone"]) {
+            const bad = await request(app).post(path).set(as(manager))
+              .send({ payload: { ...body.payload, [field]: null } });
+            assert.equal(bad.status, 400, JSON.stringify(bad.body));
+            assert.equal(bad.body.code, "CERTOPS_JOB_EXECUTION_FIELD_INVALID");
+          }
+        }
         const refused = await send(other);
         assert.equal(refused.status, 409, JSON.stringify(refused.body));
         assert.equal(refused.body.code, "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE");
@@ -441,6 +449,13 @@ describe("operator renew requests on PostgreSQL", { concurrency: false }, () => 
           assert.equal((await jobRow(accepted.body.job.id)).assigned_agent_id, deployed);
           await clearInFlight();
         }
+        await pool.query("UPDATE certops_agents SET status='retired', retired_at=NOW() WHERE id=$1", [deployed]);
+        for (const agentId of [undefined, deployed, other]) {
+          const denied = await send(agentId);
+          assert.equal(denied.status, 409, JSON.stringify(denied.body));
+          assert.equal(denied.body.code, "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE");
+        }
+        await pool.query("UPDATE certops_agents SET status='active', retired_at=NULL WHERE id=$1", [deployed]);
       }
     } finally {
       await clearInFlight();

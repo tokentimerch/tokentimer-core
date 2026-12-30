@@ -112,7 +112,7 @@ describe("WhatsApp helper unit coverage", () => {
     process.env.TWILIO_AUTH_TOKEN = "token";
     process.env.TWILIO_WHATSAPP_FROM = "+14155559999";
     const lines = [];
-    loggerModule.logger.error = (line) => lines.push(line);
+    loggerModule.logger.error = (...args) => lines.push(args);
     setWhatsAppHttpPostOverride(async () => {
       throw Object.assign(new Error("timeout for +14155550100"), {
         code: "ECONNABORTED",
@@ -121,14 +121,17 @@ describe("WhatsApp helper unit coverage", () => {
     const result = await sendWhatsApp({ to: "+14155550100", body: "hello" });
     expect(result).to.include({ success: false, code: "SEND_ERROR" });
     expect(lines).to.have.length(1);
-    expect(JSON.parse(lines[0])).to.deep.equal({
-      level: "ERROR",
-      message: "whatsapp-send-failed",
-      to: "***0100",
+    const [message, { location, ...details }] = lines[0];
+    expect(message).to.equal("whatsapp-send-failed");
+    expect(details).to.deep.equal({
       provider: "twilio",
       errorType: "Error",
       errorCode: "ECONNABORTED",
     });
+    if (location !== undefined) {
+      expect(location).to.match(/^apps\/worker\/src\/notify\/whatsapp\.js:\d+$/);
+    }
+    expect(JSON.stringify(lines)).not.to.match(/timeout for|14155550100|\*{3}0100/);
   });
 
   it("requires a body when contentSid is not provided", async () => {

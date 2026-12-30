@@ -2334,6 +2334,7 @@ router.post(
       let status = "healthy";
       let statusCode = null;
       let errorMsg = null;
+      let errorCode;
 
       try {
         const parsedUrl = new URL(domain.url);
@@ -2352,7 +2353,7 @@ router.post(
           req.on("error", reject);
           req.on("timeout", () => {
             req.destroy();
-            reject(new Error("Request timeout"));
+            reject(Object.assign(new Error("Request timeout"), { code: "ETIMEDOUT" }));
           });
         });
         statusCode = result.statusCode;
@@ -2366,6 +2367,10 @@ router.post(
         }
         status = "error";
         errorMsg = checkErr.message;
+        // Keep provider text and the monitored URL out of the completion event.
+        if (["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"].includes(checkErr.code)) {
+          errorCode = checkErr.code;
+        }
       }
 
       const responseMs = Date.now() - startTime;
@@ -2399,6 +2404,7 @@ router.post(
         workspaceId: req.workspace.id,
         status,
         statusCode,
+        ...(errorCode ? { errorCode } : {}),
       });
       res.json({
         status,
