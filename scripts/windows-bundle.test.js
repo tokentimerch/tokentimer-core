@@ -133,6 +133,10 @@ test("the packaged amd64 archive keeps the runtime and bundled flag and has sort
   buildWindowsArchives(generic, zipDir, out, "0.0.0", { architectures: [ARCH] });
   const files = readGenericArchive(fs.readFileSync(path.join(out, "tokentimer-agent-0.0.0-windows-amd64.tgz")));
   assert.deepEqual(files.get("package/runtime/amd64/node.exe"), executable);
+  assert.equal(files.get("package/runtime/LICENSE").toString("utf8"), "fixture license");
+  assert.deepEqual(JSON.parse(files.get("package/runtime/manifest.json")), {
+    version: VERSION, architecture: ARCH, path: "runtime/amd64/node.exe", sha256: digest(executable),
+  });
   assert.equal(JSON.parse(files.get("package/package.json")).windowsBundledRuntime, true);
   const names = [...files.keys()];
   assert.deepEqual(names, [...names].sort());

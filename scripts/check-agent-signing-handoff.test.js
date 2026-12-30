@@ -164,6 +164,10 @@ test("the release requires the reviewed verification script, signed by the publi
       verifyScript: { name: "verify-agent.ps1", sha256: digest(bytes), publisherSha256: sha256, ...patch } });
   };
   assert.doesNotThrow(check(signedScript));
+  const modified = Buffer.from(signedScript);
+  modified[reviewedScript.indexOf("Checks a downloaded")] = "c".charCodeAt(0);
+  assert.notDeepEqual(modified, signedScript);
+  assert.throws(check(modified), /differs from the reviewed script/);
   assert.throws(() => assertNoInventory(directory, {}, identity), /must not have a release inventory/);
   for (const patch of [{ sha256: "c".repeat(64) }, { publisherSha256: "d".repeat(64) }]) {
     assert.throws(check(signedScript, patch), /differs from the verification receipt/);

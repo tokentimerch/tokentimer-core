@@ -143,7 +143,7 @@ test("signs one standalone script beside the package and never an arbitrary file
   const output = path.join(beside, "output.txt");
   const run = file => {
     fs.writeFileSync(output, "");
-    const result = spawnSync(process.execPath, [require.resolve("./windows-signing-targets.cjs")], { encoding: "utf8", env: {
+    const result = spawnSync(process.execPath, [require.resolve("./windows-signing-targets.cjs")], { cwd: beside, encoding: "utf8", env: {
       ...process.env, TT_SIGNING_PACKAGE_ROOT: root, TT_SIGNING_ARCHITECTURE: "generic", TT_SIGNING_STANDALONE_SCRIPT: file,
       TT_SIGNING_ISSUER_SHA256: "b".repeat(64), TT_SIGNING_PROFILE_EKU: "1.3.6.1.4.1.311.97.990309390.766961637.194916062.941502583",
       GITHUB_OUTPUT: output } });
@@ -155,7 +155,11 @@ test("signs one standalone script beside the package and never an arbitrary file
   assert.deepEqual(run(script.split(path.sep).join("/")), { status: 0, files: [...packaged, script] });
   const other = path.join(beside, "verify-agent.exe");
   fs.writeFileSync(other, "fixture");
-  for (const file of [other, path.join(beside, "missing.ps1"), "verify-agent.ps1", beside, path.join(root, "scripts/install-agent.ps1"),
+  const comma = path.join(beside, "signed,script.ps1");
+  const directory = path.join(beside, "directory.ps1");
+  fs.writeFileSync(comma, "fixture");
+  fs.mkdirSync(directory);
+  for (const file of [comma, directory, other, path.join(beside, "missing.ps1"), "verify-agent.ps1", beside, path.join(root, "scripts/install-agent.ps1"),
     `${script}\n${other}`]) assert.deepEqual(run(file), { status: 1, files: [] }, file);
   fs.linkSync(script, path.join(beside, "linked.ps1"));
   assert.equal(run(script).status, 1);

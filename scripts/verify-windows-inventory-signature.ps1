@@ -41,9 +41,9 @@ $null = Confirm-WindowsInventoryCms -InventoryPath $Inventory -SignaturePath $Si
     -PublisherProfileEku $PublisherProfileEku -PublisherIssuerSha256 $PublisherIssuerSha256
 # Administrators check the package with this script, which knows the publisher ID.
 $verifyScript = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-agent.ps1') -Raw
-if (!$verifyScript.Contains("'$PublisherProfileEku'")) { throw 'verify-agent.ps1 expects another publisher ID' }
 $inventoryPublisher = $proof.Publisher.GetCertHashString('SHA256').ToLowerInvariant()
-if (@($FilePublisherSha256 + $inventoryPublisher | Select-Object -Unique).Count -ne 1) {
-    throw 'The files and the inventory must share one publisher certificate'
-}
+& $verifier {
+    param($ScriptText, $Profile, $Files, $Publisher)
+    Assert-InventoryPackagePublisher $ScriptText $Profile $Files $Publisher
+} $verifyScript $PublisherProfileEku $FilePublisherSha256 $inventoryPublisher
 $inventoryPublisher

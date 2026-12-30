@@ -411,6 +411,20 @@ test("a chart retry compares the Helm archive layer and rejects ambiguous missin
   }
 });
 
+test("CI runs the archive binding and signing policy suites in full", () => {
+  const yaml = require("node:module").createRequire(require.resolve("mocha/package.json"))("js-yaml");
+  const ci = yaml.load(readFileSync(join(__dirname, "../../.github/workflows/ci.yml"), "utf8"));
+  const runs = ci.jobs.backend_quality.steps.map(step => step.run).filter(Boolean);
+  assert.ok(runs.some(run => run.trim() === "python3 scripts/windows-release-artifact-binding.test.py -v"));
+  const policy = ci.jobs.certops_tooling.steps.find(step => step.run === "./scripts/windows-inventory-policy.test.ps1");
+  assert.equal(policy.shell, "pwsh");
+  assert.equal(policy.if, "runner.os == 'Windows'");
+  const suites = runs.find(run => run.includes("scripts/windows-bundle.test.js")).split(/\s+/);
+  for (const file of ["scripts/check-agent-signing-handoff.test.js", "scripts/windows-signing-targets.test.cjs"]) {
+    assert.ok(suites.includes(file), file);
+  }
+});
+
 test("the Windows bundle publication lock is closed by default and runs only from the signed tag lines", () => {
   const yaml = require("node:module").createRequire(require.resolve("mocha/package.json"))("js-yaml");
   const release = yaml.load(readFileSync(join(__dirname, "../../.github/workflows/release.yml"), "utf8"));
@@ -419,6 +433,10 @@ test("the Windows bundle publication lock is closed by default and runs only fro
   const byName = name => packAgent.find(step => step.name === name);
   const resolve = byName("Resolve the optional Windows bundle publication lock");
   assert.equal(resolve.run, "node scripts/check-windows-bundle-publication.cjs resolve");
+  const required = byName("Require the enabled Windows bundle before publishing a stable release");
+  assert.equal(packAgent.indexOf(required), packAgent.indexOf(resolve) + 1);
+  assert.equal(required.if, "env.WINDOWS_BUNDLE_PUBLICATION == 'enabled' && needs.verify-provenance.outputs.prerelease == 'false' && steps.bundle.outputs.present != 'true'");
+  assert.match(required.run, /^exit 1$/m);
   for (const name of ["Download the signed Windows bundle candidate", "Download the Windows bundle qualification record"]) {
     const step = byName(name);
     assert.equal(step.if, "steps.bundle.outputs.present == 'true'", name);

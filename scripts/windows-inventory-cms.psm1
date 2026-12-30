@@ -83,6 +83,27 @@ function Read-WindowsInventoryCms(
     }
 }
 
+function Assert-InventoryPublisherIssuer([byte[]]$issuer, [string]$IssuerSha256) {
+    $issuerHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($issuer)).ToLowerInvariant()
+    if ($issuerHash -cne $IssuerSha256) { throw 'Inventory publisher issuer differs from the independent pin' }
+}
+
+function Assert-InventoryPublisherProfile([string[]]$usages, [string]$PublisherProfileEku) {
+    if ($usages -cnotcontains $codeSigningOid -or $usages -cnotcontains $publicTrustOid -or
+        $usages -cnotcontains $PublisherProfileEku) {
+        throw 'Inventory signer does not match the independent Public Trust publisher profile'
+    }
+}
+
+function Assert-InventoryPackagePublisher(
+    [string]$verifyScript, [string]$PublisherProfileEku, [string[]]$FilePublisherSha256, [string]$inventoryPublisher
+) {
+    if (!$verifyScript.Contains("'$PublisherProfileEku'")) { throw 'verify-agent.ps1 expects another publisher ID' }
+    if (!$FilePublisherSha256 -or @($FilePublisherSha256 + $inventoryPublisher | Select-Object -Unique).Count -ne 1) {
+        throw 'The files and the inventory must share one publisher certificate'
+    }
+}
+
 function Assert-InventoryCertificateChain(
     [Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
     [Security.Cryptography.X509Certificates.X509Certificate2Collection]$IntermediateCertificates,
@@ -95,10 +116,7 @@ function Assert-InventoryCertificateChain(
     }
     $issuer = [WindowsInventoryCertificateChain]::Verify(
         $Certificate, $IntermediateCertificates, $Timestamp.UtcDateTime, $RequiredUsage, [bool]$IssuerSha256)
-    if ($IssuerSha256) {
-        $issuerHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($issuer)).ToLowerInvariant()
-        if ($issuerHash -cne $IssuerSha256) { throw 'Inventory publisher issuer differs from the independent pin' }
-    }
+    if ($IssuerSha256) { Assert-InventoryPublisherIssuer $issuer $IssuerSha256 }
 }
 
 function Confirm-WindowsInventoryCms {
@@ -123,10 +141,7 @@ function Confirm-WindowsInventoryCms {
     $proof = Read-WindowsInventoryCms $inventory $signature $ExpectedInventorySha256
     $usages = @($proof.Publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } |
         ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })
-    if ($usages -cnotcontains $codeSigningOid -or $usages -cnotcontains $publicTrustOid -or
-        $usages -cnotcontains $PublisherProfileEku) {
-        throw 'Inventory signer does not match the independent Public Trust publisher profile'
-    }
+    Assert-InventoryPublisherProfile $usages $PublisherProfileEku
 
     Assert-InventoryCertificateChain $proof.TimestampSigner $proof.TimestampCertificates $proof.Timestamp $timestampingOid
     Assert-InventoryCertificateChain $proof.Publisher $proof.PublisherCertificates $proof.Timestamp $codeSigningOid $PublisherIssuerSha256

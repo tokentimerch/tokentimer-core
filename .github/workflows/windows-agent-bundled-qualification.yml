@@ -67,7 +67,7 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/report"
           report="$RUNNER_TEMP/report/windows-2019.json"
-          printf '%s' "$SERVER_2019_REPORT" | base64 --decode > "$report"
+          printf '%s' "$SERVER_2019_REPORT" | tr -d '\r' | base64 --decode > "$report"
           node scripts/check-windows-bundle-publication.cjs report "$report" --candidate "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/result.json"
           jq -e '.system == "windows-server-2019"' "$RUNNER_TEMP/result.json" > /dev/null
           echo "version=$(node -p 'require("./packages/agent/package.json").version')" >> "$GITHUB_OUTPUT"
