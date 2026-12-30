@@ -491,8 +491,8 @@ describe('asking for the certificate again', () => {
     expect(screen.getByTestId('adcs-store-issuance')).toHaveTextContent(
       'The request is closed (Denied)'
     );
-    expect(screen.getByTestId('adcs-store-issuance')).not.toHaveTextContent(
-      'check there first'
+    expect(screen.getByTestId('adcs-store-issuance')).toHaveTextContent(
+      'Read what happened below and fix the cause. Then request again.'
     );
     again();
     await screen.findByRole('dialog');
@@ -515,7 +515,7 @@ describe('asking for the certificate again', () => {
   it('says to check the CA when a closed request may have reached it', () => {
     guide({ ...denied, enrollmentState: 'abandoned' });
     expect(screen.getByTestId('adcs-store-issuance')).toHaveTextContent(
-      'If the request reached your CA, check there first'
+      'If the request reached your CA, check there that it did not issue a certificate. Then request again.'
     );
   });
 

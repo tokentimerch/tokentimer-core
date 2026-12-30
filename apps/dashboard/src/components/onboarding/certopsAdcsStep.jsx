@@ -146,11 +146,11 @@ function storeIssuancePanel(stage, issuance) {
       return {
         status: 'warning',
         title: 'The certificate is not installed',
-        text: `The request is closed (${enrollmentStateLabel(state)}). Read what happened below and fix the cause, then request again.${
+        text: `The request is closed (${enrollmentStateLabel(state)}). Read what happened below and fix the cause. ${
           state === 'denied'
             ? ''
-            : ' If the request reached your CA, check there first that it did not issue a certificate.'
-        }`,
+            : 'If the request reached your CA, check there that it did not issue a certificate. '
+        }Then request again.`,
       };
     case 'unsent':
       return issuance.jobStatus === 'blocked'
