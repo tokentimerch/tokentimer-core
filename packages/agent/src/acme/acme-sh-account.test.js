@@ -44,6 +44,7 @@ const refuse = (type, detail) => {
 };
 const record = (entry) => fs.appendFileSync(path.join(__dirname, "requests.jsonl"), JSON.stringify(entry) + "\\n");
 if (!args.includes("--signcsr")) process.exit(3);
+process.stdout.write("[now] Using CA: " + url + "\\n");
 if (!setting("ACCOUNT_URL") || setting("CA_KEY_HASH") !== keyHash()) {
   if (ca.unreachable) {
     process.stderr.write("[now] Error registering account: \\n");
@@ -254,6 +255,7 @@ test("credentials acme.sh cannot store are refused before it starts, without sho
     assert.equal(refused.renewed, false);
     assert.equal(refused.exitCode, null);
     assert.equal(refused.clientStarted, false);
+    assert.equal(refused.noOrderPlaced, true);
     assert.equal(refused.accountFailure.code, "ACME_EAB_CREDENTIALS_INVALID");
     assert.equal(JSON.stringify(refused).includes(HMAC_ONE.slice(0, 20)), false);
   }
@@ -312,10 +314,12 @@ test("the issuer reports the code, and whether acme.sh ran, in its evidence", { 
   assert.equal(facts(refused).code, "ACME_ACCOUNT_REGISTRATION_FAILED");
   assert.equal(facts(refused).step, "acme");
   assert.equal(facts(refused).exitCode, 1);
+  assert.equal(refused.noOrderPlaced, true);
 
   const invalid = await submit({ eabKid: "kid'one", eabHmacKey: HMAC_ONE });
   assert.equal(invalid.outcome, "failed");
   assert.match(invalid.detail, /^ACME_EAB_CREDENTIALS_INVALID: /);
+  assert.equal(invalid.noOrderPlaced, true);
   assert.deepEqual(facts(invalid), { step: "acme", clientStarted: false, code: "ACME_EAB_CREDENTIALS_INVALID" });
 
   assert.equal(JSON.stringify([refused, invalid]).includes(HMAC_WRONG), false);

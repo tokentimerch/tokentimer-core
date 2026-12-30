@@ -29,7 +29,22 @@ async function boundedDrain(running, proof){
  let timer;try{await Promise.race([running,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("Owned test command did not drain")),5000);})]);}finally{clearTimeout(timer);}
 }
 async function until(check){const deadline=Date.now()+readyBudget;while(Date.now()<deadline){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error("Owned ACME command termination deadline exceeded");}
-test("aborted ACME execution never invokes an external command",async()=>{const ac=new AbortController();ac.abort();let called=false;const result=await execWithoutShell(()=>{called=true;},["never"],1000,{},ac.signal);assert.equal(called,false);assert.ok(result.execError);});
+test("aborted ACME execution never invokes an external command",async()=>{const ac=new AbortController();ac.abort();let called=false;const result=await execWithoutShell(()=>{called=true;},["never"],1000,{},ac.signal);assert.equal(called,false);assert.ok(result.execError);assert.equal(result.neverStarted,true);});
+
+test("only a client that certainly did not run is reported as never started",{timeout:testBudget*2},async(t)=>{
+ const run=argv=>execWithoutShell(cp.execFile,argv,commandBudget,buildMinimalSubprocessEnv());
+ const missing=await run([path.join(os.tmpdir(),"certops-no-such-client.exe")]);assert.equal(missing.neverStarted,true,missing.stderr);
+ const silent=await run([process.execPath,"-e","process.exitCode=1"]);assert.deepEqual([silent.exitCode,silent.stderr,silent.neverStarted],[1,"",false]);
+ // The Windows wrapper reports its own failures. It starts the client in its last stage.
+ const {EventEmitter}=require("node:events");let child;
+ t.mock.method(process,"kill",()=>{});t.mock.method(cp,"spawn",()=>child);
+ for(const stage of ["read-request","load-utility","parse-request","compile-owner","execute-client"]){
+  child=Object.assign(new EventEmitter(),{pid:12345,stdout:new EventEmitter(),stderr:new EventEmitter(),stdin:Object.assign(new EventEmitter(),{end(){}})});
+  const running=run(["client"]);
+  child.stderr.emit("data",Buffer.from(`Owned ACME command wrapper failed at ${stage} (code -2146233087)\r\n`));child.emit("close",1);
+  assert.equal((await running).neverStarted,windows&&stage!=="execute-client",stage);
+ }
+});
 
 test("native command uses the production environment without inherited agent secrets",{timeout:testBudget},async()=>{
  const env=buildMinimalSubprocessEnv({...process.env,TOKENTIMER_AGENT_BOOTSTRAP_TOKEN:"private-bootstrap-needle",UNRELATED_SECRET:"private-unrelated-needle"});
@@ -50,7 +65,7 @@ for(const mode of ["abort","timeout"])test(`owned command ${mode} drains a leade
  const stubborn=receiptPublisher+"process.on('SIGTERM',()=>{});publishReceipt(process.argv[1],JSON.stringify({parent:process.ppid,child:process.pid}));setInterval(()=>{},1000);";
  const leader="process.on('SIGTERM',()=>process.exit(0));require('child_process').spawn(process.execPath,['-e',process.argv[1],process.argv[2]],{stdio:['ignore','inherit','inherit']});setInterval(()=>{},1000);";
  const began=Date.now(),running=execWithoutShell(cp.execFile,[process.execPath,"-e",leader,stubborn,receipt],mode==="timeout"?(windows?commandBudget:1200):(windows?commandBudget:10000),buildMinimalSubprocessEnv(),ac.signal);
- try{await until(()=>fs.existsSync(receipt));proof=JSON.parse(fs.readFileSync(receipt));if(mode==="abort")ac.abort();const result=await running;assert.ok(result.execError,"Cancellation or timeout cannot become success when the leader exits zero");assert.match(result.execError.message,mode==="timeout"?/timed out/:/cancelled/);assert.ok(Date.now()-began<(windows?35000:7000),"Whole tree drain must remain bounded");for(const pid of [proof.parent,proof.child])await until(()=>{try{process.kill(pid,0);return false;}catch(error){if(error.code==="ESRCH")return true;throw error;}});}
+ try{await until(()=>fs.existsSync(receipt));proof=JSON.parse(fs.readFileSync(receipt));if(mode==="abort")ac.abort();const result=await running;assert.ok(result.execError,"Cancellation or timeout cannot become success when the leader exits zero");assert.match(result.execError.message,mode==="timeout"?/timed out/:/cancelled/);assert.equal(result.neverStarted,false);assert.ok(Date.now()-began<(windows?35000:7000),"Whole tree drain must remain bounded");for(const pid of [proof.parent,proof.child])await until(()=>{try{process.kill(pid,0);return false;}catch(error){if(error.code==="ESRCH")return true;throw error;}});}
  finally{ac.abort();await running;fs.rmSync(directory,{recursive:true});}
 });
 

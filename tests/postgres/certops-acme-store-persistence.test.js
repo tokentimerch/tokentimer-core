@@ -665,14 +665,23 @@ test("orphan continuation is acknowledged, atomic and pinned to the original own
   let durable = null, mutations = 0;
   const storage = { read: () => durable && structuredClone(durable), write: value => { durable = structuredClone(value); } };
   const lock = { assertHeld() {}, run: fn => fn(new AbortController().signal), release() {} };
+  // The agent's record is older than the installation that the control plane knows.
+  const refusals = [];
+  const reportReceipt = async receipt => {
+    const evidence = { ...receipt, agentId, jobId: one.jobId, claimId: signed.claimId };
+    try { await tx(client => persistence.applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId: enrollment.id, authenticatedAgentRowId: agentId, claimId: signed.claimId, receiptId: receipt.receiptId, evidence })); }
+    catch (error) { refusals.push([receipt.state, error.message]); throw error; }
+  };
   const recoveryArgs = { stateDir: "unused", jobId: decoded.originalJobId, enrollmentId: decoded.enrollmentId,
     agentId: signed.agentId, domains: decoded.snapshot.dnsNames, requestSha256: decoded.requestSha256, storage,
     acquireLock: () => lock, recordContainer: async () => { mutations++; }, generateCsr: async () => { mutations++; },
-    submit: async () => { mutations++; }, install: async () => { mutations++; }, reportReceipt: async () => {}, reportIssuance: async () => {}, recoveryOnly: true };
+    submit: async () => { mutations++; }, install: async () => { mutations++; }, discardKey: async () => { mutations++; }, reportReceipt, reportIssuance: async () => {}, recoveryOnly: true };
   runtime.prepareStoreEnrollment({ ...recoveryArgs, assertLock() {} });
   const recovered = await runtime.runAcmeStoreOperation(recoveryArgs);
   assert.equal(recovered.outcome, "uncertain");
-  assert.equal(mutations, 0, "uncertain continuation never creates a key or submits an order");
+  assert.equal(mutations, 0, "uncertain continuation never creates or deletes a key, or submits an order");
+  assert.deepEqual([...new Set(refusals.map(([state, message]) => `${state}: ${message}`))],
+    ["cancelled_no_effect: invalid enrollment transition", "uncertain: invalid enrollment transition"]);
   const newClaim = randomUUID();
   await pool.query("UPDATE certificate_jobs SET status='running',claim_id=$2,claimed_by_agent_id=$3,lease_expires_at=NOW()+interval '5 minutes' WHERE id=$1", [one.jobId, newClaim, agentId]);
   const replay = await tx(client => persistence.applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId: enrollment.id, authenticatedAgentRowId: agentId, claimId: newClaim, receiptId, evidence: { ...evidence, jobId: one.jobId, claimId: newClaim } }));

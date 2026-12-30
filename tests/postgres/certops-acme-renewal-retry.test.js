@@ -19,10 +19,17 @@ const { listRenewalAlertTimeline } = require("../../apps/api/services/certops/re
 const { createAutomationToken, transaction } = require("../../apps/api/services/automationTokens");
 const { createRenewPlan, submitRenewRequest } = require("../../apps/api/services/operator/renewRequests");
 const { webrootRefusal } = require("../../packages/agent/src/issuers");
+const { buildAcmeStoreReceiptEvidence } = require("../../packages/agent/src/issuers/acme-store-journal");
+const { manualRenewalJobCreator } = require("../../apps/api/services/certops/jobs");
+const {
+  continueAcmeStoreEnrollmentTx, lookupAcmeStoreRecoveryByJob,
+} = require("../../apps/api/services/certops/acmeStorePersistence");
 const { endLapsedWindows } = require("../../apps/api/services/operator/requestMaintenance");
 
 const hex = (bytes) => crypto.randomBytes(bytes).toString("hex");
 const TARGET = { type: "endpoint", reference: "host/web", certPath: "/etc/ssl/certs/app.pem", reloadService: "nginx" };
+const STORE_TARGET = { type: "windows-cert-store", reference: "app.example.com", store: "My" };
+const AGENT_DEPS = { assertCurrentAgentCredential: async () => {}, enforceAgentSequence: async () => {} };
 const renewalProfile = (overrides = {}) => ({
   schemaVersion: 1,
   sanPolicy: { mode: "exact", sans: ["app.example.com"], allowWildcards: false },
@@ -80,9 +87,10 @@ async function claim(job) {
 }
 
 // The step the agent reports tells an order failure from a later one.
-async function agentReports(job, { status = "failed", step = "acme", exitCode = 1, code, evidence } = {}) {
+async function agentReports(job, { status = "failed", step = "acme", exitCode = 1, code, evidence, receipts = [] } = {}) {
   const claimId = await claim(job);
-  const deps = { assertCurrentAgentCredential: async () => {}, enforceAgentSequence: async () => {} };
+  const deps = AGENT_DEPS;
+  for (const state of receipts) await storeReceipt(job, claimId, state);
   if (step) {
     await persistAgentJobEvidenceBatch({
       dbPool: pool,
@@ -109,6 +117,79 @@ async function agentReports(job, { status = "failed", step = "acme", exitCode = 
     body: { jobId: job.id, claimId, nonce: hex(24), status, errorMessage: "simulated" },
     deps: { ...deps, consumeNonce: async () => ({ consumed: true }) },
   });
+}
+
+// One checkpoint of a Windows store order, in the format the agent sends. It
+// repeats a lost checkpoint with the same id.
+const receiptIds = new Map();
+async function storeReceipt(job, claimId, state) {
+  const enrollment = await enrollmentOf(job);
+  const checkpoint = `${enrollment.id}:${state}`;
+  if (!receiptIds.has(checkpoint)) receiptIds.set(checkpoint, crypto.randomUUID());
+  await persistAgentJobEvidenceBatch({
+    dbPool: pool,
+    agent,
+    jobId: job.id,
+    claimId,
+    envelope: {},
+    evidenceItems: [buildAcmeStoreReceiptEvidence({
+      receiptId: receiptIds.get(checkpoint),
+      enrollmentId: enrollment.id,
+      requestSha256: enrollment.request_sha256,
+      containerName: enrollment.container_name,
+      state,
+      // An agent that could not create its key closes the order without a CSR.
+      ...(state === "cancelled_no_effect" && !enrollment.csr_sha256 ? {} : {
+        csrSha256: "a".repeat(64),
+        csrSpkiSha256: "b".repeat(64),
+      }),
+    }, claimId)],
+    deps: AGENT_DEPS,
+  });
+}
+
+async function enrollmentOf(job) {
+  const { rows } = await pool.query(
+    "SELECT * FROM certops_acme_store_enrollments WHERE workspace_id=$1 AND $2::uuid IN (original_job_id, current_job_id)",
+    [workspaceId, job.id],
+  );
+  assert.equal(rows.length, 1);
+  return rows[0];
+}
+
+const enrollmentState = async (job) => (await enrollmentOf(job)).state;
+
+// The same certificate, held only in the Windows store of its agent.
+async function useWindowsStore() {
+  await pool.query(
+    `UPDATE certops_agents SET platform='win32', declared_capabilities=$2::jsonb, capabilities_updated_at=NOW() WHERE id=$1`,
+    [agent.id, JSON.stringify(["windows-store-only-acme-v1", "evidence-claim-binding-v1"])],
+  );
+  await pool.query(
+    "UPDATE certificate_profiles SET key_mode='os-store-managed', public_metadata=$2::jsonb WHERE id=$1",
+    [profileId, JSON.stringify({ renewalProfile: renewalProfile({
+      target: STORE_TARGET, deploymentTargets: [], verification: { host: null, port: null, requireMatch: false },
+    }) })],
+  );
+  await pool.query(
+    "UPDATE managed_certificates SET key_mode='os-store-managed', deployed_agent_id=$2 WHERE id=$1",
+    [certificateId, agent.id],
+  );
+}
+
+const renewNow = () => transaction((client) => manualRenewalJobCreator({ certificateId })({
+  client, workspaceId, subjectId: certificateId, assignedAgentId: agent.id, idempotencyKey: crypto.randomUUID(),
+  operation: "renew", source: "api", mode: "real", requestedByUserId: userId, transactionOwned: true, payload: {},
+}));
+
+// An operator uses Recover on original agent.
+async function recover(job) {
+  const { id: enrollmentId } = await enrollmentOf(job);
+  const { jobId } = await transaction((client) => continueAcmeStoreEnrollmentTx({
+    client, workspaceId, enrollmentId, orphanedJobId: job.id, actorUserId: userId,
+    reason: "Check the original order", acknowledgeUnknownEffect: true,
+  }));
+  return { id: jobId };
 }
 
 async function endedHoursAgo(job, hours) {
@@ -548,6 +629,151 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
       await newestJob(before);
       await pool.query("UPDATE managed_certificates SET not_after=not_after+INTERVAL '1 hour' WHERE id=$1", [certificateId]);
     }
+  });
+
+  describe("for a certificate only in the Windows store", () => {
+    beforeEach(useWindowsStore);
+
+    const noOrder = ["prepared", "submitting", "cancelled_no_effect"];
+    const unknownOrder = { receipts: ["prepared", "submitting", "uncertain"], status: "orphaned_unknown_effect" };
+    const stillBlocked = { code: "CERTOPS_ACME_STORE_ORDER_UNCERTAIN" };
+
+    it("renews again after a failure that placed no order", async () => {
+      await sweep();
+      const first = await newestJob(1);
+      await agentReports(first, { receipts: [...noOrder, "cancelled_no_effect"] });
+      assert.equal(await enrollmentState(first), "cancelled_no_effect");
+      await sweep();
+      await newestJob(1);
+
+      await endedHoursAgo(first, RETRY_DELAYS_HOURS[0]);
+      await sweep();
+      const retry = await newestJob(2);
+      assert.equal(retry.idempotency_key, first.idempotency_key + ":retry:1");
+      assert.equal(retry.assigned_agent_id, agent.id);
+      assert.notEqual((await enrollmentOf(retry)).container_name, (await enrollmentOf(first)).container_name,
+        "each request has its own key");
+
+      await agentReports(retry, { receipts: noOrder });
+      assert.equal((await renewNow()).created, true, "a person can also start one without waiting");
+    });
+
+    it("keeps an unknown order blocked until its agent settles it", async () => {
+      await sweep();
+      const first = await newestJob(1);
+      await agentReports(first, unknownOrder);
+      await endedHoursAgo(first, 24 * 30);
+      await sweep();
+      await newestJob(1);
+      await assert.rejects(renewNow(), stillBlocked);
+
+      // The agent finds the interrupted order in its journal: still unknown.
+      const recovery = await recover(first);
+      await agentReports(recovery, { status: "orphaned_unknown_effect", step: null });
+      await sweep();
+      await assert.rejects(renewNow(), stillBlocked);
+      assert.equal(await enrollmentState(first), "uncertain");
+      const lookup = await lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId: recovery.id });
+      assert.equal(lookup.outcomeUncertain, true);
+      assert.equal(lookup.recoveryAvailable, true);
+    });
+
+    it("lets Recover close a request that placed no order", async () => {
+      await sweep();
+      const first = await newestJob(1);
+      await agentReports(first, unknownOrder);
+      const interrupted = await recover(first);
+      await agentReports(interrupted, { status: "orphaned_unknown_effect", step: null });
+      const recovery = await recover(interrupted);
+      await agentReports(recovery, { receipts: ["cancelled_no_effect"], step: null });
+
+      assert.equal(await enrollmentState(first), "cancelled_no_effect");
+      for (const job of [first, interrupted]) {
+        const { rows: [closed] } = await pool.query("SELECT * FROM certificate_jobs WHERE id=$1", [job.id]);
+        assert.equal(closed.status, "orphaned_unknown_effect");
+        assert.equal(closed.needs_operator_reconciliation, false);
+        assert.equal(closed.reconciliation_reason, "no_order_confirmed_by_acme_continuation");
+        assert.equal(closed.result_metadata.reconciliationJobId, recovery.id);
+      }
+      const lookup = await lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId: first.id });
+      assert.equal(lookup.outcomeUncertain, false);
+      assert.equal(lookup.recoveryAvailable, false);
+      await assert.rejects(recover(recovery), /exact uncertain owner/);
+      const audit = await pool.query(
+        "SELECT metadata FROM audit_events WHERE workspace_id=$1 AND action='CERTOPS_ACME_STORE_RECOVERY_RECONCILED'",
+        [workspaceId],
+      );
+      assert.equal(audit.rows.length, 1);
+      assert.equal(audit.rows[0].metadata.reconciliationJobId, recovery.id);
+      assert.equal(audit.rows[0].metadata.outcome, "no_order_placed");
+      assert.equal((await renewNow()).created, true);
+    });
+
+    it("renews again when the agent stopped after it closed the request", async () => {
+      const { reapExpiredLeases } = await import("../../apps/worker/src/certops-worker.js");
+      await sweep();
+      const first = await newestJob(1);
+      const claimId = await claim(first);
+      for (const state of noOrder) await storeReceipt(first, claimId, state);
+      await pool.query(
+        `UPDATE certificate_jobs SET started_at=NOW()-INTERVAL '3 hours', lease_renewed_at=NOW()-INTERVAL '3 hours',
+           lease_expires_at=NOW()-INTERVAL '2 hours' WHERE id=$1`,
+        [first.id],
+      );
+      const client = await pool.connect();
+      try {
+        await reapExpiredLeases({ client });
+      } finally {
+        client.release();
+      }
+      assert.equal((await newestJob(1)).status, "orphaned_unknown_effect");
+      const lookup = await lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId: first.id });
+      assert.equal(lookup.outcomeUncertain, false);
+      assert.equal(lookup.recoveryAvailable, false);
+      assert.equal((await renewNow()).created, true);
+    });
+
+    it("renews again when the agent could not create its key", async () => {
+      const { job } = await renewNow();
+      await agentReports(job, { receipts: ["cancelled_no_effect"], step: null });
+      assert.equal(await enrollmentState(job), "cancelled_no_effect");
+      assert.equal((await enrollmentOf(job)).csr_sha256, null);
+      assert.equal((await renewNow()).created, true);
+    });
+
+    it("renews again when the agent never reached its ACME client", async () => {
+      // The agent waits for the submitting checkpoint before it starts the client.
+      for (const receipts of [[], ["prepared"]]) {
+        await sweep();
+        const job = (await jobs()).at(-1);
+        await agentReports(job, { receipts, step: null });
+        await pool.query("UPDATE certificate_jobs SET error_code='lease_expired' WHERE id=$1", [job.id]);
+        await endedHoursAgo(job, 24);
+        await sweep();
+        const retry = (await jobs()).at(-1);
+        assert.equal(retry.idempotency_key, job.idempotency_key + ":retry:1");
+        assert.equal(await enrollmentState(job), "cancelled_no_effect");
+        await pool.query("UPDATE certificate_jobs SET status='cancelled' WHERE id=$1", [retry.id]);
+        await pool.query("UPDATE certops_acme_store_enrollments SET state='cancelled_no_effect' WHERE current_job_id=$1", [retry.id]);
+        await pool.query("UPDATE managed_certificates SET not_after=not_after+INTERVAL '1 hour' WHERE id=$1", [certificateId]);
+      }
+      for (const status of ["rejected", "blocked"]) {
+        const { job } = await renewNow();
+        await agentReports(job, { receipts: ["prepared"], status, step: null });
+        assert.equal((await renewNow()).created, true, status);
+        const next = (await jobs()).at(-1);
+        assert.equal(await enrollmentState(job), "cancelled_no_effect");
+        await agentReports(next, { receipts: noOrder });
+      }
+    });
+
+    it("does not guess when the job itself ended as unknown", async () => {
+      await sweep();
+      const first = await newestJob(1);
+      await agentReports(first, { receipts: ["prepared"], status: "orphaned_unknown_effect", step: null });
+      await assert.rejects(renewNow(), stillBlocked);
+      assert.equal(await enrollmentState(first), "prepared");
+    });
   });
 
   it("keeps approval, pause, the per-CA cap and a disabled profile in charge of retries", async () => {

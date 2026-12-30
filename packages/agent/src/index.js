@@ -5176,6 +5176,36 @@ async function reconcileOrphanedWindowsCngContainers({ stateDir, log, execFileIm
 }
 
 /**
+ * Deletes the key of an attempt that got no certificate. Best-effort and
+ * non-fatal: a cleanup failure must not turn an already-reported ACME failure
+ * into a second, different failure. A complete global inventory must still
+ * prove no certificate references this key. Unknown or adopted references
+ * retain the ownership receipt for reconciliation; they must never invite
+ * manual deletion of a live key.
+ */
+async function discardUnusedKeyContainer({ containerName, stateDir, jobId, log, ...removal }) {
+  try {
+    const cleanup = await removeAbandonedKeyContainer({ containerName, ...removal });
+    if (cleanup.ok !== true) {
+      emitLog(
+        log,
+        `job ${jobId}: CNG key cleanup deferred for ${containerName} after ACME failure ` +
+          `(${cleanup.reason || "native_delete_failed"}); ` +
+          `the key and ownership receipt remain for reconciliation.`,
+      );
+    } else {
+      removeIssuedContainerRecord({ stateDir, containerName });
+    }
+  } catch (err) {
+    emitLog(
+      log,
+      `job ${jobId}: failed to delete abandoned CNG key container ` +
+        `${containerName} after ACME failure: ${err.message}`,
+    );
+  }
+}
+
+/**
  * Executes a "renew" job whose custody is `os-store-managed` against a
  * `windows-iis` target (ADR-0012 decisions 9 and 13): the
  * CNG-native counterpart to executeRenewJob's file-based key/deploy path.
@@ -5386,7 +5416,8 @@ async function executeWindowsIisRenewJob({
           enrollmentId, algorithm: cngAlgorithm, workDir: cngWorkDir, execFileImpl: windowsExecFileImpl,
           signal: signal && lockSignal ? AbortSignal.any([signal, lockSignal]) : signal || lockSignal });
       },
-      submit: async ({ csrPem, domains: requestedDomains, signal: lockSignal }) => { await ensureLease(); onBeforeMutation("acme"); return issuer.submit({ csrPem, domains: requestedDomains, signal: lockSignal }); },
+      beforeOrder: async () => { await ensureLease(); onBeforeMutation("acme"); },
+      submit: ({ csrPem, domains: requestedDomains, signal: lockSignal }) => issuer.submit({ csrPem, domains: requestedDomains, signal: lockSignal }),
       reportReceipt: async (receipt) => {
         await ensureLease();
         let publicReceipt = receipt;
@@ -5407,7 +5438,10 @@ async function executeWindowsIisRenewJob({
           onBeforeMutation, onInstallStep: async () => {}, execFileImpl: windowsExecFileImpl,
           signal: signal && lockSignal ? AbortSignal.any([signal, lockSignal]) : signal || lockSignal });
       },
+      discardKey: ({ containerName, signal: lockSignal }) => discardUnusedKeyContainer({ containerName, stateDir, jobId, log,
+        execFileImpl: windowsExecFileImpl, keySurvivorHelperPath: windowsKeySurvivorHelperPath, signal: lockSignal, allowAlreadyAbsent: true }),
     });
+    if (storeResult.outcome) return { ...resultForUnissuedOutcome(storeResult), keyRotated: null };
     if (storeResult.status !== "succeeded") return storeResult;
     return runWindowsStoreConsumerTail({ snapshot: binding.snapshot, certificatePem: installedPem, jobId,
       client, stateDir, leaseOpts, onBeforeMutation, signal, windowsExecFileImpl, windowsConnectImpl });
@@ -5517,35 +5551,15 @@ async function executeWindowsIisRenewJob({
     // never enrolled, never bound to anything, and (unlike a superseded
     // cert handled by ../windows-retention's ledger/sweep) never recorded
     // anywhere else, so this is the only place that can ever free it.
-    // Best-effort and non-fatal: a cleanup failure here must not turn an
-    // already-reported ACME failure into a second, different failure, and
-    // A complete global inventory must still prove no certificate references
-    // this key. Unknown or adopted references retain the ownership receipt for
-    // reconciliation; they must never invite manual deletion of a live key.
     if (certificatePem === undefined) {
-      try {
-        const cleanup = await removeAbandonedKeyContainer({
-          containerName,
-          ...(windowsKeySurvivorHelperPath ? { keySurvivorHelperPath: windowsKeySurvivorHelperPath } : {}),
-          ...(windowsExecFileImpl ? { execFileImpl: windowsExecFileImpl } : {}),
-        });
-        if (cleanup.ok !== true) {
-          emitLog(
-            log,
-            `job ${jobId}: CNG key cleanup deferred for ${containerName} after ACME failure ` +
-              `(${cleanup.reason || "native_delete_failed"}); ` +
-              `the key and ownership receipt remain for reconciliation.`,
-          );
-        } else {
-          removeIssuedContainerRecord({ stateDir, containerName });
-        }
-      } catch (err) {
-        emitLog(
-          log,
-          `job ${jobId}: failed to delete abandoned CNG key container ` +
-            `${containerName} after ACME failure: ${err.message}`,
-        );
-      }
+      await discardUnusedKeyContainer({
+        containerName,
+        stateDir,
+        jobId,
+        log,
+        execFileImpl: windowsExecFileImpl,
+        keySurvivorHelperPath: windowsKeySurvivorHelperPath,
+      });
     }
   }
 

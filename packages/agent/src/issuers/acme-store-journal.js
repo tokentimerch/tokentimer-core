@@ -2,7 +2,8 @@
 
 // The caller must hold its durable job lock across this operation. An order
 // is never retried after submission may have begun: the local ACME wrappers
-// do not provide a universally recoverable order identifier.
+// do not provide a universally recoverable order identifier. An enrollment
+// closes, and its key goes, only with proof that no order was placed.
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
@@ -94,8 +95,9 @@ function readStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage = d
       record.containerName !== buildEnrollmentContainerName(storeEnrollmentLockId(jobId)) ||
       !/^[a-f0-9]{64}$/.test(record.domainsSha256 || "") ||
       !/^[a-f0-9]{64}$/.test(record.requestSha256 || "") ||
-      !["keygen_intent", "prepared", "submitting", "issued", "installing", "installed"].includes(record.state)) throw new Error("invalid durable ACME store enrollment");
-  if (record.state !== "keygen_intent" && (typeof record.csrPem !== "string" ||
+      !["keygen_intent", "prepared", "submitting", "issued", "installing", "installed", "cancelled_no_effect"].includes(record.state)) throw new Error("invalid durable ACME store enrollment");
+  const closedWithoutCsr = record.state === "cancelled_no_effect" && record.csrPem === undefined;
+  if (record.state !== "keygen_intent" && !closedWithoutCsr && (typeof record.csrPem !== "string" ||
       digest(record.csrPem) !== record.csrSha256 || spkiDigest(record.csrPem) !== record.csrSpkiSha256)) throw new Error("invalid durable ACME CSR");
   if (["issued", "installing", "installed"].includes(record.state) && (typeof record.certificatePem !== "string" || !certificateMatchesCsr(record.csrPem, record.certificatePem))) {
     throw new Error("invalid durable ACME certificate");
@@ -127,12 +129,25 @@ function saveStoreCsr({ stateDir, jobId, agentId, csrPem, assertLock, storage = 
   return prepared;
 }
 
+// Final: no later attempt can use this key or this CSR. The key stays protected
+// until the control plane acknowledged the closure: it may know an order that a
+// lost journal does not.
+function closeStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage = diskStorage(stateDir, jobId), acknowledged = false }) {
+  const record = readStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage });
+  if (!record || ["issued", "installing", "installed"].includes(record.state)) throw new Error("ACME store enrollment cannot be closed");
+  const closed = { ...record, state: "cancelled_no_effect", ...(acknowledged ? { acknowledged } : {}) };
+  storage.write(closed);
+  assertLock();
+  return closed;
+}
+
 // Caller holds this job's enrollment lock. A corrupt or unreadable journal is
 // deliberately indistinguishable from protected state for cleanup purposes.
 function isAcmeStoreContainerProtected({ stateDir, jobId, containerName }) {
   try {
     if (buildEnrollmentContainerName(storeEnrollmentLockId(jobId)) !== containerName) return false;
-    return diskStorage(stateDir, jobId).read() !== null;
+    const record = diskStorage(stateDir, jobId).read();
+    return record !== null && !(record.state === "cancelled_no_effect" && record.acknowledged === true);
   } catch { return true; }
 }
 
@@ -146,8 +161,17 @@ function markStoreInstallation({ stateDir, jobId, agentId, assertLock, storage =
   return next;
 }
 
+// The evidence lets the control plane retry an automatic renewal.
+function stoppedBeforeClient(detail) {
+  return { outcome: "failed", noOrderPlaced: true, detail, evidence: [buildEvidenceItem({
+    eventType: "validation.failed", observedAt: new Date().toISOString(),
+    summary: "The ACME enrollment stopped before its client started.",
+    metadata: [{ name: "step", value: "acme" }, { name: "clientStarted", value: false }] })] };
+}
+
 async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, domains, requestSha256, acquireLock, recordContainer,
-  generateCsr, submit, reportReceipt, reportIssuance, install, recoveryOnly = false, storage = diskStorage(stateDir, jobId) }) {
+  generateCsr, beforeOrder = async () => {}, submit, reportReceipt, reportIssuance, install, discardKey = async () => {},
+  recoveryOnly = false, storage = diskStorage(stateDir, jobId) }) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(enrollmentId || "") ||
       [acquireLock, recordContainer, generateCsr, submit, reportReceipt, reportIssuance, install].some(fn => typeof fn !== "function")) throw new Error("ACME store operation callbacks are incomplete");
   const lockId = storeEnrollmentLockId(jobId);
@@ -156,26 +180,7 @@ async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, d
     return await lock.run(async signal => {
       const assertLock = () => lock.assertHeld();
       const common = { stateDir, jobId, agentId, domains, requestSha256, assertLock, storage };
-      if (recoveryOnly) {
-        const existing = readStoreEnrollment(common);
-        // A recovery job never creates a key or submits/retries an order,
-        // even when the original stopped before its durable CSR checkpoint.
-        if (!existing || ["keygen_intent", "prepared", "submitting"].includes(existing.state)) {
-          return { outcome: "uncertain", recovered: true };
-        }
-      }
-      let { record, created } = prepareStoreEnrollment(common);
-      if (record.state === "keygen_intent") {
-        if (!created) return { outcome: "uncertain", stage: "keygen" };
-        // The job journal points at the deterministic container before the
-        // native process can create it, so orphan cleanup takes this lock.
-        await recordContainer(record.containerName);
-        assertLock();
-        const generated = await generateCsr({ enrollmentId: lockId, containerName: record.containerName, signal });
-        assertLock();
-        if (!generated || generated.ok !== true || generated.containerName !== record.containerName) return { outcome: "uncertain", stage: "keygen" };
-        record = saveStoreCsr({ ...common, csrPem: generated.csrPem });
-      }
+      let record = readStoreEnrollment(common);
       const receipt = async (state, extra = {}) => {
         const hash = digest(`acme-store-receipt:${enrollmentId}:${state}`);
         const receiptId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
@@ -183,10 +188,58 @@ async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, d
           csrSha256: record.csrSha256, csrSpkiSha256: record.csrSpkiSha256, ...extra });
         assertLock();
       };
-      await receipt("prepared");
-      if (["submitting", "issued", "installing", "installed"].includes(record.state)) await receipt("submitting");
-      const issuance = await issueStoreCertificateOnce({ ...common, containerName: record.containerName, csrPem: record.csrPem,
-        submit, signal, beforeSubmit: () => receipt("submitting") });
+      const closeWithoutOrder = async failure => {
+        record = closeStoreEnrollment(common);
+        // The same receipt is safe to repeat when its acknowledgement was lost.
+        const send = () => receipt("cancelled_no_effect").then(() => true, () => false);
+        if (!await send() && !await send()) {
+          // An older server refuses this state: report what it understands.
+          await receipt("uncertain").catch(() => {});
+          return { outcome: "uncertain", ...(recoveryOnly ? {} : { errorMessage: failure.detail }) };
+        }
+        closeStoreEnrollment({ ...common, acknowledged: true });
+        await reportIssuance(failure);
+        await discardKey({ containerName: record.containerName, signal });
+        return failure;
+      };
+      // A recovery job never creates a key or submits/retries an order.
+      if (recoveryOnly && (!record || record.state === "submitting")) return { outcome: "uncertain", recovered: true };
+      // "submitting" is on disk before the client starts, so an earlier state
+      // proves that it never did.
+      if (record?.state === "cancelled_no_effect" || (recoveryOnly && ["keygen_intent", "prepared"].includes(record.state))) {
+        return closeWithoutOrder({ outcome: "failed", noOrderPlaced: true,
+          detail: "The agent confirmed that no order was placed. Request the certificate again." });
+      }
+      if (record?.state === "keygen_intent") return closeWithoutOrder(stoppedBeforeClient("The agent stopped before it placed an order."));
+      let clientMayHaveRun = record !== null && record.state !== "prepared";
+      const obtainCertificate = async () => {
+        ({ record } = prepareStoreEnrollment(common));
+        if (record.state === "keygen_intent") {
+          // The job journal points at the deterministic container before the
+          // native process can create it, so orphan cleanup takes this lock.
+          await recordContainer(record.containerName);
+          assertLock();
+          const generated = await generateCsr({ enrollmentId: lockId, containerName: record.containerName, signal });
+          assertLock();
+          if (generated.ok !== true || generated.containerName !== record.containerName) {
+            return { outcome: "failed", noOrderPlaced: true,
+              detail: `CNG CSR generation failed (exit code ${generated.exitCode}): ${generated.stderrExcerpt}` };
+          }
+          record = saveStoreCsr({ ...common, csrPem: generated.csrPem });
+        }
+        await receipt("prepared");
+        if (["submitting", "issued", "installing", "installed"].includes(record.state)) await receipt("submitting");
+        return issueStoreCertificateOnce({ ...common, containerName: record.containerName, csrPem: record.csrPem, signal,
+          beforeSubmit: async () => { await receipt("submitting"); await beforeOrder(); },
+          submit: request => { clientMayHaveRun = true; return submit(request); } });
+      };
+      let issuance;
+      try { issuance = await obtainCertificate(); }
+      catch (error) {
+        if (clientMayHaveRun) throw error;
+        issuance = stoppedBeforeClient(`No order was placed: ${error.message}`);
+      }
+      if (issuance.noOrderPlaced === true) return closeWithoutOrder(issuance);
       if (issuance.outcome !== "issued") { await receipt("uncertain"); return issuance; }
       const validation = require("../verify").validateCertificateForDeploy({ certificatePem: issuance.certificatePem,
         privateKeyPem: null, requestedSans: domains, chainPems: issuance.chainPem ? [issuance.chainPem] : [] });
@@ -249,8 +302,12 @@ async function issueStoreCertificateOnce({ stateDir, jobId, agentId, containerNa
   assertLock();
   let issuance;
   try { issuance = await submit({ csrPem, domains, signal }); }
-  catch { return { outcome: "uncertain", recovered: false }; }
+  catch (error) {
+    if (error?.noOrderPlaced !== true) return { outcome: "uncertain", recovered: false };
+    issuance = { outcome: "failed", noOrderPlaced: true, detail: error.message };
+  }
   assertLock();
+  if (issuance?.noOrderPlaced === true && issuance.outcome !== "issued") return issuance;
   if (!issuance || issuance.outcome !== "issued" || typeof issuance.certificatePem !== "string" ||
       !certificateMatchesCsr(csrPem, issuance.certificatePem)) {
     // The order stays uncertain. The operator still needs the client's reason.
@@ -284,4 +341,4 @@ async function runAcmeStoreOperationForJob(options) {
     errorMessage: `${detail} (needsOperatorReconciliation=true; reconciliationReason=acme_store_outcome_uncertain)` };
 }
 
-module.exports = { decodeAcmeStoreDispatch, buildAcmeStoreReceiptEvidence, issueStoreCertificateOnce, readStoreEnrollment, prepareStoreEnrollment, saveStoreCsr, markStoreInstallation, runAcmeStoreOperation, runAcmeStoreOperationForJob, storeEnrollmentLockId, isAcmeStoreContainerProtected, diskStorage };
+module.exports = { decodeAcmeStoreDispatch, buildAcmeStoreReceiptEvidence, issueStoreCertificateOnce, readStoreEnrollment, prepareStoreEnrollment, saveStoreCsr, closeStoreEnrollment, markStoreInstallation, runAcmeStoreOperation, runAcmeStoreOperationForJob, storeEnrollmentLockId, isAcmeStoreContainerProtected, diskStorage };
