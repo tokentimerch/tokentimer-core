@@ -8,13 +8,17 @@ const HEX = /^[a-f0-9]{64}$/;
 const DNS = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const REFERENCE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const STATES = Object.freeze({
-  keygen_intent: ["prepared", "uncertain"],
-  prepared: ["submitting", "uncertain"],
-  submitting: ["issued", "uncertain"],
+  keygen_intent: ["prepared", "uncertain", "cancelled_no_effect"],
+  prepared: ["submitting", "uncertain", "cancelled_no_effect"],
+  submitting: ["issued", "uncertain", "cancelled_no_effect"],
   issued: ["installing"],
   installing: ["installed", "uncertain"],
-  uncertain: ["issued"], installed: [],
+  uncertain: ["issued", "cancelled_no_effect"], installed: [], cancelled_no_effect: [],
 });
+// The agent starts its ACME client only after this server recorded
+// "submitting", which needs a live claim. An attempt that ended in one of
+// these states placed no order and never can.
+const STATES_BEFORE_ORDER = Object.freeze(["keygen_intent", "prepared"]);
 function invalid(message) { const error = new Error(message); error.code = "CERTOPS_ACME_STORE_INVALID"; throw error; }
 function uuid(value, field) { if (typeof value !== "string" || !UUID.test(value)) invalid(`invalid ${field}`); return value; }
 function hash(value, field) { if (typeof value !== "string" || !HEX.test(value)) invalid(`invalid ${field}`); return value; }
@@ -106,6 +110,12 @@ function applyAcmeStoreEvidence({ record, evidence, agentId, claimId }) {
     if (evidence.csrSha256 !== undefined && evidence.csrSha256 !== record.csrSha256) invalid("CSR identity changed");
     if (evidence.csrSpkiSha256 !== record.csrSpkiSha256) invalid("CSR public-key identity changed");
   }
+  // The agent proved that its ACME client placed no order. A recorded leaf or
+  // order contradicts that. So does a journal that lost the recorded CSR.
+  if (evidence.state === "cancelled_no_effect") {
+    if (record.fingerprintSha256 || record.orderReferenceSha256) invalid("an order is already recorded for this enrollment");
+    if (record.csrSha256 && evidence.csrSha256 !== record.csrSha256) invalid("CSR identity changed");
+  }
   if (evidence.state === "issued") {
     next.fingerprintSha256 = hash(evidence.fingerprintSha256, "leaf fingerprint");
     if (record.state === "uncertain" && (!record.fingerprintSha256 || record.fingerprintSha256 !== next.fingerprintSha256)) {
@@ -125,4 +135,4 @@ function applyAcmeStoreEvidence({ record, evidence, agentId, claimId }) {
   return next;
 }
 
-module.exports = { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob };
+module.exports = { STATES_BEFORE_ORDER, freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob };

@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const { createCertificateJob } = require("./jobs");
 const { hasFreshCapability } = require("./agentJobEligibility");
 const { freezeAcmeStoreRequest } = require("./acmeStoreContract");
-const { createAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx } = require("./acmeStorePersistence");
+const { createAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx, releaseUnorderedAcmeStoreEnrollmentsTx } = require("./acmeStorePersistence");
 const { buildRenewalJobPayload, validateRenewalManualOverrides } = require("./renewalProfile");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 
@@ -99,8 +99,10 @@ async function createAcmeStoreRenewalTx(options = {}) {
       WHERE workspace_id=$1 AND certificate_id=$2::uuid AND state NOT IN ('installed', 'cancelled_no_effect') LIMIT 1`,
     [workspaceId, certificateId])).rows;
     // Repair an older cancelled request under the certificate lock. A prior
-    // claim, a locked order or any evidence still requires reconciliation.
-    if (open.length && !await releaseUnclaimedAcmeStoreEnrollmentsTx(client, open)) {
+    // claim, a locked order or any evidence still requires reconciliation,
+    // unless the attempt ended before its agent could place an order.
+    if (open.length && !await releaseUnclaimedAcmeStoreEnrollmentsTx(client, open) &&
+        !await releaseUnorderedAcmeStoreEnrollmentsTx(client, open)) {
       const error = new Error("an ACME store enrollment is already open or uncertain");
       error.code = "CERTOPS_ACME_STORE_ORDER_UNCERTAIN";
       throw error;

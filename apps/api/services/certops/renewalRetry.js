@@ -9,6 +9,7 @@
  * https://letsencrypt.org/docs/rate-limits/
  */
 
+const { STATES_BEFORE_ORDER } = require("./acmeStoreContract");
 const { resolveAgentOfflineAfterMs } = require("./agentLiveness");
 
 const RETRY_DELAYS_HOURS = Object.freeze([1, 3, 6, 12, 24, 24, 24]);
@@ -28,14 +29,18 @@ const RENEWAL_RETRY_BLOCK = Object.freeze({
  * signal-style code (128+).
  * Its order may have completed. That case and later failures stay manual,
  * because each new attempt would order one more certificate. Shared
- * publications and Windows store jobs resume their original order.
+ * publications resume their original order. So does a Windows store job,
+ * unless its enrollment shows that no order was placed.
  */
 const SAFE_FAILURE_SQL = `(
   j.operation = 'renew' AND j.mode = 'real' AND j.status = 'failed'
   AND j.executor_kind = 'agent' AND j.enrollment_id IS NULL
   AND j.needs_operator_reconciliation IS NOT TRUE
   AND NOT (j.payload ? 'publication')
-  AND j.payload->'target'->>'type' IS DISTINCT FROM 'windows-cert-store'
+  AND (j.payload->'target'->>'type' IS DISTINCT FROM 'windows-cert-store' OR EXISTS (
+    SELECT 1 FROM certops_acme_store_enrollments s
+     WHERE s.workspace_id = j.workspace_id AND s.current_job_id = j.id
+       AND s.state IN (${[...STATES_BEFORE_ORDER, "cancelled_no_effect"].map((state) => `'${state}'`).join(", ")})))
   AND (j.error_code IN ('lease_expired', 'agent_offline') OR EXISTS (
     SELECT 1 FROM certificate_evidence e
      WHERE e.workspace_id = j.workspace_id AND e.job_id = j.id

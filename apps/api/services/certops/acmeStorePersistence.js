@@ -2,7 +2,7 @@
 
 // Receipt and recovery writes require a transaction owned by the authenticated caller.
 const crypto = require("node:crypto");
-const { freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob } = require("./acmeStoreContract");
+const { STATES_BEFORE_ORDER, freezeAcmeStoreRequest, applyAcmeStoreEvidence, containerForJob } = require("./acmeStoreContract");
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function fail(message) { const error = new Error(message); error.code = "CERTOPS_ACME_STORE_INVALID"; throw error; }
 function transaction(client) {
@@ -82,6 +82,22 @@ async function cancelUnstartedAcmeStoreEnrollmentTx({ client, workspaceId, jobId
 function releaseUnclaimedAcmeStoreEnrollmentsTx(client, jobs) {
   if (!jobs.length) return 0;
   return closeUnstartedEnrollments(client, jobs, true);
+}
+
+// A claimed attempt can also end before its order. This is the counterpart of
+// the retry rule: both must read the same states, or the scheduler would keep
+// asking for a renewal that this enrollment refuses.
+async function releaseUnorderedAcmeStoreEnrollmentsTx(client, jobs) {
+  transaction(client);
+  const result = await client.query(`UPDATE certops_acme_store_enrollments e
+    SET state='cancelled_no_effect',updated_at=NOW()
+    FROM certificate_jobs j, unnest($1::uuid[], $2::uuid[]) AS ended(workspace_id, job_id)
+    WHERE (e.workspace_id,e.current_job_id)=(ended.workspace_id,ended.job_id)
+      AND (j.workspace_id,j.id)=(ended.workspace_id,ended.job_id)
+      AND j.status IN ('failed','rejected','blocked') AND j.needs_operator_reconciliation IS NOT TRUE
+      AND e.state=ANY($3::text[]) AND e.fingerprint_sha256 IS NULL AND e.order_reference_sha256 IS NULL`,
+  [jobs.map(job => job.workspace_id), jobs.map(job => job.job_id), STATES_BEFORE_ORDER]);
+  return result.rowCount;
 }
 
 async function closeUnstartedEnrollments(client, jobs, requireUnclaimed) {
@@ -165,6 +181,9 @@ async function applyAcmeStoreReceiptTx({ client, workspaceId, enrollmentId, auth
     next.fingerprintSha256 || null, next.orderReferenceSha256 || null]);
   await client.query(`INSERT INTO certops_acme_store_receipts (workspace_id,enrollment_id,receipt_id,evidence_sha256,resulting_state)
     VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5)`, [workspaceId, enrollmentId, receiptId, evidenceSha256, next.state]);
+  if (next.state === "cancelled_no_effect") {
+    await reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId: record.currentJobId, agentId: record.agentId, state: next.state });
+  }
   return { replayed: false, state: next.state };
 }
 
@@ -221,8 +240,10 @@ async function readAcmeStoreRecoveryBinding({ client, workspaceId, jobId, enroll
     WHERE e.workspace_id=$1::uuid AND ${scope}`, parameters)).rows[0];
 }
 
+// A closed enrollment has no order left to check, whatever its job reported.
 function hasUncertainAcmeStoreOutcome(row) {
-  return row?.status === "orphaned_unknown_effect" && row.needs_operator_reconciliation === true;
+  return row?.status === "orphaned_unknown_effect" && row.needs_operator_reconciliation === true &&
+    row.state !== "cancelled_no_effect";
 }
 
 function matchesAcmeStoreRecoveryOwner(row) {
@@ -284,22 +305,30 @@ async function continueAcmeStoreEnrollmentTx({ client, workspaceId, enrollmentId
   return { jobId: outcome.job.id, created: true };
 }
 
-async function reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId, agentId, audit }) {
+// What a recovery job can settle for the attempts before it.
+const RECOVERY_OUTCOMES = Object.freeze({
+  installed: { jobStatuses: ["succeeded"], reason: "installation_verified_by_acme_continuation" },
+  // The closing receipt arrives while the job still runs, before its result.
+  cancelled_no_effect: { jobStatuses: ["claimed", "running"], reason: "no_order_confirmed_by_acme_continuation" },
+});
+
+async function reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId, agentId, audit, state = "installed" }) {
   transaction(client); [workspaceId, jobId, agentId].forEach(id);
+  const { jobStatuses, reason } = RECOVERY_OUTCOMES[state];
   // Each server-created continuation records its exact predecessor in its idempotency key.
-  const { rows } = await client.query(`WITH RECURSIVE installed AS (
+  const { rows } = await client.query(`WITH RECURSIVE resolving AS (
     SELECT e.id AS enrollment_id,e.original_job_id,e.certificate_id,e.agent_id,j.id,j.idempotency_key,j.operation
     FROM certops_acme_store_enrollments e
     JOIN certificate_jobs j ON j.workspace_id=e.workspace_id AND j.id=e.current_job_id
-    WHERE e.workspace_id=$1 AND e.current_job_id=$2::uuid AND e.agent_id=$3::uuid AND e.state='installed'
-      AND j.operation='continue-enrollment' AND j.status='succeeded' AND j.mode='real' AND j.executor_kind='agent'
+    WHERE e.workspace_id=$1 AND e.current_job_id=$2::uuid AND e.agent_id=$3::uuid AND e.state=$4
+      AND j.operation='continue-enrollment' AND j.status=ANY($5::text[]) AND j.mode='real' AND j.executor_kind='agent'
       AND j.enrollment_id IS NULL AND j.assigned_agent_id=e.agent_id
       AND j.subject_type='managed_certificate' AND j.subject_id=e.certificate_id::text
   ), attempts AS (
-    SELECT id,idempotency_key,operation FROM installed
+    SELECT id,idempotency_key,operation FROM resolving
     UNION
     SELECT previous.id,previous.idempotency_key,previous.operation
-    FROM attempts next CROSS JOIN installed e
+    FROM attempts next CROSS JOIN resolving e
     JOIN certificate_jobs previous ON previous.workspace_id=$1 AND previous.assigned_agent_id=e.agent_id
       AND previous.subject_type='managed_certificate' AND previous.subject_id=e.certificate_id::text
       AND previous.mode='real' AND previous.executor_kind='agent' AND previous.enrollment_id IS NULL
@@ -309,19 +338,20 @@ async function reconcileAcmeStoreRecoveryTx({ client, workspaceId, jobId, agentI
         (previous.id=e.original_job_id AND previous.operation IN ('issue','renew')))
   )
   UPDATE certificate_jobs j SET needs_operator_reconciliation=FALSE,
-    reconciliation_reason='installation_verified_by_acme_continuation',
+    reconciliation_reason=$6,
     result_metadata=COALESCE(j.result_metadata,'{}'::jsonb) || jsonb_build_object('reconciliationJobId',$2::text),
     updated_at=NOW()
-  FROM installed e
+  FROM resolving e
   WHERE j.workspace_id=$1 AND j.id<>$2::uuid AND j.status='orphaned_unknown_effect'
     AND j.needs_operator_reconciliation=TRUE AND j.id IN (SELECT id FROM attempts)
     AND e.original_job_id IN (SELECT id FROM attempts)
-  RETURNING e.enrollment_id,e.original_job_id`, [workspaceId, jobId, agentId]);
+  RETURNING e.enrollment_id,e.original_job_id`, [workspaceId, jobId, agentId, state, jobStatuses, reason]);
   if (!rows.length) return;
   const write = audit || require("../audit").writeAudit;
   await write({ client, workspaceId, actorUserId: null, subjectUserId: null, action: "CERTOPS_ACME_STORE_RECOVERY_RECONCILED",
     targetType: "certificate_job", targetId: null,
-    metadata: { enrollmentId: rows[0].enrollment_id, originalJobId: rows[0].original_job_id, reconciliationJobId: jobId } });
+    metadata: { enrollmentId: rows[0].enrollment_id, originalJobId: rows[0].original_job_id, reconciliationJobId: jobId,
+      ...(state === "installed" ? {} : { outcome: "no_order_placed" }) } });
 }
 
-module.exports = { createAcmeStoreEnrollmentTx, isAcmeStoreEnrollmentJob, cancelUnstartedAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx, applyAcmeStoreReceiptTx, loadAcmeStoreBindingTx, lookupAcmeStoreRecoveryByJob, continueAcmeStoreEnrollmentTx, reconcileAcmeStoreRecoveryTx };
+module.exports = { createAcmeStoreEnrollmentTx, isAcmeStoreEnrollmentJob, cancelUnstartedAcmeStoreEnrollmentTx, releaseUnclaimedAcmeStoreEnrollmentsTx, releaseUnorderedAcmeStoreEnrollmentsTx, applyAcmeStoreReceiptTx, loadAcmeStoreBindingTx, lookupAcmeStoreRecoveryByJob, continueAcmeStoreEnrollmentTx, reconcileAcmeStoreRecoveryTx };

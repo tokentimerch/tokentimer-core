@@ -62,6 +62,29 @@ test("an uncertain order cannot automatically create a replacement or promote wi
   assert.equal(apply(withExpectedLeaf, { state: "issued", csrSpkiSha256: "b".repeat(64), leafSpkiSha256: "b".repeat(64), fingerprintSha256: "c".repeat(64) }).state, "issued");
 });
 
+test("an enrollment closes only while no leaf or order is recorded, and stays closed", () => {
+  const { record, apply } = setup(), csr = { csrSha256: "a".repeat(64), csrSpkiSha256: "b".repeat(64) }, leaf = "c".repeat(64);
+  const close = (row, event = csr) => apply(row, { state: "cancelled_no_effect", ...event });
+  const prepared = apply(record, { state: "prepared", ...csr });
+  const submitting = apply(prepared, { state: "submitting", ...csr });
+  const uncertain = apply(submitting, { state: "uncertain" });
+  for (const row of [prepared, submitting, uncertain]) {
+    const closed = close(row);
+    assert.equal(closed.state, "cancelled_no_effect");
+    assert.equal(closed.csrSha256, csr.csrSha256);
+    for (const state of ["prepared", "submitting", "issued", "uncertain", "cancelled_no_effect"]) assert.throws(() => apply(closed, { state, ...csr }));
+    // The agent's journal must be the one that prepared this order.
+    for (const other of [{}, { ...csr, csrSha256: "d".repeat(64) }]) assert.throws(() => close(row, other), /CSR identity changed/);
+  }
+  assert.equal(close(record, {}).state, "cancelled_no_effect");
+
+  const issued = apply(submitting, { state: "issued", ...csr, leafSpkiSha256: csr.csrSpkiSha256, fingerprintSha256: leaf });
+  const installing = apply(issued, { state: "installing", ...csr, fingerprintSha256: leaf });
+  for (const row of [issued, installing]) assert.throws(() => close(row), /invalid enrollment transition/);
+  for (const row of [apply(installing, { state: "uncertain" }), { ...uncertain, orderReferenceSha256: leaf }]) {
+    assert.throws(() => close(row), /already recorded/);
+  }
+});
 test("agent binds the signed snapshot bytes to the original job, public owner, destination and issuer", () => {
   const { decodeAcmeStoreDispatch } = require("../../packages/agent/src/issuers/acme-store-journal");
   const frozen = freezeAcmeStoreRequest(request());
