@@ -208,6 +208,21 @@ describe(
       }
     });
 
+    it("rejects invalid webroots before splitting arguments or changing the installation", t => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-webroot-path-")));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      for (const name of ["two sites", "a,b", "~site", "(site)", "site#1", "café"]) {
+        const directory = path.join(root, name);
+        fs.mkdirSync(directory);
+        for (const args of [["--acme-webroot", directory], [`--acme-webroot=${directory}`]]) {
+          const result = dryRun(args);
+          assert.equal(result.status, 1, result.stdout);
+          assert.match(result.stderr, /invalid --acme-webroot/);
+          assert.doesNotMatch(result.stdout, /\[dry-run\]/);
+        }
+      }
+    });
+
     it("grants a webroot's challenge directory only, and keeps its owner", t => {
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-webroot-")));
       t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -229,6 +244,37 @@ describe(
       const existing = dryRun([`--acme-webroot=${webroot}`]);
       assert.equal(existing.status, 0, existing.stderr);
       assert.doesNotMatch(existing.stdout, /\[dry-run\] (?:mkdir|chmod 0755) \S*\.well-known/);
+    });
+
+    it("asks for setfacl before changing the group of a private challenge directory", t => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tt-agent-webroot-")));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const challengeDir = path.join(root, "html", ".well-known", "acme-challenge");
+      fs.mkdirSync(challengeDir, { recursive: true });
+      // Every command of this host except setfacl.
+      const tools = path.join(root, "tools");
+      fs.mkdirSync(tools);
+      const seen = new Set(["setfacl"]);
+      for (const directory of process.env.PATH.split(path.delimiter)) {
+        if (!path.isAbsolute(directory) || !fs.existsSync(directory)) continue;
+        for (const name of fs.readdirSync(directory)) {
+          if (seen.has(name)) continue;
+          seen.add(name);
+          fs.symlinkSync(path.join(directory, name), path.join(tools, name));
+        }
+      }
+      const install = () => dryRun(["--acme-webroot", path.join(root, "html")], { PATH: tools });
+
+      fs.chmodSync(challengeDir, 0o750);
+      const refused = install();
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.match(refused.stderr, /Install the acl package/);
+      assert.doesNotMatch(refused.stdout, /\[dry-run\] ch(?:grp|mod) .*acme-challenge/);
+
+      fs.chmodSync(challengeDir, 0o755);
+      const shared = install();
+      assert.equal(shared.status, 0, shared.stderr);
+      assert.ok(shared.stdout.includes(`[dry-run] chgrp tokentimer-agent ${challengeDir}`), shared.stdout);
     });
 
     it("lists the folders of an earlier installation that a re-run removes", t => {

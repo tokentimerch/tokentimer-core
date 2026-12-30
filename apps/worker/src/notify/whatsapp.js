@@ -1,7 +1,7 @@
 import { assertOutboundUrl, getNetworkConfig } from "@tokentimer/config/network";
 import axios from "axios";
 import crypto from "node:crypto";
-import { failureMetadata } from "../failure-metadata.js";
+import { deliveryReference, failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 
@@ -88,23 +88,15 @@ function normalizeWhatsAppTo(to) {
   return `whatsapp:${e164}`;
 }
 
-function maskPhone(e164) {
-  try {
-    const s = String(e164 || "").replace(/[^\d+]/g, "");
-    const tail = s.slice(-4);
-    return s.length > 4 ? `***${tail}` : `***`;
-  } catch (_) {
-    return "***";
-  }
-}
-
 export async function sendWhatsApp({
   to,
   body,
   idempotencyKey,
   contentSid = null,
   contentVariables = null,
+  logRef,
 }) {
+  const ref = deliveryReference(logRef);
   // In tests, short-circuit success for determinism
   if (process.env.NODE_ENV === "test") {
     return { success: true };
@@ -112,15 +104,7 @@ export async function sendWhatsApp({
   // Dry-run mode: log but don't send
   if (process.env.WHATSAPP_DRY_RUN === "true") {
     try {
-      logger.info(
-        JSON.stringify({
-          level: "INFO",
-          message: "whatsapp-dry-run",
-          to: maskPhone(to),
-          body: String(body || "").slice(0, 100),
-          idempotencyKey,
-        }),
-      );
+      logger.info("whatsapp-dry-run", ref);
     } catch (_err) {
       logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
@@ -137,6 +121,7 @@ export async function sendWhatsApp({
         : null);
     const from = envFrom || dbTwilio?.from || null;
     if (!auth || !from) {
+      logger.warn("whatsapp-send-failed", { ...ref, errorCode: "WHATSAPP_NOT_CONFIGURED" });
       return {
         success: false,
         error:
@@ -146,6 +131,7 @@ export async function sendWhatsApp({
     }
     const toAddr = normalizeWhatsAppTo(to);
     if (!toAddr) {
+      logger.warn("whatsapp-send-failed", { ...ref, errorCode: "INVALID_RECIPIENT" });
       return {
         success: false,
         error: "INVALID_RECIPIENT",
@@ -212,7 +198,8 @@ export async function sendWhatsApp({
       const errorMsg = data?.message || data?.error_message || `HTTP_${status}`;
       try {
         logger.debug("whatsapp-send-attempt-failed", {
-          status,
+          ...ref,
+          statusCode: status,
           errorCode: Number.isSafeInteger(errorCode) ? errorCode : undefined,
         });
       } catch (_err) {
@@ -259,15 +246,7 @@ export async function sendWhatsApp({
 
     if (attempted.ok) {
       try {
-        logger.info(
-          JSON.stringify({
-            level: "INFO",
-            message: "whatsapp-send-succeeded",
-            to: maskPhone(toAddr),
-            messageSid: attempted.result.messageSid,
-            provider: "twilio",
-          }),
-        );
+        logger.info("whatsapp-send-succeeded", { ...ref, provider: "twilio" });
       } catch (_err) {
         logger.warn("WhatsApp operation failed", failureMetadata(_err));
       }
@@ -275,30 +254,21 @@ export async function sendWhatsApp({
     }
 
     try {
-      logger.error(
-        JSON.stringify({
-          level: "ERROR",
-          message: "whatsapp-send-failed",
-          to: maskPhone(toAddr),
-          provider: "twilio",
-          errorCode: Number.isSafeInteger(attempted.errorCode) ? attempted.errorCode : undefined,
-          status: attempted.status,
-        }),
-      );
+      logger.error("whatsapp-send-failed", {
+        ...ref,
+        provider: "twilio",
+        ...failureMetadata({ code: attempted.result.code, status: attempted.status }),
+      });
     } catch (_err) {
       logger.warn("WhatsApp operation failed", failureMetadata(_err));
     }
     return attempted.result;
   } catch (e) {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "whatsapp-send-failed",
-        to: maskPhone(to),
-        provider: "twilio",
-        ...failureMetadata(e),
-      }),
-    );
+    logger.error("whatsapp-send-failed", {
+      ...ref,
+      provider: "twilio",
+      ...failureMetadata(e),
+    });
     const raw = String(e?.message || "").trim();
     return { success: false, error: raw || "SEND_ERROR", code: "SEND_ERROR" };
   }

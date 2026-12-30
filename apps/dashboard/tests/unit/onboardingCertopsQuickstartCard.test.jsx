@@ -159,7 +159,11 @@ describe('CertopsQuickstartCard', () => {
           '/onboarding?area=certops&workspace=ws-1'
         )
       );
-      expect(api.resetSession).toHaveBeenCalledWith('ws-1', 'mega');
+      expect(api.resetSession).toHaveBeenCalledWith(
+        'ws-1',
+        'mega',
+        session({ status })
+      );
     }
   );
 

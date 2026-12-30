@@ -164,7 +164,7 @@ not offer it yet. Once available, **CA revocation** will appear for file certifi
 
 | Status | What to do |
 |--------|------------|
-| No reply was recorded | The CA may have received the request. TokenTimer does not send it again; wait for the checks or select **Check status now**. |
+| The CA outcome is unknown | A missing reply or HTTP 429 leaves the result uncertain. TokenTimer does not resend the request. Wait for the checks or select **Check status now**. |
 | The checking period ended | Ask the CA for the status. If the certificate is not revoked, revoke it directly with the CA: TokenTimer cannot send another request for it. Then select **Check status now**. |
 | The CA rejected it, or it was not sent | Correct the cause, then make a new request. |
 | Cleared | A policy or permission changed. The requester selects **Confirm again**. |

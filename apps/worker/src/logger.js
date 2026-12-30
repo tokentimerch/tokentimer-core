@@ -104,4 +104,8 @@ logger.error = (...args) => {
   return origError(...args);
 };
 
+export function withoutWorkerRun(callback) {
+  return workerRun.exit(callback);
+}
+
 export { logger, runWorkerJob };

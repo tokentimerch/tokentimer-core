@@ -120,7 +120,7 @@ Options:
   --write-paths-file F   File with one absolute write path per line (# comments
                          and blank lines allowed). Merged with --write-path.
   --acme-webroot PATH    Existing web server directory to use for ACME HTTP-01
-                         (repeatable, Linux only). Creates
+                         (repeatable, Linux only, no spaces). Creates
                          PATH/.well-known/acme-challenge when missing and lets
                          the agent write there and nowhere else in PATH. Pass
                          it again on every re-run. Do not use --write-path for
@@ -252,6 +252,13 @@ grant_trust_store_write() {
   fi
 }
 
+# Validate the whole argument before adding it to the space-separated path list.
+add_webroot() {
+  validated=$(node "$HOST_SANDBOX_JS" validate-webroot "$1") \
+    || fail "invalid --acme-webroot: $1"
+  ACME_WEBROOTS="$ACME_WEBROOTS $validated"
+}
+
 # Let the agent write ACME HTTP-01 challenge files under one webroot. Existing
 # directories keep their owner and mode: the web server must still read them.
 grant_challenge_write() {
@@ -264,11 +271,19 @@ grant_challenge_write() {
     fi
   done
   if command -v setfacl >/dev/null 2>&1; then
-    run setfacl -m "u:${AGENT_USER}:rwx" "$challenge_dir"
+    run setfacl -m "u:${AGENT_USER}:rwx" "$challenge_dir" \
+      || fail "cannot grant $AGENT_USER access to $challenge_dir. Check POSIX ACL support on this filesystem before retrying."
   else
+    # The web server may read a private folder through the group replaced here.
+    [ ! -d "$challenge_dir" ] || [ -n "$(find "$challenge_dir" -prune -perm -005)" ] \
+      || fail "setfacl is not installed and $challenge_dir is private: changing its group could block the web server. Install the acl package, then retry."
     log "setfacl not found; granting group-write on $challenge_dir to $AGENT_USER (owner unchanged)"
     run chgrp "$AGENT_USER" "$challenge_dir"
     run chmod g+w "$challenge_dir"
+  fi
+  if [ "$DRY_RUN" -eq 0 ]; then
+    node "$HOST_SANDBOX_JS" check-challenge-access --user "$AGENT_USER" "$challenge_dir" \
+      || fail "$AGENT_USER needs search permission on every parent directory and write and search permissions on $challenge_dir."
   fi
 }
 
@@ -293,11 +308,11 @@ while [ $# -gt 0 ]; do
       ;;
     --acme-webroot)
       [ -n "${2:-}" ] || fail "--acme-webroot requires an absolute directory path"
-      ACME_WEBROOTS="$ACME_WEBROOTS ${2}"
+      add_webroot "$2"
       shift 2
       ;;
     --acme-webroot=*)
-      ACME_WEBROOTS="$ACME_WEBROOTS ${1#--acme-webroot=}"
+      add_webroot "${1#--acme-webroot=}"
       shift
       ;;
     --write-paths-file) WRITE_PATHS_FILE="${2:-}"; shift 2 ;;
@@ -472,20 +487,15 @@ for write_path in $WRITE_PATHS; do
 done
 WRITE_PATHS=$VALIDATED_WRITE_PATHS
 
-VALIDATED_WEBROOTS=""
-for webroot in $ACME_WEBROOTS; do
+for validated in $ACME_WEBROOTS; do
   [ "$IS_DARWIN" -eq 0 ] || fail "--acme-webroot requires a Linux host"
-  validated=$(node "$HOST_SANDBOX_JS" validate-path "$webroot") \
-    || fail "invalid --acme-webroot: $webroot"
   [ -d "$validated" ] || fail "--acme-webroot is not an existing directory: $validated"
   [ "$(readlink -f "$validated")" = "$validated" ] \
     || fail "--acme-webroot goes through a symbolic link; pass the real path $(readlink -f "$validated")"
   for directory in "$validated/.well-known" "$validated/.well-known/acme-challenge"; do
     [ ! -L "$directory" ] || fail "$directory is a symbolic link; the agent refuses a webroot that uses one"
   done
-  VALIDATED_WEBROOTS="$VALIDATED_WEBROOTS $validated"
 done
-ACME_WEBROOTS=$VALIDATED_WEBROOTS
 
 # OS-owned CA directories for this host family. Kept separate from
 # WRITE_PATHS so the mkdir/chown/chmod loop below never takes ownership of
@@ -574,6 +584,11 @@ if [ "$IS_DARWIN" -eq 0 ]; then
     fail "neither useradd nor adduser is available to create the $AGENT_USER system user"
   fi
 fi
+
+# Keep an existing service and its configuration intact if a webroot is unusable.
+for webroot in $ACME_WEBROOTS; do
+  grant_challenge_write "$webroot"
+done
 
 # ------------------------------------------------------------ install files
 # Staged, atomic-swap install: extract into a fresh staging dir next to the
@@ -817,10 +832,6 @@ if [ -n "$TRUST_STORE_PATHS" ]; then
     grant_trust_store_write "$trust_path"
   done
 fi
-
-for webroot in $ACME_WEBROOTS; do
-  grant_challenge_write "$webroot"
-done
 
 # Optional polkit rule for narrowly scoped systemctl reload. Prefer polkit
 # over sudoers: NoNewPrivileges=true blocks setuid helpers such as sudo.

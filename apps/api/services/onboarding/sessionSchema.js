@@ -131,10 +131,27 @@ function validateSessionWrite(body) {
   return { expectedRevision, patch };
 }
 
+// Older clients explicitly start over with no body or an empty JSON object.
+// A supplied condition must identify both the row and its version. A new
+// journey in the same workspace can reuse an earlier revision number.
+function validateSessionReset(body) {
+  if (body === undefined || (body && typeof body === "object" &&
+      !Array.isArray(body) && Object.keys(body).length === 0)) return null;
+  const { expectedId, expectedRevision } = body || {};
+  if (typeof expectedId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(expectedId) ||
+      !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
+      expectedRevision > 2147483647) {
+    fail("INVALID_RESET", "Expected a session UUID and a positive revision");
+  }
+  return { expectedId, expectedRevision };
+}
+
 module.exports = {
   FLOWS,
   STATUSES,
   OnboardingValidationError,
   assertFlow,
+  validateSessionReset,
   validateSessionWrite,
 };

@@ -2083,10 +2083,11 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       source: "agent_issuance", sourceRef: ref, status: "active",
       tokenId: tid, notAfter: "2026-10-20",
     });
-    await upsertManagedCertificateByMonitorSource(db,
+    const scanned = await upsertManagedCertificateByMonitorSource(db,
       { fingerprintSha256: A, commonName: "app.example", notAfter: "2026-10-20" },
       { workspaceId: ws, source: "agent_issuance", sourceRef: ref,
         reuseCertificateId: mc.id, tokenId: tid, status: "discovered", observedAt: new Date() }, 0);
+    assert.equal(scanned.status, "active", "a scan keeps an issued certificate active");
     const refresh = require("./helpers/authenticated-agent-dispatch")._test.refreshRenewedCertificateEvidence;
     for (const [fingerprint, expiry] of [[B, "2027-01-12"], [C, "2027-04-12"]]) {
       const renewed = await job(ws, mc, "claimed");
@@ -2518,6 +2519,26 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       [ws],
     );
     await assert.rejects(job(ws, mc, "claimed"), { code: "55000" });
+  });
+  it("rejects a result if PostgreSQL rolls back a transaction after a handled statement error", async () => {
+    const ws = await workspace();
+    const dm = await endpoint(ws);
+    const claim = randomUUID();
+    await db.query("UPDATE domain_monitors SET check_claim_id=$2 WHERE id=$1", [
+      dm.id,
+      claim,
+    ]);
+    await clients(async (client) => {
+      await assert.rejects(
+        worker.withOwnedEndpointResult(client, dm, claim, async () => {
+          // An inner helper may handle the exception but the transaction is still aborted.
+          await assert.rejects(client.query("SELECT 1 / 0"), { code: "22012" });
+          return "saved";
+        }),
+        /Endpoint result transaction rolled back/,
+      );
+      assert.equal((await client.query("SELECT 1 AS ok")).rows[0].ok, 1);
+    });
   });
   it("unchanged endpoint captures remain independent of a held quota lock", async () => {
     const ws = await workspace(),

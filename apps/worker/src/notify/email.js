@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "url";
-import { failureMetadata } from "../failure-metadata.js";
+import { deliveryReference, failureMetadata } from "../failure-metadata.js";
 import { logger } from "../logger.js";
 import { pool } from "../db.js";
 import { sanitizeAutoSyncLocation } from "../shared/autoSyncLocation.js";
@@ -668,7 +668,9 @@ export async function sendEmailNotification({
   useEmbeddedLogo,
   attachments: providedAttachments,
   onBeforeAttempt,
+  logRef,
 }) {
+  const ref = deliveryReference(logRef);
   // In test mode, short-circuit to success for deterministic runs. Still
   // invoke the ownership heartbeat once so callers can abort mid-send.
   if (process.env.NODE_ENV === "test") {
@@ -681,14 +683,11 @@ export async function sendEmailNotification({
   const total = resolveSmtpAccountAttemptLimit(configuredTotal);
   if (total < configuredTotal) {
     try {
-      logger.warn(
-        JSON.stringify({
-          level: "WARN",
-          message: "email-smtp-account-attempts-capped",
-          configured: configuredTotal,
-          cappedTo: total,
-        }),
-      );
+      logger.warn("email-smtp-account-attempts-capped", {
+        ...ref,
+        configured: configuredTotal,
+        cappedTo: total,
+      });
     } catch (_err) {
       logger.debug("Non-critical operation failed", failureMetadata(_err));
     }
@@ -759,13 +758,7 @@ export async function sendEmailNotification({
           /rate[- ]?limit|maximum number of sent emails/i.test(responseText);
         if (acceptedCount > 0 && !responseIndicatesRateLimit) {
           try {
-            logger.info(
-              JSON.stringify({
-                level: "INFO",
-                message: "email-send-succeeded",
-                accountIndex: i + 1,
-              }),
-            );
+            logger.info("email-send-succeeded", { ...ref, accountIndex: i + 1 });
           } catch (_err) {
             logger.debug("Non-critical operation failed", failureMetadata(_err));
           }
@@ -775,19 +768,11 @@ export async function sendEmailNotification({
         const raw = responseText || "SMTP did not accept recipient(s)";
         // Emit error log for observability and to align with failure semantics
         try {
-          logger.error(
-            JSON.stringify({
-              level: "ERROR",
-              message: "email-send-failed",
-              code: responseIndicatesRateLimit
-                ? "SMTP_RATE_LIMIT"
-                : "SMTP_TEMPORARY_FAILURE",
-              error: responseIndicatesRateLimit
-                ? `Email rate limit reached. Please try again later or contact ${getSupportEmail()} if this persists.`
-                : `Email service temporarily unavailable. Please try again later or contact ${getSupportEmail()} if this persists.`,
-              accountIndex: i + 1,
-            }),
-          );
+          logger.error("email-send-failed", {
+            ...ref,
+            errorCode: responseIndicatesRateLimit ? "SMTP_RATE_LIMIT" : "SMTP_TEMPORARY_FAILURE",
+            accountIndex: i + 1,
+          });
         } catch (_err) {
           logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
@@ -821,16 +806,12 @@ export async function sendEmailNotification({
         }
         // Log provider error to stdout for observability (runner logs)
         try {
-          logger.error(
-            JSON.stringify({
-              level: "ERROR",
-              message: "email-send-failed",
-              code,
-              error,
-              accountIndex: i + 1,
-              ...failureMetadata(e),
-            }),
-          );
+          logger.error("email-send-failed", {
+            ...ref,
+            errorCode: code,
+            accountIndex: i + 1,
+            ...failureMetadata(e),
+          });
         } catch (_err) {
           logger.debug("Non-critical operation failed", failureMetadata(_err));
         }
@@ -874,18 +855,17 @@ export async function sendEmailNotification({
               : 0;
             if (acceptedCount > 0) {
               try {
-                logger.info(
-                  JSON.stringify({
-                    level: "INFO",
-                    message: "email-send-succeeded",
-                    source: "database",
-                  }),
-                );
+                logger.info("email-send-succeeded", { ...ref, source: "database" });
               } catch (_err) {
                 logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               return { success: true };
             }
+            logger.error("email-send-failed", {
+              ...ref,
+              errorCode: "SMTP_TEMPORARY_FAILURE",
+              source: "database",
+            });
             last = {
               success: false,
               error: `Email service temporarily unavailable. Please try again later or contact ${getSupportEmail()} if this persists.`,
@@ -903,16 +883,12 @@ export async function sendEmailNotification({
               code = "SMTP_TEMPORARY_FAILURE";
             }
             try {
-              logger.error(
-                JSON.stringify({
-                  level: "ERROR",
-                  message: "email-send-failed",
-                  code,
-                  error,
-                  source: "database",
-                  ...failureMetadata(e),
-                }),
-              );
+              logger.error("email-send-failed", {
+                ...ref,
+                errorCode: code,
+                source: "database",
+                ...failureMetadata(e),
+              });
             } catch (_err) {
               logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
@@ -924,14 +900,16 @@ export async function sendEmailNotification({
         if (dbErr?.code === OUTBOUND_POLICY_DENIED && !last) {
           return { success: false, code: OUTBOUND_POLICY_DENIED, error: "SMTP destination is blocked by the outbound policy" };
         }
-        logger.warn("DB SMTP fallback failed", failureMetadata(dbErr));
+        logger.warn("DB SMTP fallback failed", { ...ref, ...failureMetadata(dbErr) });
       }
     }
 
     if (!last && envBlocked) {
       return { success: false, code: OUTBOUND_POLICY_DENIED, error: "SMTP destination is blocked by the outbound policy" };
     }
-    return last || { success: false, error: "SMTP not configured" };
+    if (last) return last;
+    logger.warn("email-send-failed", { ...ref, errorCode: "SMTP_NOT_CONFIGURED" });
+    return { success: false, code: "SMTP_NOT_CONFIGURED", error: "SMTP not configured" };
   } catch (e) {
     // Ownership heartbeats must propagate so the delivery worker aborts the
     // row instead of treating lease loss as a generic SMTP failure.
@@ -952,7 +930,7 @@ export async function sendEmailNotification({
       error = `Email service temporarily unavailable. Please try again later or contact ${getSupportEmail()} if this persists.`;
       code = "SMTP_TEMPORARY_FAILURE";
     }
-    // Do not expose provider-specific details to callers; include raw for internal logs if needed
+    logger.error("email-send-failed", { ...ref, errorCode: code, ...failureMetadata(e) });
     return { success: false, error, code, providerError: raw };
   }
 }

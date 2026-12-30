@@ -82,7 +82,7 @@ function messageForEligibility({ job, agent, reason }) {
   if (reason === HTTP01_CAPABILITY_REASON) {
     return (
       "This agent has not declared (or recently re-declared) support for ACME " +
-      "HTTP-01. Confirm that the assigned Linux agent runs a qualified build, has a " +
+      "HTTP-01. Confirm that the assigned Linux agent runs a qualified build with execution.enabled set to true, has a " +
       "webroot in acmeWebroots and policy.allowedWebroots, and has heartbeated recently."
     );
   }
@@ -136,6 +136,7 @@ function pendingReasonForJob(job, agent) {
   }
 
   const evaluation = explainAgentJobEligibility({
+    offline: isAgentOffline(agent),
     agent,
     job: {
       operation: job.operation,

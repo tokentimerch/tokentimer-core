@@ -1029,6 +1029,13 @@ async function runRenewalSchedulerSweep({
         // make every sweep look broken and bury real failures.
         if (error?.code === CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE) {
           summary.skippedNotAgentDeployable += 1;
+          // This certificate did renew until its agent was retired.
+          if (error.agentRetired) {
+            logger?.warn?.("certops-renewal-scheduler-agent-retired", {
+              certificateId: String(certificate.id),
+              workspaceId: certificate.workspace_id,
+            });
+          }
           continue;
         }
         // Expected until an agent runs the CA check: retried on the next sweep.

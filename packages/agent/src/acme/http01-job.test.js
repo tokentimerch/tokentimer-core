@@ -37,6 +37,14 @@ describe("ACME challenge named by a signed job", () => {
     }
   });
 
+  it("rejects null DNS fields in previously issued jobs without throwing", () => {
+    const policy = createPolicyEngine(loadPolicyConfig({ allowedDnsZones: ["example.com"] }));
+    for (const field of ["dnsZone", "dnsProvider"]) {
+      assert.match(problem({ ...HTTP01, [field]: null }), /DNS provider or zone/);
+      assert.equal(policy.evaluateJob({ [field]: null }).allowed, false);
+    }
+  });
+
   it("refuses HTTP-01 outside a file installation by an ACME client", () => {
     assert.match(problem({ ...HTTP01, action: "deploy" }), /only to ACME issuance and renewal/);
     assert.match(problem({ ...HTTP01, issuerKind: "adcs" }), /only to ACME issuance and renewal/);
@@ -263,6 +271,17 @@ describe("HTTP-01 renewal on a Linux host", { skip: LINUX_SKIP }, () => {
       { step: "acme", clientStarted: false, code: "HTTP01_WEBROOT_WORLD_WRITABLE" });
     assert.equal(calls.length, 0);
     assert.deepEqual(fs.readdirSync(path.join(root, "state/keys")), [`${CERTIFICATE_ID}.key.pem`]);
+  });
+
+  it("reports no order when the Certbot state directory cannot be created", async () => {
+    fs.writeFileSync(path.join(root, "state/acme"), "blocked");
+    const { outcome, evidence, calls } = await run();
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.errorMessage, /HTTP01_STATE_LOCK_FAILED/);
+    const failed = evidence.find(item => item.eventType === "validation.failed");
+    assert.deepEqual(Object.fromEntries(failed.metadata.map(({ name, value }) => [name, value])),
+      { step: "acme", clientStarted: false, code: "HTTP01_STATE_LOCK_FAILED" });
+    assert.equal(calls.length, 0);
   });
 
   it("plans a dry run without writing to the webroot", async () => {

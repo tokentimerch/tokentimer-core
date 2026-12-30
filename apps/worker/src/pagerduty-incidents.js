@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import alertEligibility from "@tokentimer/alert-eligibility";
 import { postJson } from "./notify/webhooks.js";
 import { logger } from "./logger.js";
+import { deliveryReference, failureMetadata } from "./failure-metadata.js";
 import { cDelivery, hLatency } from "./metrics.js";
 import {
   resolveContactGroupsForAsset,
@@ -990,8 +991,8 @@ export async function processPagerDutyIncident(
     }
     try {
       rawResult = await send(String(webhook.url).trim(), payload, "pagerduty");
-    } catch {
-      rawResult = { success: false };
+    } catch (error) {
+      rawResult = { success: false, causeCode: failureMetadata(error).errorCode };
     } finally {
       try {
         endTimer?.();
@@ -1093,6 +1094,8 @@ export async function processPagerDutyIncident(
     if (!outcome.success)
       logger.warn("PagerDuty incident delivery failed", {
         incidentId,
+        ...deliveryReference({ alertId: incident.trigger_alert_queue_id }),
+        ...failureMetadata(rawResult),
         error: outcome.error,
         exhausted,
       });
@@ -1136,7 +1139,7 @@ async function reconcilePagerDutyAcknowledgements(client, send, limit) {
     if (!lock.rows[0].owned) continue;
     try {
       const { rows } = await client.query(
-        `SELECT a.*,p.workspace_id,p.token_id_snapshot,p.destination_id,p.dedup_key,p.state
+        `SELECT a.*,p.workspace_id,p.token_id_snapshot,p.destination_id,p.dedup_key,p.state,p.trigger_alert_queue_id
         FROM pagerduty_ack_requests a JOIN pagerduty_incidents p ON p.id=a.incident_id
         WHERE a.incident_id=$1 AND a.accepted_at IS NULL AND a.cancelled_at IS NULL AND NOT a.exhausted AND a.next_attempt_at<=NOW()`,
         [id],
@@ -1192,8 +1195,8 @@ async function reconcilePagerDutyAcknowledgements(client, send, limit) {
           },
           "pagerduty",
         );
-      } catch {
-        raw = { success: false };
+      } catch (error) {
+        raw = { success: false, causeCode: failureMetadata(error).errorCode };
       }
       const outcome = classifyPagerDutyResult(raw);
       await client.query("BEGIN");
@@ -1239,6 +1242,8 @@ async function reconcilePagerDutyAcknowledgements(client, send, limit) {
       if (!outcome.success)
         logger.warn("PagerDuty acknowledge delivery failed", {
           incidentId: id,
+          ...deliveryReference({ alertId: request.trigger_alert_queue_id }),
+          ...failureMetadata(raw),
           error: outcome.error,
         });
     } finally {

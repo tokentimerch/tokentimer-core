@@ -31,6 +31,14 @@ function serviceBlock(file, service) {
 
 describe("Compose operational incident worker environment", () => {
   for (const file of ["docker-compose.yml", "docker-compose.dev.yml"]) {
+    it(`${file} shares the CA renewal limit between the API and CertOps worker`, () => {
+      const separator = file === "docker-compose.yml" ? ": " : "=";
+      const setting = "CERTOPS_RENEWAL_PER_CA_CAP" + separator + "${CERTOPS_RENEWAL_PER_CA_CAP:-5}";
+      for (const service of ["api", "worker-certops"]) {
+        assert.ok(serviceBlock(file, service).includes(setting), service);
+      }
+    });
+
     it(`${file} exposes lifecycle sweep controls and keeps cleanup opt-in`, () => {
       const worker = serviceBlock(file, "worker-certops");
       for (const key of [

@@ -56,7 +56,7 @@ If the queue stops moving, check the discovery and delivery workers. In Compose,
 
 ### Find the logs for a reference
 
-Copy the **Alert reference** from the failed entry in the asset's **Alerting and alert history**. For a failed endpoint check, copy the **Monitor reference** below the endpoint in **Endpoint & SSL monitor**. If an API operation fails, copy its request reference. Include the workspace and time when you ask your administrator to investigate.
+Managers and admins can copy the **Alert reference** for a renewal or expiry alert that was not fully delivered from **Control Center → Queue**. Expiry alerts also show it in the asset's **Alerting and alert history**. Agent health and distribution alerts are outside this queue. Give your administrator the agent or distribution group name instead. For a failed endpoint check, copy the **Monitor reference** below the endpoint in **Endpoint & SSL monitor**. If an API operation fails, copy its request reference. Include the workspace and time when you ask your administrator to investigate.
 
 From the directory and Compose project used for installation, load the API and worker logs for the last hour. Adjust the time range to include the event.
 
@@ -68,9 +68,9 @@ docker compose logs --since 1h api worker-discovery worker-delivery worker-endpo
 - For an alert reference, match the exact `alertId` in discovery and delivery logs. Use the `runId` on each matching line to find the rest of that run. Compare the statuses and times to distinguish the failed attempt from a later retry.
 - For a monitor reference, match `monitorId` and the check time. If the check queued a notification, follow its `alertId` in delivery logs. For a weekly digest, use the workspace ID, week start date, and channel to locate its `runId`. Match `digestRecipientId` to follow the same digest delivery across runs.
 
-When a run fails, its `Worker run failed` line gives an `errorCode` and the program `location`, never the raw message. For example, `28P01` means that PostgreSQL refused the worker's password, and `42P01` that a table is missing. An `email-send-failed`, `webhook-send-failed` or `whatsapp-send-failed` line gives the cause of a failed delivery as a code, such as `535` when the mail server refuses the login.
+Look for `Worker run failed`. The entry omits the raw message and includes `errorCode` and `location` when available. For example, `28P01` means that PostgreSQL refused the worker's password, and `42P01` that a table is missing. Check `email-send-failed`, `webhook-send-failed` or `whatsapp-send-failed` for provider codes such as `535` for rejected mail credentials. Check the delivery history before attributing an error to a specific alert.
 
-On Kubernetes, use the API pod logs and the worker Job logs for the same time range. By default, Kubernetes keeps the last three successful and failed Jobs: about 15 minutes of logs for discovery and delivery, but only three minutes for endpoint checks. Use your cluster's log collection for older events. Share the references and relevant redacted lines with the administrator.
+On Kubernetes, use the API pod logs and the worker Job logs for the same time range. By default, the Helm chart keeps three successful and three failed Jobs each for discovery, delivery and endpoint checks. For weekly digests it keeps five successful and five failed Jobs. Log availability depends on cluster retention. Share the references and relevant redacted lines with the administrator.
 
 ## Continue
 

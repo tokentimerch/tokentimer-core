@@ -8,6 +8,7 @@ import { workspaceAPI } from '../../src/utils/apiClient';
 
 window.scrollTo = vi.fn();
 beforeEach(() => {
+  queueMock.length = 0;
   vi.spyOn(workspaceAPI, 'getAlertSettings').mockResolvedValue({
     email_alerts_enabled: true,
     smtp_configured: true,
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+const queueMock = vi.hoisted(() => []);
 const { loadMoreMock, changeEligibilityPageMock } = vi.hoisted(() => ({
   loadMoreMock: vi.fn(),
   changeEligibilityPageMock: vi.fn(),
@@ -90,7 +92,7 @@ vi.mock('../../src/hooks/useControlCenterData', () => ({
     unauthorized: false,
     partial: false,
     noEligibleAccess: false,
-    queue: [],
+    queue: queueMock,
     eligibilityAssets: [],
     eligibilitySummary: {
       outside_threshold: 11,
@@ -207,9 +209,9 @@ describe('Control Center recent alert activity', () => {
     expect(
       card('Threshold reached, but nobody can be alerted')
     ).toHaveTextContent('Blocked3');
-    expect(
-      card('Threshold reached but intentionally quiet')
-    ).toHaveTextContent('Suppressed1');
+    expect(card('Threshold reached but intentionally quiet')).toHaveTextContent(
+      'Suppressed1'
+    );
   });
 
   it('renders dedicated workspace events with an asset deep link', () => {
@@ -271,6 +273,32 @@ describe('Control Center recent alert activity', () => {
       limit: 20,
       offset: 0,
     });
+  });
+
+  it('shows the failed alert reference in both queue layouts', () => {
+    queueMock.push(
+      {
+        id: 778,
+        token_id: 17,
+        token_name: 'Production certificate',
+        status: 'failed',
+        channel: 'email',
+        latest_attempt_id: 752,
+      },
+      { id: 779, token_id: 18, token_name: 'Service key', status: 'pending' }
+    );
+    render(
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <MemoryRouter>
+            <ControlCenter session={{ displayName: 'Admin' }} />
+          </MemoryRouter>
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    expect(screen.getAllByText('Alert reference: 778')).toHaveLength(2);
+    expect(screen.queryByText('Alert reference: 752')).not.toBeInTheDocument();
+    expect(screen.queryByText('Alert reference: 779')).not.toBeInTheDocument();
   });
 
   it('keeps eligibility, activity and queue in one panel without losing queue actions', () => {

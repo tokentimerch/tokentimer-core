@@ -601,10 +601,12 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
         );
         return;
       }
+      const message =
+        e?.response?.data?.error?.trim?.() || 'Health check failed';
       report(
         showError,
         [
-          `${e?.response?.data?.error || 'Health check failed'}.`,
+          /[.!?]$/.test(message) ? message : `${message}.`,
           reference
             ? isSystemAdmin
               ? 'If the error persists, search the API logs for this request reference.'

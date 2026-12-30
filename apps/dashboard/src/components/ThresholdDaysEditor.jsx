@@ -4,6 +4,7 @@ import {
   Flex,
   FormControl,
   FormErrorMessage,
+  FormHelperText,
   IconButton,
   Input,
   Text,
@@ -171,6 +172,7 @@ export default function ThresholdDaysEditor({
               px={1}
               value={draft}
               inputMode='numeric'
+              aria-label='Add days to alert thresholds'
               placeholder={thresholds.length ? 'Add days…' : 'e.g. 30, 0, -7'}
               aria-invalid={showFieldError ? true : undefined}
               onChange={event => {
@@ -189,9 +191,9 @@ export default function ThresholdDaysEditor({
         ) : null}
       </Box>
 
-      <Text fontSize='xs' color={muted} mt={2} lineHeight='1.45'>
+      <FormHelperText fontSize='xs' color={muted} mt={2} lineHeight='1.45'>
         {THRESHOLD_HELPER_TEXT}
-      </Text>
+      </FormHelperText>
       {inheritHint ? (
         <Text fontSize='xs' color={muted} mt={1} lineHeight='1.45'>
           {inheritHint}

@@ -1,6 +1,6 @@
 # TokenTimer Core -- Roadmap
 
-Last reviewed: 2026-12-21 (main c254860a, Core 0.24.0 scope).
+Last reviewed: 2026-12-29 (main 2c7e0bb4, Core 0.24.0 scope).
 
 This page is the repository milestone index: what Core takes next, what must
 land before v1.0.0 so that release is a stable product, what ships in 0.x
@@ -36,8 +36,9 @@ called stable while they are open.
 
 - **CLM destination extensions**
   ([#248](https://github.com/tokentimerch/tokentimer-core/issues/248)).
-  Qualify shared Windows/IIS deployment, independent Linux staging and
-  exact-version Vault/OpenBao cleanup for production.
+  Verify shared Windows/IIS deployment with the signed release package.
+  Qualify independent Linux staging and exact-version Vault/OpenBao
+  cleanup for production.
   See the [distribution guide](docs/certops/distribution-lifecycle.md) for the
   supported Vault/OpenBao and Azure Key Vault Linux rollout scope.
 - **CLM issuer connectors and revocation jobs**
@@ -48,14 +49,15 @@ called stable while they are open.
   issuer credentials fail closed if the key is missing.
   The first increment validates ACME directories through the issuer API.
   The [accepted ACME revocation design](docs/adr/0018-certops-acme-ca-revocation.md)
-  covers Linux agents. The next increment binds a signed revocation request
-  to the original Certbot issuance, records the CA submission and confirms it
-  with OCSP/CRL evidence. The capability awaits packaged-agent qualification.
+  covers Linux agents. Qualify the packaged agent against the original Certbot
+  issuance, including CA submission and independent confirmation through
+  signed OCSP or CRL evidence.
   Step-ca and webhook connectors remain open.
 - **Operational diagnostics**
   ([#232](https://github.com/tokentimerch/tokentimer-core/issues/232)).
   Provider sync and bulk alert requeue diagnostics shipped in Core 0.22.0.
-  Confirm the alert, endpoint and digest log paths in the composed editions.
+  Verify the alert, endpoint and digest log paths in the composed editions
+  and test delivery through the supported providers.
 
 ---
 
@@ -71,8 +73,8 @@ rewrite, or internationalization.
 Per-user personal default already exists. v1.0.0 adds a separate
 **installation-default** marker. Do not conflate the two.
 
-- **Multiple workspace owners** with a transactional final-owner
-  invariant
+- **Grantable workspace admin and manager roles** with transactional
+  protection for the last workspace admin
   ([#239](https://github.com/tokentimerch/tokentimer-core/issues/239)).
 - **Explicit installation-default workspace marker**
   ([#240](https://github.com/tokentimerch/tokentimer-core/issues/240)).
@@ -81,11 +83,11 @@ Per-user personal default already exists. v1.0.0 adds a separate
   ([#241](https://github.com/tokentimerch/tokentimer-core/issues/241)).
 - **Align alert, usage, audit, transfer, and digest attribution**
   ([#242](https://github.com/tokentimerch/tokentimer-core/issues/242)).
-- **Publish a permission matrix** and update OpenAPI, UI terminology,
-  and auth docs together
+- **Publish a permission matrix** covering workspace-admin approval of
+  certificate jobs and update OpenAPI, UI terminology and auth docs together
   ([#243](https://github.com/tokentimerch/tokentimer-core/issues/243)).
 - **Prove fresh install and supported 0.x upgrades**, including recovery
-  limits and overlay consumers
+  limits, Helm post-install checks and overlay consumers
   ([#244](https://github.com/tokentimerch/tokentimer-core/issues/244)).
 
 ---
@@ -123,8 +125,9 @@ does not promise a version or add a v1.0.0 gate.
   ([#542](https://github.com/tokentimerch/tokentimer-core/issues/542)):
   qualify fresh amd64 installation first, using the exact publisher-signed
   package. Existing-agent upgrades, rollback and ARM64 remain follow-up work.
-  The generic archive uses system Node.js. Its signature receipt, signed
-  inventory and signed verification script are part of
+  The generic archive uses system Node.js. Verify its signed inventory
+  before extraction, then test fresh installation and upgrade with the
+  final package under
   [release signatures and SBOM](https://github.com/tokentimerch/tokentimer-core/issues/537).
 - **Workspace readiness and actionable recovery**
   ([#505](https://github.com/tokentimerch/tokentimer-core/issues/505)):
@@ -140,26 +143,23 @@ does not promise a version or add a v1.0.0 gate.
 - **API-triggered token renewal**
   ([#508](https://github.com/tokentimerch/tokentimer-core/issues/508)) and
   [CI/CD templates](https://github.com/tokentimerch/tokentimer-core/issues/308):
-  provider credential rotation is separate from auto-sync inventory refresh
-  and certificate renewal.
+  Core 0.23.0 added [certificate renewal examples](examples/ci/README.md).
+  Verify renewal requests and status checks in protected pipelines
+  with **Job approval** enabled and disabled. Provider credential rotation
+  remains separate from certificate renewal and inventory refresh.
 - **Certificate operator controls and recovery**:
   [native alerts #360](https://github.com/tokentimerch/tokentimer-core/issues/360),
-  [cancellation #344](https://github.com/tokentimerch/tokentimer-core/issues/344),
   [manual evidence #341](https://github.com/tokentimerch/tokentimer-core/issues/341)
-  and [restore decommissioned identities #410](https://github.com/tokentimerch/tokentimer-core/issues/410).
-  Re-adding a checker can reuse an unambiguous retired record. An authorized
-  operator can restore a decommissioned identity with an audit reason, then
-  start management again through normal admission.
-  The 0.23.0 candidate also shows renewal-failure alert requests and recorded
-  delivery outcomes in the job timeline; exact-release qualification remains pending.
-  Core cancellation covers eligible agent jobs and requires reconciliation
-  when real host effects are uncertain. Jobs with dedicated enrollment or
-  distribution lifecycle controls stay on those paths. Controller, external
-  executor and consuming-edition adoption remain follow-on work.
+  and [restoration checks #410](https://github.com/tokentimerch/tokentimer-core/issues/410).
+  [Core 0.23.0](https://github.com/tokentimerch/tokentimer-core/releases/tag/v0.23.0)
+  shipped audited restoration and a renewal alert timeline. Verify that
+  adding a checker again reuses a matching retired record without creating
+  a duplicate. Certificate alerts without a linked token
+  and manual evidence entry in the Jobs UI remain open.
 - **Release provenance**
   ([#300](https://github.com/tokentimerch/tokentimer-core/issues/300)).
-  Require release-branch ancestry and successful push CI for the exact tag
-  commit before publication. Verify the gate in a prerelease run.
+  Verify release-branch ancestry and successful push CI for the exact
+  tag commit on each publication, including retries.
 
 Performance tests with regression budgets
 ([#235](https://github.com/tokentimerch/tokentimer-core/issues/235));
