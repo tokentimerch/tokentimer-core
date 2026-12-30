@@ -10468,6 +10468,9 @@ paths:
                           format: uuid
                           nullable: true
                           description: The enrollment's current job. Pass it as orphanedJobId to the recovery routes when jobStatus is orphaned_unknown_effect. Null when no job is bound.
+                        nothingSent:
+                          type: boolean
+                          description: True when no attempt of this enrollment can have reached the CA. When false, check the CA before cancelling a requested enrollment.
                   pagination:
                     type: object
                     additionalProperties: true
@@ -10619,12 +10622,13 @@ paths:
   /api/v1/workspaces/{id}/certops/enrollments/{enrollmentId}/cancel:
     post:
       tags: [CertOps]
-      summary: Cancel an enrollment that has not reached the CA
+      summary: Cancel an enrollment
       operationId: cancelCertOpsEnrollment
       description: >-
-        Cancels an enrollment. From requested or prepared, the CA was not
-        contacted. From submitting, submission uncertain, or pending issuance,
-        a continuation is scheduled and the CA may already have been contacted.
+        Cancels an enrollment. It does not withdraw a request the CA already
+        has. From requested or prepared, nothingSent in the enrollment list
+        tells whether that is possible. From submitting, submission uncertain,
+        or pending issuance, a continuation is scheduled to free the key.
         The enrollment list still returns cancelled rows. Refused with
         CERTOPS_ENROLLMENT_JOB_ACTIVE while the agent is still running the
         attempt. Requires certops.issuer.manage.
@@ -10636,9 +10640,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         "204":
-          description: >-
-            Enrollment cancelled. The CA was not contacted when the enrollment
-            was still requested or prepared.
+          description: Enrollment cancelled.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }

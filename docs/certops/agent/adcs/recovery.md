@@ -6,7 +6,7 @@
 
 A request the CA accepts and holds shows **Awaiting CA approval**, with the RequestId. The enrollment is checked again about every 15 minutes. Nothing is resubmitted while it is pending. Approve or deny it on the CA.
 
-The 14-day limit starts when the CA accepts the request. While the enrollment is still **Requested** or **Prepared**, that limit has not started. **Cancel enrollment** removes it, and the CA was not contacted. If the row also offers **Recover enrollment**, the agent stopped during the attempt and the CA may have the request: check there before you cancel. After 14 days in **Awaiting CA approval**, the enrollment expires and the key on the host is removed.
+The 14-day limit starts when the CA accepts the request. While the enrollment is still **Requested** or **Prepared**, that limit has not started. **Cancel enrollment** removes it. If the row says that your CA may already have the request, check there before you cancel. After 14 days in **Awaiting CA approval**, the enrollment expires and the key on the host is removed.
 
 Cancellation, expiry, and abandonment dispatch a signed cleanup continuation
 to the original agent. The agent deletes only that enrollment's uninstalled

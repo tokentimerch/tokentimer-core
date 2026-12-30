@@ -327,7 +327,7 @@ describe('the requested certificate in the setup guide', () => {
     );
     expect(panel()).toHaveTextContent('Install failed');
     // The list shows these rows from the start: there is no box to tick.
-    expect(panel()).toHaveTextContent('in the Enrollments list. Finish it');
+    expect(panel()).toHaveTextContent('in the Enrollments list. Before you');
     expect(screen.getByRole('link', { name: 'Open Renewals' })).toHaveAttribute(
       'href',
       // Opens the AD CS issuers section, just above the enrollment list.
@@ -360,11 +360,39 @@ describe('the requested certificate in the setup guide', () => {
     ).toBeTruthy();
   });
 
-  it('guides the approval while the job waits for one', () => {
-    guide({ jobStatus: 'pending_approval' });
+  it.each([
+    ['the first job', { jobStatus: 'pending_approval' }],
+    [
+      'the installation after the CA answered',
+      {
+        jobStatus: 'awaiting_issuer',
+        enrollmentState: 'pending_issuance',
+        awaitingApproval: true,
+      },
+    ],
+    [
+      'another attempt',
+      {
+        jobStatus: 'failed',
+        enrollmentState: 'submitting',
+        awaitingApproval: true,
+      },
+    ],
+  ])('guides the approval while %s waits for one', (_, issuance) => {
+    guide(issuance);
     expect(screen.getByTestId('approval-wait')).toBeInTheDocument();
     expect(screen.queryByTestId('adcs-store-issuance')).toBeNull();
     expect(screen.getByTestId('live-job')).toHaveTextContent('job-9');
+  });
+
+  it('keeps the outcome of a closed request while its cleanup waits', () => {
+    guide({
+      jobStatus: 'awaiting_issuer',
+      enrollmentState: 'expired',
+      awaitingApproval: true,
+    });
+    expect(screen.queryByTestId('approval-wait')).toBeNull();
+    expect(panel()).toHaveTextContent('The certificate is not installed');
   });
 });
 

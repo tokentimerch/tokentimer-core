@@ -427,7 +427,7 @@ describe('CertOpsAdcs', () => {
     expect(screen.getAllByRole('button', { name: /Abandon/ })).toHaveLength(1);
     // Not started and install-failed rows are visible by default.
     expect(
-      screen.getByText(/14-day limit has not started/)
+      screen.getByText(/Your CA may already have this request/)
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Cancel enrollment/ })
@@ -441,7 +441,7 @@ describe('CertOpsAdcs', () => {
       })
     );
     expect(
-      screen.queryByText(/14-day limit has not started/)
+      screen.queryByText(/Your CA may already have this request/)
     ).not.toBeInTheDocument();
     expect(screen.queryByText('Cancelled')).not.toBeInTheDocument();
     fireEvent.click(
@@ -451,49 +451,54 @@ describe('CertOpsAdcs', () => {
     expect(screen.queryByText(/MIIB/)).not.toBeInTheDocument();
   });
 
+  const CA_MAY_HAVE_IT = [
+    /Your CA may already have this request\. Check there before you cancel/,
+    'Enrollment cancelled. Check on your CA that it did not issue a certificate for this request.',
+  ];
   it.each([
     [
-      'the agent never took it',
-      'failed',
+      'nothing was sent',
+      { jobStatus: 'rejected', nothingSent: true },
       /The CA has not accepted this request/,
-      'Enrollment cancelled. The CA was not contacted.',
+      'Enrollment cancelled.',
     ],
     [
-      'the agent stopped during the attempt',
-      'orphaned_unknown_effect',
-      /the CA may have this request\. Check there before you cancel/,
-      'Enrollment cancelled. Check on your CA that it did not issue a certificate for this request.',
+      'an attempt failed',
+      { jobStatus: 'failed', nothingSent: false },
+      ...CA_MAY_HAVE_IT,
     ],
-  ])(
-    'says what cancelling means when %s',
-    async (_, jobStatus, notice, done) => {
-      canManageMock.mockReturnValue(true);
-      listEnrollmentsMock.mockResolvedValue({
-        items: [
-          {
-            id: 'enrollment-7',
-            state: 'requested',
-            currentJobId: 'job-7',
-            jobStatus,
-            caConfig: 'ca01.corp.example.com\\Corp Issuing CA 01',
-            template: 'TokenTimerWebServer',
-          },
-        ],
-      });
+    [
+      // The recovery is a new job that waits for the agent.
+      'a recovery follows a lost attempt',
+      { jobStatus: 'pending', nothingSent: false },
+      ...CA_MAY_HAVE_IT,
+    ],
+    ['the server does not say', { jobStatus: 'failed' }, ...CA_MAY_HAVE_IT],
+  ])('says what cancelling means when %s', async (_, attempt, notice, done) => {
+    canManageMock.mockReturnValue(true);
+    listEnrollmentsMock.mockResolvedValue({
+      items: [
+        {
+          id: 'enrollment-7',
+          state: 'requested',
+          currentJobId: 'job-7',
+          ...attempt,
+          caConfig: 'ca01.corp.example.com\\Corp Issuing CA 01',
+          template: 'TokenTimerWebServer',
+        },
+      ],
+    });
 
-      renderPage();
+    renderPage();
 
-      expect(await screen.findByText(notice)).toBeInTheDocument();
-      fireEvent.click(
-        screen.getByRole('button', { name: /Cancel enrollment/ })
-      );
-      await waitFor(() => expect(showSuccessMock).toHaveBeenCalledWith(done));
-      expect(cancelEnrollmentMock).toHaveBeenCalledExactlyOnceWith(
-        'ws-1',
-        'enrollment-7'
-      );
-    }
-  );
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel enrollment/ }));
+    await waitFor(() => expect(showSuccessMock).toHaveBeenCalledWith(done));
+    expect(cancelEnrollmentMock).toHaveBeenCalledExactlyOnceWith(
+      'ws-1',
+      'enrollment-7'
+    );
+  });
 
   it('offers key confirmation only after a safe preflight', async () => {
     canManageMock.mockReturnValue(true);

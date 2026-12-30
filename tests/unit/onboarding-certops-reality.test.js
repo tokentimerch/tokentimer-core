@@ -244,6 +244,10 @@ describe("loadAdcsReality", () => {
       ["submitting", "failed", later, false],
       ["pending_issuance", "awaiting_issuer", later, false],
       ["installing", "orphaned_unknown_effect", null, true],
+      // The scheduler never replaces a lost job, whatever date is still planned.
+      ["installing", "orphaned_unknown_effect", later, true],
+      ["submission_uncertain", "orphaned_unknown_effect", later, true],
+      ["cancelled", "orphaned_unknown_effect", later, false],
       ["requested", "failed", null, true],
       ["requested", "blocked", null, true],
       ["install_failed", "failed", null, true],
@@ -259,6 +263,7 @@ describe("loadAdcsReality", () => {
       const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [row] }];
       const result = await loadAdcsReality({ query: async () => answers.shift() }, "workspace", { issueJobId: jobId, agentId: jobId, issuerId: jobId });
       assert.equal(result.storeIssuance.stalled, expected, `${state} ${latest}`);
+      assert.equal(result.storeIssuance.awaitingApproval, latest === "pending_approval", `${state} ${latest}`);
     }
   });
 
@@ -361,6 +366,7 @@ describe("loadOverdueEnrollments", () => {
     assert.ok(!seen.params[1].includes("installed"));
     assert.equal(seen.params[2].toISOString(), minutesAgo(5));
     assert.ok(seen.params[3].includes("pending_approval"));
+    assert.ok(seen.params[3].includes("orphaned_unknown_effect"), "a lost job waits for an operator");
     assert.match(seen.sql, /e\.workspace_id = \$1/);
     assert.match(seen.sql, /next_poll_at <= \$3/);
     assert.match(seen.sql, /operator_request_id IS NOT NULL/);

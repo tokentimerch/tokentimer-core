@@ -610,29 +610,40 @@ test("the setup guide counts a CA check only from an agent it may use", async ()
   assert.equal(await checked({ since }), true);
 });
 
+const DRY_RUN_REFUSAL = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
+
+async function requestStoreCertificate(f, requiresApproval) {
+  const { createCertificateIssuanceJob } = require("../../apps/api/services/certops/issuance");
+  const target = { type: "windows-cert-store", reference: TARGET.reference, store: "My" };
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const created = await createCertificateIssuanceJob({ client, workspaceId: f.workspaceId, operation: "issue", source: "api",
+      mode: "real", idempotencyKey: randomUUID(), assignedAgentId: f.agentId, requestedByUserId: f.actor, requiresApproval,
+      payload: { issuerId: f.issuerId, target, automationEnabled: false, keyAlgorithm: "rsa", keySize: 2048 } });
+    await client.query("COMMIT");
+    return created.job;
+  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+}
+
+// Later attempts of an enrollment are jobs of their own.
+async function addAttempt(first, status) {
+  return (await pool.query(`INSERT INTO certificate_jobs(workspace_id,subject_type,subject_id,operation,status,assigned_agent_id,enrollment_id)
+    SELECT workspace_id,subject_type,subject_id,'continue-enrollment',$2,assigned_agent_id,enrollment_id FROM certificate_jobs WHERE id=$1 RETURNING id`,
+  [first.id, status])).rows[0].id;
+}
+
 test("a store request that never left can be cancelled and requested again", async () => {
   const f = await fixture();
-  const { createCertificateIssuanceJob } = require("../../apps/api/services/certops/issuance");
   const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
   const { loadAdcsReality } = require("../../apps/api/services/onboarding/certopsReality");
-  const target = { type: "windows-cert-store", reference: TARGET.reference, store: "My" };
-  const request = async (requiresApproval) => {
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const created = await createCertificateIssuanceJob({ client, workspaceId: f.workspaceId, operation: "issue", source: "api",
-        mode: "real", idempotencyKey: randomUUID(), assignedAgentId: f.agentId, requestedByUserId: f.actor, requiresApproval,
-        payload: { issuerId: f.issuerId, target, automationEnabled: false, keyAlgorithm: "rsa", keySize: 2048 } });
-      await client.query("COMMIT");
-      return created.job;
-    } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
-  };
+  const request = (requiresApproval) => requestStoreCertificate(f, requiresApproval);
   const seen = async (job) => (await loadAdcsReality(pool, f.workspaceId,
     { issueJobId: job.id, agentId: f.agentId, issuerId: f.issuerId })).storeIssuance;
   const cancel = (job) => enrollments.cancelEnrollment({ workspaceId: f.workspaceId, enrollmentId: job.enrollmentId, actorUserId: f.actor });
 
   const refused = await request(true);
-  assert.equal((await seen(refused)).neverSubmitted, false, "still waiting for the approver");
+  assert.deepEqual([(await seen(refused)).neverSubmitted, (await seen(refused)).awaitingApproval], [false, true], "still waiting for the approver");
   await rejectJob({ workspaceId: f.workspaceId, jobId: refused.id, approverUserId: f.actor, reason: "Wrong name" });
   const afterRefusal = await seen(refused);
   assert.deepEqual([afterRefusal.jobStatus, afterRefusal.enrollmentState, afterRefusal.neverSubmitted], ["rejected", "requested", true]);
@@ -644,31 +655,83 @@ test("a store request that never left can be cancelled and requested again", asy
     claimed_by_agent_id=$3,completed_at=NOW() WHERE id=$1`, [blocked.id, message, f.agentId]);
   await stop("lease renew aborted: lease expired");
   assert.equal((await seen(blocked)).neverSubmitted, false, "the agent may have reached the CA");
-  await stop('refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job');
+  await stop(DRY_RUN_REFUSAL);
   assert.equal((await seen(blocked)).neverSubmitted, true);
   await cancel(blocked);
 
   // Once the CA holds the request, its first job stays as it was and later
   // attempts are jobs of their own. A lost one must not look like progress.
   const held = await request(false);
-  const attempt = async (status) => (await pool.query(`INSERT INTO certificate_jobs(workspace_id,subject_type,subject_id,operation,status,assigned_agent_id,enrollment_id)
-    SELECT workspace_id,subject_type,subject_id,'continue-enrollment',$2,assigned_agent_id,enrollment_id FROM certificate_jobs WHERE id=$1 RETURNING id`, [held.id, status])).rows[0].id;
   const move = (state, jobId, next) => pool.query("UPDATE certificate_enrollments SET state=$2,current_job_id=$3,next_poll_at=$4 WHERE id=$1",
     [held.enrollmentId, state, jobId, next]);
   await pool.query("UPDATE certificate_jobs SET status='awaiting_issuer',claimed_by_agent_id=$2 WHERE id=$1", [held.id, f.agentId]);
   await move("pending_issuance", held.id, new Date(Date.now() + 900000));
   assert.deepEqual([(await seen(held)).jobStatus, (await seen(held)).stalled], ["awaiting_issuer", false]);
-  const second = await attempt("running");
+  // Job approval holds the later attempts too: the CA is not the one to ask.
+  await move("pending_issuance", await addAttempt(held, "pending_approval"), null);
+  assert.deepEqual([(await seen(held)).jobStatus, (await seen(held)).awaitingApproval, (await seen(held)).stalled], ["awaiting_issuer", true, false]);
+  const second = await addAttempt(held, "running");
   await move("installing", second, null);
   assert.equal((await seen(held)).stalled, false, "the later attempt is at work");
   await pool.query("UPDATE certificate_jobs SET status='orphaned_unknown_effect' WHERE id=$1", [second]);
   assert.deepEqual([(await seen(held)).jobStatus, (await seen(held)).stalled, (await seen(held)).neverSubmitted], ["awaiting_issuer", true, false]);
+  // Resuming an installation plans a date that the lost job leaves behind.
+  await move("installing", second, new Date(Date.now() + 900000));
+  assert.equal((await seen(held)).stalled, true, "the scheduler never replaces a lost job");
+  const overdue = async () => (await loadAdcsReality(pool, f.workspaceId)).enrollments.overdue.count;
+  await move("installing", second, new Date(Date.now() - 86400000));
+  assert.equal(await overdue(), 0, "a worker cannot move it on");
+  await pool.query("UPDATE certificate_jobs SET status='failed' WHERE id=$1", [second]);
+  assert.equal(await overdue(), 1, "a worker should have resumed it");
   await move("cancelled", second, null);
   assert.equal((await seen(held)).stalled, false);
 
   const again = await request(false);
   assert.notEqual(again.enrollmentId, blocked.enrollmentId);
   assert.deepEqual([(await seen(again)).enrollmentState, (await seen(again)).neverSubmitted, (await seen(again)).stalled], ["requested", false, false]);
+});
+
+test("the enrollment list says when the CA may already have a request", async () => {
+  const f = await fixture();
+  const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
+  const nothingSent = async (job) => (await enrollments.listEnrollments({ client: pool, workspaceId: f.workspaceId }))
+    .items.find(item => item.id === job.enrollmentId).nothingSent;
+  const taken = (id, status, message = null, uncertain = false) => pool.query(`UPDATE certificate_jobs SET status=$2,error_code=$3,error_message=$4,
+    claimed_by_agent_id=$5,attempt_count=1,needs_operator_reconciliation=$6 WHERE id=$1`,
+  [id, status, message && "AGENT_RESULT_" + status.toUpperCase(), message, f.agentId, uncertain]);
+  const makeCurrent = (job, id) => pool.query("UPDATE certificate_enrollments SET current_job_id=$2 WHERE id=$1", [job.enrollmentId, id]);
+
+  const refused = await requestStoreCertificate(f, true);
+  assert.equal(await nothingSent(refused), true, "waiting for the approver");
+  await rejectJob({ workspaceId: f.workspaceId, jobId: refused.id, approverUserId: f.actor, reason: "Wrong name" });
+  assert.equal(await nothingSent(refused), true, "refused by the approver");
+
+  const tried = await requestStoreCertificate(f, false);
+  assert.equal(await nothingSent(tried), true, "waiting for the agent");
+  for (const [status, message, uncertain] of [["claimed"], ["running"], ["failed", "lost the enrollment lock"],
+    ["blocked", "lease renew aborted: lease expired"], ["blocked"], ["blocked", DRY_RUN_REFUSAL, true], ["orphaned_unknown_effect", null, true]]) {
+    await taken(tried.id, status, message, uncertain);
+    assert.equal(await nothingSent(tried), false, `${status} ${message || ""}`);
+  }
+  await pool.query("UPDATE certificate_jobs SET status='pending',claimed_by_agent_id=NULL,needs_operator_reconciliation=FALSE WHERE id=$1", [tried.id]);
+  assert.equal(await nothingSent(tried), false, "queued again after an agent took it");
+
+  // An agent in dry run refuses before it makes a key. The retry counts too.
+  await taken(tried.id, "blocked", DRY_RUN_REFUSAL);
+  assert.equal(await nothingSent(tried), true, "refused in dry run");
+  const retry = await addAttempt(tried, "pending");
+  await makeCurrent(tried, retry);
+  assert.equal(await nothingSent(tried), true, "the retry waits for the agent");
+  await taken(retry, "failed", "lost the enrollment lock");
+  assert.equal(await nothingSent(tried), false, "the retry may have reached the CA");
+
+  // The recovery is a new job that no agent has taken yet.
+  await taken(tried.id, "orphaned_unknown_effect", null, true);
+  await makeCurrent(tried, tried.id);
+  const recovery = await enrollments.recoverOrphanedEnrollment({ client: pool, workspaceId: f.workspaceId, enrollmentId: tried.enrollmentId,
+    orphanedJobId: tried.id, acknowledgeUnknownEffect: true, reason: "Checked on the CA", actorUserId: f.actor, env: { CERTOPS_ENABLED: "true" }, audit: async () => {} });
+  assert.equal(recovery.created, true);
+  assert.equal(await nothingSent(tried), false, "the lost job may have reached the CA");
 });
 
 test("first store issuance remains tracking-only on proof replay until explicit renewal consent", async () => {

@@ -413,9 +413,9 @@ function enrollmentIsParked(enrollment) {
   return PARKED_ENROLLMENT_STATES.has(enrollment?.state);
 }
 
-/** The agent never reported how the attempt ended, so the state can be old. */
-function agentWasLost(enrollment) {
-  return enrollment?.jobStatus === 'orphaned_unknown_effect';
+/** Only the server can prove that no attempt reached the CA. */
+function caMayHaveRequest(enrollment) {
+  return enrollment?.nothingSent !== true;
 }
 
 function actionProps(busyKey, key, blocked) {
@@ -1039,8 +1039,8 @@ function EnrollmentRow({
           {enrollment.state === 'requested' ||
           enrollment.state === 'prepared' ? (
             <Notice>
-              {agentWasLost(enrollment)
-                ? 'The agent stopped during the attempt, so the CA may have this request. Check there before you cancel the enrollment.'
+              {caMayHaveRequest(enrollment)
+                ? 'Your CA may already have this request. Check there before you cancel the enrollment.'
                 : 'The CA has not accepted this request, so the 14-day limit has not started. Cancel the enrollment to take it off this list.'}
             </Notice>
           ) : null}
@@ -1572,9 +1572,9 @@ export default function CertOpsAdcs({
     try {
       await cancelEnrollment(workspaceId, enrollment.id);
       showSuccess(
-        agentWasLost(enrollment)
+        caMayHaveRequest(enrollment)
           ? 'Enrollment cancelled. Check on your CA that it did not issue a certificate for this request.'
-          : 'Enrollment cancelled. The CA was not contacted.'
+          : 'Enrollment cancelled.'
       );
       await reload();
     } catch (err) {

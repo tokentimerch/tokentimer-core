@@ -103,6 +103,17 @@ function endedBeforeSubmission({ enrollment, job }) {
   return job.status === "blocked" && job.mode === "real" && job.errorCode === "AGENT_RESULT_BLOCKED" && job.errorMessage === LOCAL_DRY_RUN_REFUSAL;
 }
 
+// Whether no attempt of this enrollment can have reached the CA: no agent took
+// one of its jobs, or each agent that did was still in dry run. Every job
+// counts, because a retry or a recovery replaces the current one. $4 is
+// LOCAL_DRY_RUN_REFUSAL.
+const NOTHING_SENT_SQL = `e.state = 'requested' AND e.request_id IS NULL AND e.operator_request_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM certificate_jobs tried
+    WHERE tried.workspace_id=e.workspace_id AND tried.enrollment_id=e.id
+      AND (tried.attempt_count > 0 OR tried.claimed_by_agent_id IS NOT NULL)
+      AND (tried.status='blocked' AND tried.mode='real' AND tried.error_code='AGENT_RESULT_BLOCKED'
+        AND tried.error_message=$4 AND tried.needs_operator_reconciliation IS NOT TRUE) IS NOT TRUE)`;
+
 // Only an initial, explicit local-policy rejection proves that AD CS was not
 // contacted. A generic refused state can also follow an uncertain submission.
 const SAFE_INITIAL_LOCAL_REFUSAL_SQL = `e.state = 'refused' AND e.last_error_code = 'ADCS_CA_CONFIG_UNSAFE'
@@ -1642,7 +1653,8 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
               e.certificate_id, e.updated_at, i.name AS issuer_name,
               i.revalidation_required, i.current_version, e.current_job_id,
               j.status AS job_status, j.error_code AS job_error_code,
-              left(j.error_message, 180) AS job_error_message
+              left(j.error_message, 180) AS job_error_message,
+              (${NOTHING_SENT_SQL}) AS nothing_sent
          FROM certificate_enrollments e
          JOIN certificate_issuers i
            ON i.workspace_id = e.workspace_id AND i.id = e.issuer_id
@@ -1651,7 +1663,7 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
         WHERE e.workspace_id = $1
         ORDER BY e.updated_at DESC, e.id ASC
         LIMIT $2 OFFSET $3`,
-      [workspaceId, pageSize, pageOffset],
+      [workspaceId, pageSize, pageOffset, LOCAL_DRY_RUN_REFUSAL],
     ),
     db.query(
       `SELECT count(*)::int AS n FROM certificate_enrollments WHERE workspace_id = $1`,
@@ -1681,6 +1693,8 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
         jobStatus: row.job_status || null,
         jobErrorCode: row.job_error_code || null,
         jobErrorMessage: row.job_error_message || null,
+        // Cancelling is safe without a look at the CA only when this is true.
+        nothingSent: row.nothing_sent === true,
         ...snapshot,
       };
     }),

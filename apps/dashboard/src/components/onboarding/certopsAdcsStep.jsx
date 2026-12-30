@@ -168,7 +168,7 @@ function storeIssuancePanel(stage, issuance) {
       return {
         status: 'warning',
         title: 'Check this request before you ask again',
-        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals and find it under AD CS issuers, in the Enrollments list. Finish it there, or cancel it once you have checked that your CA did not issue a certificate. Then come back here.`,
+        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals to see what you can do: the request is under AD CS issuers, in the Enrollments list. Before you cancel it, check that your CA did not issue a certificate. Then come back here.`,
       };
     case 'waiting':
       return {
@@ -204,10 +204,14 @@ function StoreIssuance({
   const stage = storeIssuanceStage(issuance);
   const panel = storeIssuancePanel(stage, issuance);
   const status = issuance?.jobStatus;
+  // Job approval holds the later attempts of a request too.
+  const needsApproval =
+    ['running', 'waiting', 'retrying'].includes(stage) &&
+    (status === 'pending_approval' || issuance?.awaitingApproval === true);
   return (
     <>
-      {status === 'pending_approval' && stage === 'running' ? (
-        <ApprovalWaitPanel job={{ status }} />
+      {needsApproval ? (
+        <ApprovalWaitPanel job={{ status: 'pending_approval' }} />
       ) : (
         <StatusPanel
           status={panel.status}

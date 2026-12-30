@@ -563,9 +563,13 @@ async function loadAdcsReality(
           claimedByAgentId: row.claimed_by_agent_id, needsOperatorReconciliation: row.needs_operator_reconciliation },
       }),
       // Later attempts run in jobs of their own, so jobStatus cannot tell this:
-      // with no attempt active or planned, only an operator can move it on.
-      stalled: !CLOSED_ENROLLMENT_STATES.has(row.enrollment_state) && row.next_poll_at == null &&
-        !ACTIVE_JOB_STATUSES.includes(row.latest_job_status),
+      // with no attempt active or planned, only an operator can move it on. The
+      // scheduler never replaces a lost attempt, even when a date is planned.
+      stalled: !CLOSED_ENROLLMENT_STATES.has(row.enrollment_state) &&
+        !ACTIVE_JOB_STATUSES.includes(row.latest_job_status) &&
+        (row.next_poll_at == null || row.latest_job_status === LOST_JOB_STATUS),
+      // Job approval holds the later attempts too, not only the first job.
+      awaitingApproval: row.latest_job_status === "pending_approval",
       served: null,
     };
   }
@@ -614,9 +618,9 @@ async function loadAdcsReality(
 // claims a due row (next_poll_at <= now) and clears next_poll_at, so a poll
 // date that stays in the past with no job running means nobody is scheduling.
 // A row waiting on the CA has a future poll date, and one waiting on a human
-// (an approved job, or an uncertain submission with no operator request id)
-// is skipped. The 2x poll interval and 5 minute floor absorb a worker that
-// starts fresh every minute (Helm) and a slow sweep.
+// (an approved job, a lost job, or an uncertain submission with no operator
+// request id) is skipped. The 2x poll interval and 5 minute floor absorb a
+// worker that starts fresh every minute (Helm) and a slow sweep.
 const ENROLLMENT_OVERDUE_MIN_SECONDS = 5 * 60;
 const ENROLLMENT_OVERDUE_SCAN_LIMIT = 200;
 const ACTIVE_JOB_STATUSES = [
@@ -626,6 +630,7 @@ const ACTIVE_JOB_STATUSES = [
   "claimed",
   "running",
 ];
+const LOST_JOB_STATUS = "orphaned_unknown_effect";
 
 function snapshotPollSeconds(bytes) {
   try {
@@ -658,7 +663,7 @@ async function loadOverdueEnrollments(
         AND (e.state <> 'submission_uncertain' OR e.operator_request_id IS NOT NULL)
       ORDER BY e.next_poll_at ASC
       LIMIT ${ENROLLMENT_OVERDUE_SCAN_LIMIT}`,
-    [workspaceId, [...CONTINUATION_STATES], floor, ACTIVE_JOB_STATUSES],
+    [workspaceId, [...CONTINUATION_STATES], floor, [...ACTIVE_JOB_STATUSES, LOST_JOB_STATUS]],
   );
   let count = 0;
   let oldest = null;
