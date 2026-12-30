@@ -88,6 +88,8 @@ async function findOpenEnrollment(db, workspaceId, certificateId) {
 // This refusal is emitted before the agent creates a key or submits to AD CS.
 // Other failures may have unknown effects and must never use this retry path.
 const LOCAL_DRY_RUN_REFUSAL = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
+// The agent refuses at the same point when none of its enrollment rules allows the request.
+const LOCAL_RULE_REFUSAL = "ADCS_CA_CONFIG_UNSAFE: Local enrollment rule refused before key generation and CA submission. [tt-adcs-no-key-no-submit-v1]";
 
 // Whether this first request ended before the agent prepared or sent anything:
 // an approver refused it before any claim, or the agent is still in dry run
@@ -104,15 +106,23 @@ function endedBeforeSubmission({ enrollment, job }) {
 }
 
 // Whether no attempt of this enrollment can have reached the CA: no agent took
-// one of its jobs, or each agent that did was still in dry run. Every job
-// counts, because a retry or a recovery replaces the current one. $4 is
-// LOCAL_DRY_RUN_REFUSAL.
-const NOTHING_SENT_SQL = `e.state = 'requested' AND e.request_id IS NULL AND e.operator_request_id IS NULL
+// one of its jobs, or each agent that did refused it before it made a key.
+// Every job counts, because a retry or a recovery replaces the current one.
+const NO_ATTEMPT_SENT_SQL = `e.request_id IS NULL AND e.operator_request_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM certificate_jobs tried
     WHERE tried.workspace_id=e.workspace_id AND tried.enrollment_id=e.id
       AND (tried.attempt_count > 0 OR tried.claimed_by_agent_id IS NOT NULL)
-      AND (tried.status='blocked' AND tried.mode='real' AND tried.error_code='AGENT_RESULT_BLOCKED'
-        AND tried.error_message=$4 AND tried.needs_operator_reconciliation IS NOT TRUE) IS NOT TRUE)`;
+      AND (tried.needs_operator_reconciliation IS NOT TRUE AND (
+        (tried.status='blocked' AND tried.mode='real' AND tried.error_code='AGENT_RESULT_BLOCKED'
+          AND tried.error_message='${LOCAL_DRY_RUN_REFUSAL}')
+        OR (tried.status='rejected' AND tried.error_code='issuer_not_allowlisted'
+          AND tried.error_message='${LOCAL_RULE_REFUSAL}'))) IS NOT TRUE)`;
+const NOTHING_SENT_SQL = `e.state = 'requested' AND ${NO_ATTEMPT_SENT_SQL}`;
+
+// A closed enrollment that certainly left no certificate: the CA denied it, or
+// it ended before anything was sent.
+const CLOSED_WITHOUT_CERTIFICATE_SQL = `(e.state = 'denied'
+  OR (e.state IN ('cancelled', 'refused') AND ${NO_ATTEMPT_SENT_SQL}))`;
 
 // Only an initial, explicit local-policy rejection proves that AD CS was not
 // contacted. A generic refused state can also follow an uncertain submission.
@@ -125,7 +135,7 @@ const SAFE_INITIAL_LOCAL_REFUSAL_SQL = `e.state = 'refused' AND e.last_error_cod
       AND local_job.operation='renew' AND local_job.status='rejected'
       AND local_job.needs_operator_reconciliation IS FALSE
       AND local_job.error_code='issuer_not_allowlisted'
-      AND local_job.error_message='ADCS_CA_CONFIG_UNSAFE: Local enrollment rule refused before key generation and CA submission. [tt-adcs-no-key-no-submit-v1]'
+      AND local_job.error_message='${LOCAL_RULE_REFUSAL}'
       AND local_job.result_metadata->>'rejectionReason'='issuer_not_allowlisted'
       AND local_job.result_metadata->'enrollmentResult'->>'state'='refused'
       AND local_job.result_metadata->'enrollmentResult'->>'errorCode'='ADCS_CA_CONFIG_UNSAFE')
@@ -1663,7 +1673,7 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
         WHERE e.workspace_id = $1
         ORDER BY e.updated_at DESC, e.id ASC
         LIMIT $2 OFFSET $3`,
-      [workspaceId, pageSize, pageOffset, LOCAL_DRY_RUN_REFUSAL],
+      [workspaceId, pageSize, pageOffset],
     ),
     db.query(
       `SELECT count(*)::int AS n FROM certificate_enrollments WHERE workspace_id = $1`,
@@ -1703,6 +1713,7 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
 }
 
 module.exports = {
+  CLOSED_WITHOUT_CERTIFICATE_SQL,
   OPEN_ENROLLMENT_STATES,
   findOpenEnrollment,
   isSafeInitialLocalRefusal,

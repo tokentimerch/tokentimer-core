@@ -7118,7 +7118,9 @@ paths:
                                   session began). At most 20, each certificate
                                   once. A `profile` entry exists as soon as the
                                   profile is attached, long before the first
-                                  enrollment.
+                                  enrollment. An enrollment that closed without
+                                  a certificate (denied by the CA, or stopped
+                                  before anything reached it) is left out.
                                 items:
                                   type: object
                                   properties:

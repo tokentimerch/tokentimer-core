@@ -260,6 +260,27 @@ it('resumes the same AD CS request after the account provider and guide are remo
   );
 });
 
+it('keeps a late answer out of a journey that started in the meantime', async () => {
+  let answer;
+  createJob.mockReset().mockReturnValue(
+    new Promise(resolve => {
+      answer = resolve;
+    })
+  );
+  const ctx = onboardingContext();
+  render(show(<AdcsStep ctx={ctx} />));
+  const dialog = await fillAndSend('Issue into Windows store');
+  await waitFor(() => expect(createJob).toHaveBeenCalled());
+  expect(ctx.session.progress.certops.adcsStoreRequest).toBeTruthy();
+
+  // The guide starts again for the same server and issuer, in another tab.
+  ctx.session.progress = onboardingContext().session.progress;
+  answer({ job: { id: 'job-1' } });
+  await dialog.findByText(/Issuance requested/);
+  await waitFor(() => expect(ctx.controller.update).toHaveBeenCalledTimes(2));
+  expect(ctx.session.progress).toEqual(onboardingContext().session.progress);
+});
+
 describe('the requested certificate in the setup guide', () => {
   const requested = {
     chosenAgentId: agent.id,
@@ -453,6 +474,16 @@ describe('asking for the certificate again', () => {
   beforeEach(() => {
     cancelEnrollment.mockReset().mockResolvedValue({});
     createJob.mockReset().mockResolvedValue({ job: { id: 'job-10' } });
+  });
+
+  it.each([
+    ['chosen', true],
+    ['created', false],
+  ])('keeps saying that the issuer was %s', (word, existing) => {
+    guide(denied, { existing });
+    expect(
+      screen.getByText(`Issuer ${word} and CA certificate pinned`)
+    ).toBeInTheDocument();
   });
 
   it('opens a new request once the CA has denied the first one', async () => {

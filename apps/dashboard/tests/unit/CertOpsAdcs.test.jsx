@@ -1273,6 +1273,36 @@ describe('CertOpsAdcs', () => {
     }
   }, 20000);
 
+  it('waits for a slow answer before it reads again', async () => {
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    try {
+      await runCheck();
+      await screen.findByTestId('live-job');
+      const tick = () =>
+        intervals.mock.calls
+          .filter(call => call[1] === 3000)
+          .at(-1)[0]();
+      let answer;
+      getJobMock.mockReset().mockReturnValue(
+        new Promise(resolve => {
+          answer = resolve;
+        })
+      );
+      await act(async () => {
+        tick();
+      });
+      await act(async () => {
+        tick();
+      });
+      expect(getJobMock).toHaveBeenCalledTimes(1);
+      await act(async () => answer({ job: { status: 'running' } }));
+      await act(async () => tick());
+      expect(getJobMock).toHaveBeenCalledTimes(2);
+    } finally {
+      intervals.mockRestore();
+    }
+  }, 20000);
+
   it('says why the agent refused a check instead of waiting for a verdict', async () => {
     getJobMock.mockResolvedValue({
       job: { status: 'rejected', errorCode: 'issuer_not_allowlisted' },

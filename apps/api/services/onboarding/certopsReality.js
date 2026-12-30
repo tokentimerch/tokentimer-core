@@ -10,7 +10,7 @@ const { listAgents } = require("../certops/agentRegistry");
 const { consumerMatrix } = require("../certops/materialDistribution");
 const { hasFreshCapability } = require("../certops/agentJobEligibility");
 const { qualifiesAdcsPreflight, ADCS_PREFLIGHT_MAX_AGE_MS } = require("../certops/adcsPreflightGate");
-const { endedBeforeSubmission } = require("../certops/certificateEnrollments");
+const { CLOSED_WITHOUT_CERTIFICATE_SQL, endedBeforeSubmission } = require("../certops/certificateEnrollments");
 const {
   CONTINUATION_STATES,
   DEFAULT_POLL_INTERVAL_SECONDS,
@@ -322,7 +322,8 @@ const MAX_SESSION_CERTIFICATES = 20;
  * chosen issuer's profiles when the operator reuses an issuer, else profiles
  * created since the session began). The last kind exists long before the
  * first enrollment. tokenId is null until the certificate has an inventory
- * token, and only tokens that still exist are returned.
+ * token, and only tokens that still exist are returned. A request that closed
+ * without a certificate is left out: the guide would wait for its token.
  */
 async function loadSessionCertificates(
   pool,
@@ -353,6 +354,7 @@ async function loadSessionCertificates(
           AND ($3::uuid IS NULL OR e.issuer_id = $3::uuid)
           AND ($4::uuid IS NULL OR e.agent_id = $4::uuid)
           AND mc.status NOT IN ('decommissioned')
+          AND NOT (mc.token_id IS NULL AND ${CLOSED_WITHOUT_CERTIFICATE_SQL})
         ORDER BY e.created_at DESC
         LIMIT ${MAX_SESSION_CERTIFICATES}`,
       [workspaceId, since, issuerId, selectedAgent],

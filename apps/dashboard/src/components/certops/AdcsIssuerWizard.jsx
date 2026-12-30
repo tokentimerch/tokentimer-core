@@ -211,8 +211,12 @@ export default function AdcsIssuerWizard({
   useEffect(() => {
     if (!isOpen || !waiting || !issuer?.id) return undefined;
     let cancelled = false;
+    let reading = false;
     let attempts = 0;
     const timer = setInterval(async () => {
+      // A slow answer must not arrive after a newer one.
+      if (reading) return;
+      reading = true;
       try {
         const current = await findListedIssuer(
           listIssuers,
@@ -276,6 +280,8 @@ export default function AdcsIssuerWizard({
             errorText(err, 'Could not refresh the preflight verdict.')
           );
         }
+      } finally {
+        reading = false;
       }
     }, 3000);
     return () => {

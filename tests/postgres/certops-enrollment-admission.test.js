@@ -734,6 +734,69 @@ test("the enrollment list says when the CA may already have a request", async ()
   assert.equal(await nothingSent(tried), false, "the lost job may have reached the CA");
 });
 
+test("the setup guide does not wait for a request that closed without a certificate", async () => {
+  const f = await fixture();
+  const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
+  const { loadSessionCertificates } = require("../../apps/api/services/onboarding/certopsReality");
+  const since = (await pool.query("SELECT clock_timestamp() AS now")).rows[0].now;
+  const listed = async (certificateId) => (await loadSessionCertificates(pool, f.workspaceId, { since, adcsIssuerId: f.issuerId, agentId: f.agentId }))
+    .some(item => item.certificateId === certificateId && item.source === "enrollment");
+  const cancel = (job) => enrollments.cancelEnrollment({ workspaceId: f.workspaceId, enrollmentId: job.enrollmentId, actorUserId: f.actor });
+  // The agent's answer to the first job, and the state it leaves behind.
+  const answer = async (job, status, code, message, result) => {
+    await pool.query(`UPDATE certificate_jobs SET status=$2,error_code=$3,error_message=$4,claimed_by_agent_id=$5,attempt_count=1,
+      completed_at=NOW() WHERE id=$1`, [job.id, status, code, message, f.agentId]);
+    if (result) await enrollments.recordEnrollmentResult(pool, { workspaceId: f.workspaceId, job: { enrollment_id: job.enrollmentId },
+      enrollmentResult: { enrollmentId: job.enrollmentId, attempt: 1, ...result } });
+  };
+
+  const refused = await requestStoreCertificate(f, true);
+  assert.equal(await listed(refused.subjectId), true, "waiting for the approver");
+  await rejectJob({ workspaceId: f.workspaceId, jobId: refused.id, approverUserId: f.actor, reason: "Wrong name" });
+  assert.equal(await listed(refused.subjectId), true, "refused, but still open");
+  await cancel(refused);
+  assert.equal(await listed(refused.subjectId), false, "closed before an agent took it");
+
+  const blocked = await requestStoreCertificate(f, false);
+  await answer(blocked, "blocked", "AGENT_RESULT_BLOCKED", DRY_RUN_REFUSAL);
+  assert.equal(await listed(blocked.subjectId), true, "stopped in dry run, but still open");
+  await cancel(blocked);
+  assert.equal(await listed(blocked.subjectId), false, "closed after the dry-run refusal");
+
+  const refusal = { state: "refused", errorCode: "ADCS_CA_CONFIG_UNSAFE" };
+  const noRule = await requestStoreCertificate(f, false);
+  await answer(noRule, "rejected", "issuer_not_allowlisted",
+    "ADCS_CA_CONFIG_UNSAFE: Local enrollment rule refused before key generation and CA submission. [tt-adcs-no-key-no-submit-v1]", refusal);
+  assert.equal(await listed(noRule.subjectId), false, "the agent has no rule for it");
+  const unproven = await requestStoreCertificate(f, false);
+  await answer(unproven, "rejected", "issuer_not_allowlisted", "ADCS_CA_CONFIG_UNSAFE: The template changed", refusal);
+  assert.equal(await listed(unproven.subjectId), true, "refused without that proof");
+
+  const denied = await requestStoreCertificate(f, false);
+  await answer(denied, "failed", "AGENT_RESULT_FAILED", "CA denied the request", { state: "denied", caHresult: "0x80094012" });
+  assert.equal(await listed(denied.subjectId), false, "denied by the CA");
+
+  // The CA may have issued this one, so the guide still says that a record is missing.
+  const lost = await requestStoreCertificate(f, false);
+  await answer(lost, "blocked", "AGENT_RESULT_BLOCKED", "lease renew aborted: lease expired");
+  await cancel(lost);
+  assert.equal(await listed(lost.subjectId), true, "cancelled after an agent may have sent it");
+
+  const installed = await requestStoreCertificate(f, false);
+  await pool.query("UPDATE certificate_enrollments SET state='installed' WHERE id=$1", [installed.enrollmentId]);
+  assert.equal(await listed(installed.subjectId), true, "installed, its record follows");
+
+  // A certificate that is already in the inventory stays listed when its renewal is denied.
+  const known = await fixture();
+  const token = (await pool.query("INSERT INTO tokens(workspace_id,user_id,name,expiration,type,category) VALUES($1,$2,'app.example.com',NOW()+interval '10 days','ssl_cert','cert') RETURNING id",
+    [known.workspaceId, known.actor])).rows[0].id;
+  await pool.query("UPDATE managed_certificates SET token_id=$2,profile_id=NULL WHERE id=$1", [known.certificate.id, token]);
+  const renewal = await manual(known);
+  await pool.query("UPDATE certificate_enrollments SET state='denied' WHERE id=$1", [renewal.enrollmentId]);
+  assert.deepEqual(await loadSessionCertificates(pool, known.workspaceId, { since }),
+    [{ certificateId: known.certificate.id, tokenId: token, source: "enrollment" }]);
+});
+
 test("first store issuance remains tracking-only on proof replay until explicit renewal consent", async () => {
   const f = await fixture();
   // The common fixture has an unrelated due automatic certificate.

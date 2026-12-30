@@ -136,8 +136,62 @@ describe('JobActivity', () => {
     api.getJob.mockRejectedValue(new Error('network down'));
     wrap(<JobActivity workspaceId='ws' jobId='j1' />);
     expect(await screen.findByTestId('job-activity-error')).toHaveTextContent(
-      /network down/
+      /network down The timeline is read again in a few seconds/
     );
+  });
+
+  it.each([403, 404])('stops reading after a %i answer', async status => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.getJob.mockRejectedValue(
+      Object.assign(new Error('refused'), {
+        response: { status, data: { error: 'Job not found.' } },
+      })
+    );
+    wrap(<JobActivity workspaceId='ws' jobId='j1' />);
+    const error = await screen.findByTestId('job-activity-error');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(api.getJob).toHaveBeenCalledTimes(1);
+    expect(error).toHaveTextContent('Job not found.');
+    expect(error).not.toHaveTextContent('read again');
+  });
+
+  it('reads on once the job can be read again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = knownStatus => (
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <JobActivity workspaceId='ws' jobId='j1' knownStatus={knownStatus} />
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    const running = { job: { ...doneJob, status: 'running' } };
+    api.getJob
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('refused'), {
+          response: { status: 403, data: { error: 'No access.' } },
+        })
+      )
+      .mockResolvedValueOnce(running)
+      .mockResolvedValue({ job: doneJob });
+    const { rerender } = render(view('running'));
+    await screen.findByText(/Running on the agent/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(screen.getByTestId('job-activity-error')).toBeVisible();
+    // The caller sees the end first, so the job is read at once.
+    rerender(view('succeeded'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByTestId('job-activity-error')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(screen.getByText('Finished: Succeeded')).toBeVisible();
   });
 
   it('keeps polling a running job and stops once it is final', async () => {

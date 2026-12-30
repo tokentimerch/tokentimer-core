@@ -396,6 +396,10 @@ export default function AdcsStep({ ctx }) {
     ),
   });
   const reusable = reusableIssuers(certops?.adcs);
+  // A request saves its issuer as the chosen one, also one made in this guide.
+  const issuerMadeHere = (certops?.adcs?.issuers || []).some(
+    i => i.id === chosenIssuerId && !issuerExistedBefore(i)
+  );
   const [reuseTicked, setReuseTicked] = useState(Boolean(chosenIssuerId));
   const [choiceError, setChoiceError] = useState('');
   const state = adcsIssuerState(adcs);
@@ -642,7 +646,7 @@ export default function AdcsStep({ ctx }) {
           n={2}
           done={status.issuer}
           label={
-            chosenIssuerId
+            chosenIssuerId && !issuerMadeHere
               ? 'Issuer chosen and CA certificate pinned'
               : 'Issuer created and CA certificate pinned'
           }
