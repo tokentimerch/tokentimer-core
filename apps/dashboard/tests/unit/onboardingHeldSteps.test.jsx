@@ -481,6 +481,38 @@ describe('a step that finishes by itself stays open until Continue', () => {
     expect(await screen.findByTestId('stub-recipients')).toBeVisible();
   });
 
+  it('moves on with the single click that confirms an existing issuer', async () => {
+    seed(
+      'certops_adcs',
+      {
+        objective: 'adcs',
+        infrastructure: 'windows',
+        configReviewed: true,
+        chosenIssuerId: 'issuer-iis',
+      },
+      {
+        agents: { live: 1, items: [realAgent('win32')] },
+        adcs: {
+          issuers: [
+            {
+              id: 'issuer-iis',
+              confirmed: true,
+              safe: true,
+              profileCount: 1,
+              checkedAfterPin: true,
+            },
+          ],
+          profiles: 1,
+        },
+      }
+    );
+    mount();
+    await screen.findByTestId('stub-certops_adcs');
+    fireEvent.click(screen.getByText('Confirm issuer certops_adcs'));
+    expect(await screen.findByTestId('stub-recipients')).toBeVisible();
+    expect(continueBar()).toBeNull();
+  });
+
   it('keeps the consumer step open when a rollout is verified', async () => {
     const material = materialContext();
     const profile = commandProfileFor('vault', 'linux');

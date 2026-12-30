@@ -384,7 +384,8 @@ describe('Connect your Microsoft CA with an issuer from before', () => {
   });
 
   it('lists the old issuer only after the box is ticked, then asks Continue to confirm it', async () => {
-    const ctx = ctxFor([old()]);
+    const release = vi.fn();
+    const ctx = ctxFor([old()], {}, { release });
     const { rerender } = show(ctx);
     fireEvent.click(
       screen.getByRole('checkbox', {
@@ -412,7 +413,10 @@ describe('Connect your Microsoft CA with an issuer from before', () => {
     );
     const next = screen.getByTestId('adcs-use-issuer');
     expect(next).toBeEnabled();
+    expect(release).not.toHaveBeenCalled();
     fireEvent.click(next);
+    // Without it the page would ask for a second Continue.
+    expect(release).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(
         scopeCertops(ctx.session.progress.certops, 'adcs').chosenIssuerConfirmed

@@ -1,7 +1,8 @@
 import { createElement as h } from 'react';
 
 // Stands in for a step that waits for outside work: a Poll button re-reads the
-// summary, and Switch platform changes the saved platform.
+// summary, Switch platform changes the saved platform, and Confirm issuer is the
+// step's own Continue, which releases the step before it saves.
 export function stubOf(id) {
   const switchPlatform = ctx => async () => {
     await ctx.controller.update(s => ({
@@ -11,6 +12,19 @@ export function stubOf(id) {
           ...s.progress.certops,
           infrastructure: 'kubernetes',
           clusterId: 'c1',
+        },
+      },
+    }));
+    await ctx.refresh();
+  };
+  const confirmIssuer = ctx => async () => {
+    ctx.release?.();
+    await ctx.controller.update(s => ({
+      progress: {
+        ...s.progress,
+        certops: {
+          ...s.progress.certops,
+          chosenIssuerConfirmed: s.progress.certops.chosenIssuerId,
         },
       },
     }));
@@ -29,6 +43,11 @@ export function stubOf(id) {
         'button',
         { type: 'button', onClick: switchPlatform(ctx) },
         `Switch platform ${id}`
+      ),
+      h(
+        'button',
+        { type: 'button', onClick: confirmIssuer(ctx) },
+        `Confirm issuer ${id}`
       )
     );
   };

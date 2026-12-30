@@ -320,39 +320,40 @@ function WindowsConsumerEvidence({ ctx, groupId, enabled, storeOnly = false }) {
     <VStack align='stretch' spacing={3}>
       {state.error && <StatusPanel status='error'>{state.error}</StatusPanel>}
       {state.rows.map(row => (
-        <StatusPanel
-          key={row.binding_id}
-          status={
-            row.stale ||
-            ['failed', 'orphaned_unknown_effect'].includes(
-              row.latest_deployment?.stage
-            )
-              ? 'warning'
-              : row.converged === true
-                ? 'success'
-                : 'info'
-          }
-          title={`${storeOnly ? 'Windows store' : 'IIS consumer'}: ${serverName(row)}`}
-        >
-          <Text fontSize='sm'>
-            {row.stale
-              ? 'Evidence is stale'
-              : row.converged === true
-                ? 'Backend reports current convergence'
-                : verificationStages[row.latest_deployment?.stage] ||
-                  'Waiting for deployment evidence'}
-            . Profile revision {row.profile_revision}, authorization revision{' '}
-            {row.authorization_revision}.
-          </Text>
-          {row.latest_deployment?.failureCode && (
-            <Text fontSize='sm'>
-              {/^(material_[a-z_]+|CERTOPS_[A-Z_]+)$/.test(
-                row.latest_deployment.failureCode
+        <VStack key={row.binding_id} align='stretch' spacing={3}>
+          <StatusPanel
+            status={
+              row.stale ||
+              ['failed', 'orphaned_unknown_effect'].includes(
+                row.latest_deployment?.stage
               )
-                ? row.latest_deployment.failureCode
-                : 'Review the deployment job for its safe diagnostic code.'}
+                ? 'warning'
+                : row.converged === true
+                  ? 'success'
+                  : 'info'
+            }
+            title={`${storeOnly ? 'Windows store' : 'IIS consumer'}: ${serverName(row)}`}
+          >
+            <Text fontSize='sm'>
+              {row.stale
+                ? 'Evidence is stale'
+                : row.converged === true
+                  ? 'Backend reports current convergence'
+                  : verificationStages[row.latest_deployment?.stage] ||
+                    'Waiting for deployment evidence'}
+              . Profile revision {row.profile_revision}, authorization revision{' '}
+              {row.authorization_revision}.
             </Text>
-          )}
+            {row.latest_deployment?.failureCode && (
+              <Text fontSize='sm'>
+                {/^(material_[a-z_]+|CERTOPS_[A-Z_]+)$/.test(
+                  row.latest_deployment.failureCode
+                )
+                  ? row.latest_deployment.failureCode
+                  : 'Review the deployment job for its safe diagnostic code.'}
+              </Text>
+            )}
+          </StatusPanel>
           {row.latest_deployment?.jobId && (
             <JobActivity
               workspaceId={ctx.workspaceId}
@@ -364,7 +365,7 @@ function WindowsConsumerEvidence({ ctx, groupId, enabled, storeOnly = false }) {
               }
             />
           )}
-        </StatusPanel>
+        </VStack>
       ))}
       <Text fontSize='sm'>
         Use the deployment job in Certificate Management to retry after local
