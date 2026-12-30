@@ -626,7 +626,7 @@
     {
       "id": "9dd82ec990cd4e0a09af",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 298,
+      "line": 299,
       "name": "POSIX hook executes non-executable archive bytes with spaces and quotes in the path",
       "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -635,7 +635,7 @@
     {
       "id": "cc33ada98dd841a0d39e",
       "file": "packages/agent/src/acme/acme.test.js",
-      "line": 809,
+      "line": 843,
       "name": "acme.sh wrapper uses the explicit runtime and never falls back to PATH",
       "reason": "prerequisite",
       "environment": "linux-filesystem",
@@ -644,7 +644,7 @@
     {
       "id": "871919488280c2129740",
       "file": "packages/agent/src/acme/command.test.js",
-      "line": 61,
+      "line": 76,
       "name": "a POSIX client killed from outside explains itself, unlike one the agent stopped",
       "kind": "test(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -967,7 +967,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4591,
+      "line": 4592,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",

@@ -23,11 +23,15 @@ jobs arrives as `policy.checked` items; execution steps report
   For shared certificates in the Windows Certificate Store without IIS,
   follow [Recover a consumer](../../wildcard-vault-operations.md#recover-a-consumer).
 
-  For Windows ACME store jobs, open the job details and choose **Recover on
-  original agent** after entering a reason and acknowledging uncertainty.
+  For Windows ACME store jobs, a failure before the order, such as an
+  unreachable CA or a refused account, ends as **Failed**. Fix the cause and
+  renew again. An uncertain order blocks later renewals of that certificate with
+  `CERTOPS_ACME_STORE_ORDER_UNCERTAIN`. Open the job details and choose **Recover
+  on original agent** after entering a reason and acknowledging uncertainty.
   Keep that agent and its protected state in place. If the continuation verifies
   the installation, **Jobs** shows the original job as **Reconciled** and its
-  details identify the resolving job.
+  details identify the resolving job. If the agent confirms that no order was
+  placed, the original job is also **Reconciled**: start a new renewal yourself.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
   If **Recover on original agent** is unavailable, preserve the agent journal,

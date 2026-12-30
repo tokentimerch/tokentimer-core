@@ -139,6 +139,7 @@ const {
   prepareAccount,
 } = require("./acme-sh-account");
 const { classifyCertbotHttp01Failure } = require("./http01-webroot");
+const { provesNoOrder } = require("./order-proof");
 
 /**
  * Mirrors the policy module's SHELL_METACHARACTER_PATTERN (duplicated, not
@@ -186,6 +187,7 @@ const RUN_RENEWAL_ALLOWED_KEYS = Object.freeze([
   "eabHmacKey",
   "certbotAccountId",
   "challengeArgs",
+  "onClientStart",
 ]);
 
 /**
@@ -710,11 +712,14 @@ function createAcmeAdapter({
    *   replace the default DNS-01 hooks. Certbot only.
    * @param {boolean} [options.dryRun] map to --dry-run (certbot) / --test
    *   (acme.sh) so no real certificate is issued.
+   * @param {() => void} [options.onClientStart] called just before the client
+   *   starts: an error thrown before that call proves that no order exists.
    * @returns {Promise<
    *   { renewed: boolean, exitCode: number|null, stdoutExcerpt: string, stderrExcerpt: string, argvUsed: string[],
    *     certificatePaths: { leafPath: string, chainPath: string, fullchainPath: string },
    *     challengeFailure?: { code: string, detail: string },
-   *     accountFailure?: { code: string, detail: string }, clientStarted?: false }
+   *     accountFailure?: { code: string, detail: string }, clientStarted?: false,
+   *     noOrderPlaced?: true }
    *   | { allowed: false, rejectionReason: string, detail: string }
    * >}
    */
@@ -746,6 +751,7 @@ function createAcmeAdapter({
       eabHmacKey,
       certbotAccountId,
       challengeArgs,
+      onClientStart = () => {},
     } = options;
 
     // (1) Programmer-error validation: fail loudly before any policy call
@@ -883,6 +889,7 @@ function createAcmeAdapter({
         renewed: false,
         exitCode: null,
         clientStarted: false,
+        noOrderPlaced: true,
         stdoutExcerpt: "",
         stderrExcerpt: "",
         argvUsed,
@@ -900,13 +907,14 @@ function createAcmeAdapter({
     env.CERTOPS_DNS_HOOK = resolvedDnsHookPath;
     // The acme.sh wrapper must use this agent runtime, never an unrelated PATH Node.
     env.CERTOPS_NODE_EXEC_PATH = nodeExecPath;
-    const { acmeShHome } = resolveAcmeStatePaths(stateDir);
+    const { acmeShHome, certbotLogsDir } = resolveAcmeStatePaths(stateDir);
     env.LE_CONFIG_HOME = acmeShHome;
     if (usesAcmeShAccount) {
       Object.assign(env, prepareAccount({ home: acmeShHome, caEndpoint, eabKid, eabHmacKey }));
     }
 
-    const { exitCode, stdout, stderr } = await execWithoutShell(
+    onClientStart();
+    const { exitCode, stdout, stderr, neverStarted } = await execWithoutShell(
       execFileImpl,
       argvUsed,
       timeoutMs,
@@ -924,6 +932,8 @@ function createAcmeAdapter({
       usesAcmeShAccount && exitCode !== 0
         ? explainRegistrationFailure(`${stdout}\n${stderr}`, (text) => boundAndRedactExcerpt(text, secrets))
         : null;
+    const noOrderPlaced = neverStarted ||
+      provesNoOrder({ kind, exitCode, output: `${stdout}\n${stderr}`, caEndpoint, csrPath, certbotLogsDir });
 
     // (5) Result. argvUsed is included for evidence: DNS credentials never
     // appear; EAB hmac is redacted. Account keys live under stateDir only.
@@ -938,6 +948,7 @@ function createAcmeAdapter({
       certificatePaths,
       ...(challengeFailure ? { challengeFailure } : {}),
       ...(accountFailure ? { accountFailure } : {}),
+      ...(noOrderPlaced ? { noOrderPlaced } : {}),
     };
   }
 

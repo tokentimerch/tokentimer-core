@@ -35,6 +35,7 @@ const {
   shouldPollForJobs,
   adoptSigningKeyRotation,
   executeJob,
+  executeWindowsIisRenewJob,
   executeDeployJob,
   runDeployReloadVerifyForTargets,
   renewJobLeaseOrAbort,
@@ -4836,6 +4837,9 @@ describe("windows-iis renew job (os-store-managed)", () => {
       } else if (file === "certutil.exe" && args[0] === "-csp" && args[2] === "-delkey") {
         // removeAbandonedKeyContainer's cleanup call after an ACME failure.
         stdout = "CertUtil: -delkey command completed successfully.\n";
+      } else if (file === "certutil.exe" && args[0] === "-csp" && args[2] === "-key") {
+        // A store enrollment lists the keys before it creates or deletes its own.
+        stdout = `${calls.map((call) => call.generatedContainer || "").join("\n")}\nCertUtil: -key command completed successfully.\n`;
       } else {
         error = new Error(`unexpected windows exec call: ${file} ${args.join(" ")}`);
       }
@@ -4924,6 +4928,59 @@ describe("windows-iis renew job (os-store-managed)", () => {
     });
     return { outcome, client, windowsExecFileImpl };
   }
+
+  // A target in the store only, as the control plane dispatches it.
+  async function runStoreRenew({ stderr }) {
+    const storeJobId = "11111111-2222-4333-8444-555555555555";
+    const target = { type: "windows-cert-store", reference: "iis.example.com", store: "My" };
+    const job = { ...makeJob(), jobId: storeJobId, agentId: "agent-one", issuerKind: "acme", target,
+      acmeKind: "acme.sh", sans: ["iis.example.com"], keyAlgorithm: "rsa", keySize: 2048 };
+    const request = Buffer.from(JSON.stringify({ version: 1, workspaceId: job.workspaceId, certificateId: job.certificateId,
+      agentId: "66666666-7777-4888-8999-aaaaaaaaaaaa", agentPublicId: job.agentId, jobId: storeJobId, target,
+      dnsNames: job.sans, caEndpoint: CA_ENDPOINT, commandRef: job.commandRef, keyAlgorithm: "rsa-2048", acmeKind: job.acmeKind,
+      preferredChain: null, eabAccountRef: null, issuanceMode: "renew", predecessorFingerprintSha256: "ab".repeat(32) }));
+    job.acmeStoreEnrollment = { enrollmentId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", originalJobId: storeJobId,
+      requestB64: request.toString("base64"), requestSha256: crypto.createHash("sha256").update(request).digest("hex") };
+    const client = createRecordingClient(), receiptClient = createRecordingClient();
+    const windowsExecFileImpl = makeWindowsExecStub();
+    const mutations = [];
+    const outcome = await executeWindowsIisRenewJob({
+      job, jobId: storeJobId, policyEngine: permissiveEngine(), client, receiptClient, log: silentLog,
+      executionContext: makeExecutionContext({ windowsExecFileImpl, windowsConnectImpl: makeConnectStub(),
+        acmeExecFileImpl: (_file, _args, _options, callback) =>
+          callback(Object.assign(new Error("Command failed"), { code: 1 }), `Using CA: ${CA_ENDPOINT}\n`, stderr) }),
+      leaseOpts: { leaseClient: client, jobId: storeJobId, claimId: job.claimId },
+      onBeforeMutation: (stage) => mutations.push(stage),
+      journalCtx: { stateDir: stateDir(), jobId: storeJobId, attemptId: "attempt-1", claimId: job.claimId },
+    });
+    const containerName = windowsExecFileImpl.calls.find((call) => call.generatedContainer).generatedContainer;
+    const facts = ({ calls }) => calls.reportEvidence.flatMap((body) => body.evidenceItems)
+      .map((item) => Object.fromEntries(item.metadata.map(({ name, value }) => [name, value])));
+    return { outcome, mutations, containerName, evidence: facts(client), receipts: facts(receiptClient).map(({ state }) => state),
+      deletedKeys: windowsExecFileImpl.calls.filter((call) => call.args.includes("-delkey")).map((call) => call.args.at(-1)),
+      keyRecord: require("./windows-cert-store").readIssuedContainerRecord({ stateDir: stateDir(), containerName }) };
+  }
+
+  it("ends a store renewal as an ordinary failure and deletes its key when no order was placed", async () => {
+    const run = await runStoreRenew({ stderr: "Account registration error: {" });
+    assert.equal(run.outcome.status, "failed");
+    assert.equal(run.outcome.keyRotated, null);
+    assert.match(run.outcome.errorMessage, /exit code 1: Account registration error/);
+    assert.deepEqual(run.mutations, ["keygen", "acme"]);
+    assert.deepEqual(run.receipts, ["prepared", "submitting", "cancelled_no_effect"]);
+    assert.deepEqual(run.evidence.map(({ step, exitCode }) => [step, exitCode]), [["acme", 1]]);
+    assert.deepEqual(run.deletedKeys, [run.containerName]);
+    assert.equal(run.keyRecord, null);
+  });
+
+  it("keeps the key of a store renewal for reconciliation when an order may exist", async () => {
+    const run = await runStoreRenew({ stderr: "Error adding TXT record" });
+    assert.equal(run.outcome.status, "orphaned_unknown_effect");
+    assert.match(run.outcome.errorMessage, /Error adding TXT record.*needsOperatorReconciliation=true/);
+    assert.deepEqual(run.receipts, ["prepared", "submitting", "uncertain"]);
+    assert.deepEqual(run.deletedKeys, []);
+    assert.equal(run.keyRecord.containerName, run.containerName);
+  });
 
   for (const mode of ["real", "dry_run"]) {
     it(`refuses explicit CNG key reuse in signed ${mode} jobs before native or CA calls`, async () => {

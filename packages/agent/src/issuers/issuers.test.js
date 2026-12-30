@@ -265,6 +265,7 @@ describe("createAcmeIssuer", () => {
     assert.equal(metadataValue(failed, "step"), "acme");
     assert.equal(metadataValue(failed, "exitCode"), 1);
     assert.equal(metadataValue(failed, "stderrExcerpt"), "order failed");
+    assert.equal("noOrderPlaced" in issuance, false);
     assert.deepEqual(scratchLeftovers(), []);
   });
 
@@ -314,6 +315,7 @@ describe("createAcmeIssuer", () => {
 
     assert.deepEqual(assertIssuanceOutcome(issuance), {
       outcome: "refused",
+      noOrderPlaced: true,
       rejectionReason: "ca_endpoint_not_allowlisted",
       detail: "CA endpoint is not present in the agent-local CA endpoint allowlist.",
     });
@@ -345,9 +347,24 @@ describe("createAcmeIssuer", () => {
 
     await assert.rejects(
       issuer.submit({ csrPem: CSR_PEM, domains: DOMAINS }),
-      /policy engine unavailable/,
+      { message: "policy engine unavailable", noOrderPlaced: true },
     );
     assert.deepEqual(scratchLeftovers(), []);
+  });
+
+  it("gives no proof about the order when an error follows the start of the client", async () => {
+    const issuer = makeIssuer({
+      execFileImpl: makeCertbotStub(),
+      info: (message) => {
+        if (message.includes("succeeded")) throw new Error("log is unavailable");
+      },
+    });
+
+    await assert.rejects(issuer.submit({ csrPem: CSR_PEM, domains: DOMAINS }), (error) => {
+      assert.equal(error.message, "log is unavailable");
+      assert.equal("noOrderPlaced" in error, false);
+      return true;
+    });
   });
 
   it("logs the order start and its success", async () => {

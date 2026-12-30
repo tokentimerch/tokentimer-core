@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const {
@@ -705,6 +706,39 @@ test("nonzero exit => renewed: false with exit code and excerpts", async () => {
   assert.equal(result.stdoutExcerpt, "Attempting renewal...");
   assert.equal(result.stderrExcerpt, "Some challenges have failed.");
   assert.ok(Array.isArray(result.argvUsed));
+});
+
+test("a failed run says when its client certainly placed no order", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "certops-acme-no-order-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const { certbotLogsDir } = resolveAcmeStatePaths(stateDir);
+  fs.mkdirSync(certbotLogsDir, { recursive: true });
+  const certbotStoppedIn = (step) => fs.writeFileSync(
+    path.join(certbotLogsDir, "letsencrypt.log"),
+    `:certbot._internal.main:Arguments: ['--csr', '${CSR_PATH}']\n:certbot._internal.log:Exiting abnormally:\n  File "main.py", line 1, in ${step}\n`,
+  );
+  const acmeShStoppedAt = (stderr) => ({ error: Object.assign(new Error("Command failed"), { code: 1 }), stdout: `Using CA: ${CA_ENDPOINT}\n`, stderr });
+  const run = (adapter, output) => adapter(makeExecStub(output)).runRenewal(baseRenewalInputs({ stateDir }));
+
+  assert.equal((await run(acmeShAdapter, acmeShStoppedAt("Account registration error: {"))).noOrderPlaced, true);
+  assert.equal("noOrderPlaced" in (await run(acmeShAdapter, acmeShStoppedAt("Error adding TXT record"))), false);
+  certbotStoppedIn("_init_le_client");
+  assert.equal((await run(certbotAdapter, acmeShStoppedAt(""))).noOrderPlaced, true);
+  assert.equal("noOrderPlaced" in (await run(certbotAdapter, {})), false);
+  certbotStoppedIn("_csr_get_and_save_cert");
+  assert.equal("noOrderPlaced" in (await run(certbotAdapter, acmeShStoppedAt(""))), false);
+});
+
+test("onClientStart runs once, just before the client, and only when the client starts", async () => {
+  const exec = makeExecStub();
+  const started = [];
+  const inputs = { onClientStart: () => started.push(exec.calls.length) };
+  await certbotAdapter(exec).runRenewal(baseRenewalInputs({ ...inputs, checkCaEndpoint: () => ({ allowed: false, rejectionReason: "ca-not-allowlisted", detail: "no" }) }));
+  await assert.rejects(certbotAdapter(exec).runRenewal(baseRenewalInputs({ ...inputs, domains: [] })));
+  assert.deepEqual(started, []);
+  await certbotAdapter(exec).runRenewal(baseRenewalInputs(inputs));
+  assert.deepEqual(started, [0]);
+  assert.equal(exec.calls.length, 1);
 });
 
 test("timeout/kill (no numeric exit code) => renewed: false with exitCode null", async () => {

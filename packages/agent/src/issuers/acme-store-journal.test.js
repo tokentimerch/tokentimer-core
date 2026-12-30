@@ -114,24 +114,6 @@ test("orchestration recovers a saved issued leaf after a lost upload without key
   assert.deepEqual({ keygens, orders, installs, reports }, { keygens: 1, orders: 1, installs: 1, reports: 2 });
 });
 
-test("failed submission acknowledgement never calls the CA and recovery never opens a replacement order", async () => {
-  let state = null, orders = 0;
-  const storage = { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } };
-  const lock = { assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} };
-  let failAck = true;
-  const args = { stateDir: "unused", jobId: "ack-job", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", agentId: "agent-one",
-    domains: ["example.com"], requestSha256: "a".repeat(64), storage, acquireLock: () => lock, recordContainer: async () => {},
-    generateCsr: async ({ containerName }) => ({ ok: true, containerName, csrPem }),
-    submit: async () => { orders++; return { outcome: "issued", certificatePem }; },
-    reportReceipt: async ({ state }) => { if (state === "submitting" && failAck) throw new Error("ack lost"); },
-    reportIssuance: async () => {}, install: async () => { throw new Error("must not install"); } };
-  await assert.rejects(runAcmeStoreOperation(args), /ack lost/);
-  assert.equal(state.state, "submitting"); assert.equal(orders, 0);
-  failAck = false;
-  assert.equal((await runAcmeStoreOperation(args)).outcome, "uncertain");
-  assert.equal(orders, 0);
-});
-
 test("a leaf for the CSR key but wrong DNS name is never installed or promoted", async () => {
   let state = null, installs = 0, issuedReceipts = 0;
   const storage = { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } };
@@ -171,13 +153,28 @@ test("crash after CA finalization before durable leaf keeps the original key and
 });
 
 test("operator continuation never creates a key or submits an order, even without a saved leaf", async () => {
-  const item = scenario();
-  let mutations = 0;
-  const lock = { assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} };
-  const result = await runAcmeStoreOperation({ ...item.args, enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", recoveryOnly: true,
-    acquireLock: () => lock, recordContainer: async () => { mutations++; }, generateCsr: async () => { mutations++; },
-    reportReceipt: async () => {}, reportIssuance: async () => {}, install: async () => { mutations++; } });
-  assert.equal(result.outcome, "uncertain"); assert.equal(mutations, 0); assert.equal(item.calls(), 0);
+  for (const state of [null, "keygen_intent", "prepared", "submitting"]) {
+    const item = scenario();
+    let mutations = 0;
+    const receipts = [], discarded = [];
+    if (state === null) item.storage.write(null);
+    else item.storage.write({ ...item.state(), state, ...(state === "keygen_intent" ? { csrPem: undefined, csrSha256: undefined, csrSpkiSha256: undefined } : {}) });
+    const lock = { assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} };
+    const result = await runAcmeStoreOperation({ ...item.args, enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", recoveryOnly: true,
+      acquireLock: () => lock, recordContainer: async () => { mutations++; }, generateCsr: async () => { mutations++; },
+      reportReceipt: async receipt => { receipts.push(receipt); }, reportIssuance: async () => {}, install: async () => { mutations++; },
+      discardKey: async ({ containerName }) => { discarded.push(containerName); } });
+    assert.equal(mutations, 0); assert.equal(item.calls(), 0);
+    if (["keygen_intent", "prepared"].includes(state)) {
+      // The journal proves that the client never started: nothing is left to recover.
+      assert.equal(result.outcome, "failed"); assert.match(result.detail, /no order was placed/);
+      assert.equal(item.state().state, "cancelled_no_effect"); assert.deepEqual(discarded, [item.args.containerName]);
+      assert.deepEqual(receipts.map(receipt => [receipt.state, receipt.csrSha256]), [["cancelled_no_effect", item.state().csrSha256]]);
+    } else {
+      assert.equal(result.outcome, "uncertain"); assert.equal(item.state()?.state, state ?? undefined);
+      assert.deepEqual([receipts, discarded], [[], []]);
+    }
+  }
 });
 
 test("uncertain submission and repeated operator continuations stay recoverable without another key or order", async () => {
@@ -271,10 +268,10 @@ test("enrollment lock loss aborts the active order and continuation never create
 
 test("a failed ACME client gives its reason while the order stays uncertain", async () => {
   let state = null, orders = 0;
-  const receipts = [], detail = "ACME_ACCOUNT_REGISTRATION_FAILED: the CA refused to register the ACME account";
+  const receipts = [], detail = "acme step failed with exit code 1: Some challenges have failed.";
   const storage = { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } };
   const lock = { assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} };
-  const args = { stateDir: "unused", jobId: "refused-account", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", agentId: "agent-one",
+  const args = { stateDir: "unused", jobId: "failed-challenge", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", agentId: "agent-one",
     domains: ["example.com"], requestSha256: "a".repeat(64), storage, acquireLock: () => lock,
     recordContainer: async () => {}, generateCsr: async ({ containerName }) => ({ ok: true, containerName, csrPem }),
     submit: async () => { orders++; return { outcome: "failed", detail, evidence: [] }; },
@@ -287,4 +284,152 @@ test("a failed ACME client gives its reason while the order stays uncertain", as
   assert.deepEqual(receipts, ["prepared", "submitting", "uncertain"]);
   assert.equal((await runAcmeStoreOperationForJob(args)).status, "orphaned_unknown_effect");
   assert.equal(orders, 1);
+});
+
+// One store enrollment with everything around it replaced. "server" keeps the
+// states it accepted; "refuse" lists the receipts that it does not accept.
+function enrollment(overrides = {}) {
+  let state = null;
+  const calls = [], server = [], reported = [], refuse = new Set();
+  const step = (name, result) => async input => { calls.push(name); return result?.(input); };
+  const args = { stateDir: "unused", jobId: "no-order", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", agentId: "agent-one",
+    domains: ["example.com"], requestSha256: "a".repeat(64),
+    storage: { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } },
+    acquireLock: () => ({ assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} }),
+    recordContainer: step("record key"), generateCsr: step("create key", ({ containerName }) => ({ ok: true, containerName, csrPem })),
+    beforeOrder: step("before order"), submit: step("start client", () => ({ outcome: "issued", certificatePem })),
+    reportReceipt: async receipt => {
+      calls.push(`receipt ${receipt.state}`);
+      if (refuse.has(receipt.state)) throw new Error("receipt refused");
+      server.push(receipt);
+    },
+    reportIssuance: async issuance => { reported.push(issuance); }, install: step("install"),
+    discardKey: async ({ containerName }) => { calls.push(`delete ${containerName}`); }, ...overrides };
+  return { args, calls, server, reported, refuse, journal: () => state,
+    run: extra => runAcmeStoreOperationForJob({ ...args, ...extra }) };
+}
+const starts = calls => calls.filter(call => call === "start client").length;
+const keyDeletions = calls => calls.filter(call => call.startsWith("delete "));
+const refusedAccount = { outcome: "failed", noOrderPlaced: true, detail: "ACME_ACCOUNT_REGISTRATION_FAILED: the CA refused to register the ACME account",
+  evidence: [{ eventType: "validation.failed" }] };
+
+test("an attempt that placed no order closes its enrollment, then deletes its key", async t => {
+  const refusedByPolicy = { outcome: "refused", noOrderPlaced: true, rejectionReason: "ca-not-allowlisted", detail: "CA is not allowed" };
+  const neverStarted = ({ evidence }) => assert.deepEqual(evidence.flatMap(item => item.metadata), [{ name: "step", value: "acme" }, { name: "clientStarted", value: false }]);
+  const checkpointLost = state => async receipt => { if (receipt.state === state) throw new Error("control plane restarting"); };
+  const cases = {
+    "the CA refused the account": { submit: async () => refusedAccount, starts: 1, check: result => assert.deepEqual(result, refusedAccount) },
+    "the local policy refused the CA": { submit: async () => refusedByPolicy, starts: 1, check: result => assert.deepEqual(result, refusedByPolicy) },
+    "the client could not be prepared": { submit: async () => { throw Object.assign(new Error("CSR file is locked"), { noOrderPlaced: true }); }, starts: 1,
+      check: result => assert.match(result.detail, /CSR file is locked/) },
+    "Windows created no key": { generateCsr: async () => ({ ok: false, exitCode: 5, stderrExcerpt: "access denied" }), withoutCsr: true,
+      check: result => { assert.match(result.detail, /CNG CSR generation failed \(exit code 5\): access denied/); assert.equal(result.evidence, undefined); } },
+    "the lease was lost before the key": { recordContainer: async () => { throw new Error("lease is unavailable"); }, withoutCsr: true, check: neverStarted },
+    "the first checkpoint was not acknowledged": { reportReceipt: checkpointLost("prepared"), check: neverStarted },
+    "the order checkpoint was not acknowledged": { reportReceipt: checkpointLost("submitting"), check: neverStarted },
+    "the lease was lost before the order": { beforeOrder: async () => { throw new Error("lease is unavailable"); }, check: neverStarted },
+  };
+  for (const [name, { check, starts: expectedStarts = 0, withoutCsr = false, ...overrides }] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const item = enrollment();
+      const { submit = item.args.submit, reportReceipt = async () => {}, ...others } = overrides;
+      const result = await item.run({ ...others,
+        submit: request => { item.calls.push("start client"); return submit(request); },
+        reportReceipt: async receipt => { await reportReceipt(receipt); return item.args.reportReceipt(receipt); } });
+      check(result);
+      assert.equal(result.status, undefined, "an ordinary failure needs no reconciliation");
+      assert.equal(result.noOrderPlaced, true);
+      const journal = item.journal(), closing = item.server.at(-1);
+      assert.equal(journal.state, "cancelled_no_effect");
+      assert.deepEqual([closing.state, closing.containerName, closing.csrSha256], ["cancelled_no_effect", journal.containerName, journal.csrSha256]);
+      assert.equal(closing.csrSha256 === undefined, withoutCsr);
+      // Nothing deletes the key before the server closed the enrollment.
+      assert.deepEqual(item.calls.slice(-2), ["receipt cancelled_no_effect", `delete ${journal.containerName}`]);
+      assert.deepEqual(item.reported, [result]);
+      assert.equal(starts(item.calls), expectedStarts);
+    });
+  }
+});
+
+test("a closed enrollment never gets another key or order", async () => {
+  const item = enrollment({ submit: async () => refusedAccount });
+  await item.run();
+  for (const recoveryOnly of [false, true]) {
+    item.calls.length = 0;
+    const result = await item.run({ recoveryOnly, submit: async () => { throw new Error("must not order"); } });
+    assert.equal(result.outcome, "failed");
+    assert.deepEqual(item.calls, ["receipt cancelled_no_effect", `delete ${item.journal().containerName}`]);
+  }
+  await assert.rejects(issueStoreCertificateOnce({ ...item.args, containerName: item.journal().containerName, csrPem, assertLock() {}, beforeSubmit: async () => {} }), /not been durably prepared/);
+});
+
+test("a job that stopped during key creation closes on its next attempt", async () => {
+  const item = enrollment({ recordContainer: async () => { throw new Error("process killed"); } });
+  item.refuse.add("cancelled_no_effect").add("uncertain");
+  await item.run();
+  item.args.storage.write({ ...item.journal(), state: "keygen_intent" });
+  item.refuse.clear();
+  const result = await item.run();
+  assert.match(result.detail, /stopped before it placed an order/);
+  assert.equal(result.evidence[0].metadata[1].name, "clientStarted");
+  assert.equal(item.journal().state, "cancelled_no_effect");
+  assert.equal(item.calls.includes("create key"), false);
+});
+
+test("a lost acknowledgement of the closing receipt is repeated once", async () => {
+  let losses = 1;
+  const item = enrollment({ submit: async () => refusedAccount });
+  const result = await item.run({ reportReceipt: async receipt => {
+    await item.args.reportReceipt(receipt);
+    if (receipt.state === "cancelled_no_effect" && losses-- > 0) throw new Error("ack lost");
+  } });
+  assert.equal(result.outcome, "failed");
+  const closing = item.server.filter(receipt => receipt.state === "cancelled_no_effect");
+  assert.equal(closing.length, 2);
+  assert.deepEqual(closing[0], closing[1]);
+  assert.equal(keyDeletions(item.calls).length, 1);
+});
+
+test("an older server keeps the previous result, and Recover closes the enrollment after its update", async () => {
+  const item = enrollment({ submit: async () => refusedAccount });
+  item.refuse.add("cancelled_no_effect");
+  const uncertain = "(needsOperatorReconciliation=true; reconciliationReason=acme_store_outcome_uncertain)";
+  assert.deepEqual(await item.run(), { status: "orphaned_unknown_effect", keyRotated: null, errorMessage: `${refusedAccount.detail} ${uncertain}` });
+  assert.deepEqual(item.server.map(receipt => receipt.state), ["prepared", "submitting", "uncertain"]);
+  assert.deepEqual(await item.run({ recoveryOnly: true }), { status: "orphaned_unknown_effect", keyRotated: null,
+    errorMessage: `ACME order or installation requires reconciliation ${uncertain}` });
+  assert.deepEqual([keyDeletions(item.calls), item.reported], [[], []]);
+
+  item.refuse.clear();
+  assert.equal((await item.run({ recoveryOnly: true })).outcome, "failed");
+  assert.equal(item.server.at(-1).state, "cancelled_no_effect");
+  assert.equal(keyDeletions(item.calls).length, 1);
+});
+
+test("a lost lock closes nothing, even with proof that no order was placed", async () => {
+  const controller = new AbortController();
+  const item = enrollment({
+    acquireLock: () => ({ assertHeld() { if (controller.signal.aborted) throw new Error("lock lost"); }, async run(fn) { return fn(controller.signal); }, release() {} }),
+    submit: async () => { controller.abort(); return refusedAccount; } });
+  assert.equal((await item.run()).status, "orphaned_unknown_effect");
+  assert.equal(item.journal().state, "submitting");
+  assert.deepEqual(keyDeletions(item.calls), []);
+});
+
+test("only a closed enrollment lets the startup cleanup delete its key", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acme-store-closed-"));
+  try {
+    const item = scenario();
+    const file = path.join(stateDir, "acme-store-enrollments", `${require("node:crypto").createHash("sha256").update(item.args.jobId).digest("hex")}.json`);
+    fs.mkdirSync(path.dirname(file));
+    const isProtected = () => isAcmeStoreContainerProtected({ stateDir, jobId: item.args.jobId, containerName: item.args.containerName });
+    for (const state of ["keygen_intent", "prepared", "submitting", "issued", "installing", "installed", undefined]) {
+      fs.writeFileSync(file, JSON.stringify({ ...item.state(), state }));
+      assert.equal(isProtected(), true, `${state}`);
+    }
+    fs.writeFileSync(file, JSON.stringify({ ...item.state(), state: "cancelled_no_effect" }));
+    assert.equal(isProtected(), false);
+    fs.writeFileSync(file, "{");
+    assert.equal(isProtected(), true);
+  } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });

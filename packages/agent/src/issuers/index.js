@@ -22,6 +22,10 @@
  *   rejected_invalid  the CA answered, and the answer fails a trust check
  *                  (a new CA key). Do not install it and do not resubmit it.
  *
+ * An ACME outcome without a certificate, or an error thrown by submit, may carry
+ * `noOrderPlaced: true`: the client certainly placed no order. Without it, treat
+ * the order as unknown when a second one would do harm.
+ *
  * Any outcome may carry `evidence` items, which the executor reports before
  * acting on the outcome. An issuer that can return pending must implement
  * `retrieve(requestId)`, which resolves to the same vocabulary.

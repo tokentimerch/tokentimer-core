@@ -81,6 +81,7 @@ function readStagedCertificateChain(paths) {
 function refusalBeforeClient(check, { code, detail }, jobId) {
   return {
     outcome: "failed",
+    noOrderPlaced: true,
     detail,
     evidence: [
       buildEvidenceItem({
@@ -137,11 +138,12 @@ function createAcmeIssuer({
   info = () => {},
 }) {
   async function submit({ csrPem, domains, signal: operationSignal }) {
-    fs.mkdirSync(scratchDir, { recursive: true });
+    let clientStarted = false;
     const csrPath = path.join(scratchDir, `${jobId}.csr.pem`);
     const stagedCertPath = path.join(scratchDir, `${jobId}.cert.pem`);
     const stagedCertPaths = resolveCertificateOutputPaths(stagedCertPath);
     try {
+      fs.mkdirSync(scratchDir, { recursive: true });
       fs.writeFileSync(csrPath, csrPem, { mode: 0o600 });
       info(
         `job ${jobId}: starting ACME order (${acmeKind}) against ${caEndpoint} for ${domains.join(", ")}`,
@@ -160,6 +162,7 @@ function createAcmeIssuer({
         outCertPath: stagedCertPath,
         stateDir,
         checkCaEndpoint,
+        onClientStart: () => { clientStarted = true; },
         ...(certbotAccountId ? { certbotAccountId } : {}),
       };
       if (typeof preferredChain === "string" && preferredChain.length > 0) {
@@ -183,6 +186,7 @@ function createAcmeIssuer({
       if (renewal.allowed === false) {
         return {
           outcome: "refused",
+          noOrderPlaced: true,
           rejectionReason: renewal.rejectionReason,
           detail: String(renewal.detail),
         };
@@ -195,6 +199,7 @@ function createAcmeIssuer({
         const explained = renewal.challengeFailure ?? renewal.accountFailure;
         return {
           outcome: "failed",
+          ...(renewal.noOrderPlaced ? { noOrderPlaced: true } : {}),
           detail: explained?.detail ??
             `acme step failed${exit ? ` with ${exit}` : ""}: ${acmeFailureDetail(renewal)}`,
           evidence: [
@@ -230,6 +235,9 @@ function createAcmeIssuer({
         };
       }
       return { outcome: "issued", certificatePem: staged.pem, evidence: [passed] };
+    } catch (error) {
+      if (!clientStarted) error.noOrderPlaced = true;
+      throw error;
     } finally {
       // The CSR is public but job-scoped, and a partially written chain
       // must never survive a failed order.

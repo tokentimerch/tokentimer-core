@@ -9,6 +9,11 @@ const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const OUTPUT_LIMIT = 10 * 1024 * 1024;
 
+const NOT_FOUND = "ACME executable not found. Check the command profile and its interpreter.";
+const ACCESS_DENIED = "Access denied starting the ACME client. Check the service account's permissions.";
+// What windows-command.ps1 prints when it stops before it starts the client.
+const WRAPPER_STOPPED = /^Owned ACME command wrapper failed at (?:read-request|load-utility|parse-request|compile-owner) \(code -?\d+\)$/;
+
 const KILLED_OUTSIDE = "the command was killed (SIGKILL) before it finished, usually because the agent service reached its memory limit; see the agent journal";
 
 /**
@@ -38,12 +43,17 @@ function launchDiagnostic(error, cwd) {
         return "Cannot open the acme.sh home. Check acme/acme.sh under the agent state directory.";
       }
     }
-    return "ACME executable not found. Check the command profile and its interpreter.";
+    return NOT_FOUND;
   }
   if (error?.code === "EPERM" || error?.code === "EACCES") {
-    return "Access denied starting the ACME client. Check the service account's permissions.";
+    return ACCESS_DENIED;
   }
   return "";
+}
+
+function wrapperNeverStartedClient(stdout, stderr) {
+  const message = stderr.trim();
+  return stdout === "" && ([NOT_FOUND, ACCESS_DENIED].includes(message) || WRAPPER_STOPPED.test(message));
 }
 
 /** Run one allowlisted command without a shell or inherited agent secrets.
@@ -51,11 +61,12 @@ function launchDiagnostic(error, cwd) {
  * while any descendant remains. This lets cancellation drain that exact group
  * even when the original tool has already exited. Windows termination targets
  * a wrapper's live PID; its Job Object owns descendants even after launcher exit.
+ * `neverStarted` is true only when the client certainly did not run.
  */
 function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, signal) {
   const {argv, env, cwd} = withoutSpacesInAcmeHome(requestedArgv, requestedEnv);
   if (signal?.aborted) {
-    return Promise.resolve({exitCode: null, stdout: "", stderr: "", execError: new Error("ACME command cancelled before execution")});
+    return Promise.resolve({exitCode: null, stdout: "", stderr: "", execError: new Error("ACME command cancelled before execution"), neverStarted: true});
   }
   return new Promise((resolve) => {
     let child;
@@ -111,7 +122,8 @@ function execWithoutShell(execFileImpl, requestedArgv, timeoutMs, requestedEnv, 
       clearTimeout(deadlineTimer);
       signal?.removeEventListener("abort", abort);
       if (error && !child?.pid && !stdout && !stderr) stderr = launchDiagnostic(error, cwd);
-      resolve({exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr, execError: error || null});
+      const neverStarted = Boolean(error) && native && (!child?.pid || (windowsJob && !stoppedError && wrapperNeverStartedClient(stdout, stderr)));
+      resolve({exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr, execError: error || null, neverStarted});
     }
 
     function abort() {
