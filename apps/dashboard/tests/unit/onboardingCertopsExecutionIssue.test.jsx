@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -209,6 +215,155 @@ describe('execution step', () => {
     expect(createJob.mock.calls[0][1].idempotencyKey).not.toBe(
       'another-agent-request'
     );
+  });
+
+  describe('after a test job that stopped', () => {
+    const stoppedGuide = (patch = {}, summary = ready) => {
+      const context = makeCtx(
+        'certops_automate',
+        {
+          ...automate,
+          dryRunJobId: 'dry-1',
+          dryRunRequestKey: 'first-key',
+          dryRunRequestAgentId: agent.id,
+          ...patch,
+        },
+        summary
+      );
+      const view = show => (
+        <ChakraProvider>
+          <DashboardThemeProvider>
+            <ExecutionStep ctx={{ ...show }} />
+          </DashboardThemeProvider>
+        </ChakraProvider>
+      );
+      const { rerender } = render(view(context));
+      return { context, redraw: () => rerender(view(context)) };
+    };
+    const retry = () =>
+      screen.findByRole('button', { name: 'Send a new test job' });
+
+    it.each(['failed', 'rejected', 'cancelled', 'blocked'])(
+      'sends a new one when the job is %s',
+      async status => {
+        getJob.mockResolvedValue({ job: { id: 'dry-1', status } });
+        const { context } = stoppedGuide();
+        const button = await retry();
+        expect(document.body.textContent).toContain('send a new test job');
+        fireEvent.click(button);
+        await waitFor(() =>
+          expect(context.session.progress.certops.dryRunJobId).toBe('job-1')
+        );
+        const key = createJob.mock.calls[0][1].idempotencyKey;
+        expect(key).toMatch(/^wizard-dryrun-a1-[a-f0-9-]{36}$/);
+        expect(context.session.progress.certops.dryRunRequestKey).toBe(key);
+      }
+    );
+
+    it.each(['pending', 'running', 'dry_run_complete'])(
+      'offers no second job while the first is %s',
+      async status => {
+        getJob.mockResolvedValue({ job: { id: 'dry-1', status } });
+        stoppedGuide();
+        await waitFor(() => expect(getJob).toHaveBeenCalled());
+        await act(async () => {});
+        expect(screen.queryByRole('button', { name: /test job/ })).toBeNull();
+      }
+    );
+
+    it('recovers the new job, not the old one, after a lost response', async () => {
+      getJob.mockResolvedValue({ job: { id: 'dry-1', status: 'failed' } });
+      createJob.mockRejectedValueOnce(new Error('Response lost'));
+      const { context, redraw } = stoppedGuide();
+      fireEvent.click(await retry());
+      await screen.findByText('Response lost');
+      const key = createJob.mock.calls[0][1].idempotencyKey;
+      expect(context.session.progress.certops.dryRunJobId).toBeNull();
+      redraw();
+      expect(screen.queryByText('The test job has not passed')).toBeNull();
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Send a test job' })
+      );
+      await waitFor(() => expect(createJob).toHaveBeenCalledTimes(2));
+      expect(createJob.mock.calls[1][1].idempotencyKey).toBe(key);
+    });
+
+    it('ignores a late answer about the old job', async () => {
+      getJob.mockResolvedValue({ job: { id: 'dry-1', status: 'failed' } });
+      let answer;
+      vi.useFakeTimers();
+      try {
+        const { context, redraw } = stoppedGuide();
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        const button = screen.getByRole('button', {
+          name: 'Send a new test job',
+        });
+        getJob.mockImplementation((_, id) =>
+          id === 'dry-1'
+            ? new Promise(resolve => {
+                answer = resolve;
+              })
+            : Promise.resolve({ job: { id, status: 'running' } })
+        );
+        await act(async () => vi.advanceTimersByTimeAsync(5000));
+        expect(answer).toBeTypeOf('function');
+        fireEvent.click(button);
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        expect(context.session.progress.certops.dryRunJobId).toBe('job-1');
+        redraw();
+        await act(async () =>
+          answer({ job: { id: 'dry-1', status: 'failed' } })
+        );
+        expect(screen.queryByText('The test job has not passed')).toBeNull();
+        expect(screen.queryByRole('button', { name: /test job/ })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    describe('on Windows', () => {
+      const windowsGuide = () => {
+        const items = [
+          {
+            ...agent,
+            platform: 'win32',
+            commandProfiles: ['acme-windows'],
+            declaredCapabilities: ['windows-cert-store-v1', 'iis-binding-v1'],
+          },
+        ];
+        getJob.mockResolvedValue({ job: { id: 'dry-1', status: 'blocked' } });
+        return stoppedGuide(
+          { infrastructure: 'windows' },
+          {
+            certops: {
+              agents: { live: 1, total: 1, executionEnabled: true, items },
+            },
+          }
+        );
+      };
+
+      it('sends a new one', async () => {
+        const { context } = windowsGuide();
+        fireEvent.click(await retry());
+        await waitFor(() =>
+          expect(context.session.progress.certops.dryRunJobId).toBe('job-1')
+        );
+        expect(createJob).toHaveBeenCalledOnce();
+      });
+
+      it('refuses when another tab already sent a new one', async () => {
+        const { context } = windowsGuide();
+        const button = await retry();
+        const { certops } = context.session.progress;
+        context.session.progress = {
+          certops: { ...certops, dryRunJobId: 'dry-2' },
+        };
+        fireEvent.click(button);
+        await screen.findByText(/The Windows setup changed/);
+        expect(createJob).not.toHaveBeenCalled();
+        expect(context.session.progress.certops.dryRunJobId).toBe('dry-2');
+      });
+    });
   });
 
   it('tells the reader to set dryRun to false in the same block after a passing dry run', async () => {

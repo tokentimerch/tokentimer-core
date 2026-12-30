@@ -610,6 +610,49 @@ test("the setup guide counts a CA check only from an agent it may use", async ()
   assert.equal(await checked({ since }), true);
 });
 
+test("a store request that never left can be cancelled and requested again", async () => {
+  const f = await fixture();
+  const { createCertificateIssuanceJob } = require("../../apps/api/services/certops/issuance");
+  const { rejectJob } = require("../../apps/api/services/certops/jobApprovals");
+  const { loadAdcsReality } = require("../../apps/api/services/onboarding/certopsReality");
+  const target = { type: "windows-cert-store", reference: TARGET.reference, store: "My" };
+  const request = async (requiresApproval) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const created = await createCertificateIssuanceJob({ client, workspaceId: f.workspaceId, operation: "issue", source: "api",
+        mode: "real", idempotencyKey: randomUUID(), assignedAgentId: f.agentId, requestedByUserId: f.actor, requiresApproval,
+        payload: { issuerId: f.issuerId, target, automationEnabled: false, keyAlgorithm: "rsa", keySize: 2048 } });
+      await client.query("COMMIT");
+      return created.job;
+    } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+  };
+  const seen = async (job) => (await loadAdcsReality(pool, f.workspaceId,
+    { issueJobId: job.id, agentId: f.agentId, issuerId: f.issuerId })).storeIssuance;
+  const cancel = (job) => enrollments.cancelEnrollment({ workspaceId: f.workspaceId, enrollmentId: job.enrollmentId, actorUserId: f.actor });
+
+  const refused = await request(true);
+  assert.equal((await seen(refused)).neverSubmitted, false, "still waiting for the approver");
+  await rejectJob({ workspaceId: f.workspaceId, jobId: refused.id, approverUserId: f.actor, reason: "Wrong name" });
+  const afterRefusal = await seen(refused);
+  assert.deepEqual([afterRefusal.jobStatus, afterRefusal.enrollmentState, afterRefusal.neverSubmitted], ["rejected", "requested", true]);
+  await cancel(refused);
+  assert.deepEqual([(await seen(refused)).enrollmentState, (await seen(refused)).neverSubmitted], ["cancelled", false]);
+
+  const blocked = await request(false);
+  const stop = (message) => pool.query(`UPDATE certificate_jobs SET status='blocked',error_code='AGENT_RESULT_BLOCKED',error_message=$2,
+    claimed_by_agent_id=$3,completed_at=NOW() WHERE id=$1`, [blocked.id, message, f.agentId]);
+  await stop("lease renew aborted: lease expired");
+  assert.equal((await seen(blocked)).neverSubmitted, false, "the agent may have reached the CA");
+  await stop('refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job');
+  assert.equal((await seen(blocked)).neverSubmitted, true);
+  await cancel(blocked);
+
+  const again = await request(false);
+  assert.notEqual(again.enrollmentId, blocked.enrollmentId);
+  assert.deepEqual([(await seen(again)).enrollmentState, (await seen(again)).neverSubmitted], ["requested", false]);
+});
+
 test("first store issuance remains tracking-only on proof replay until explicit renewal consent", async () => {
   const f = await fixture();
   // The common fixture has an unrelated due automatic certificate.

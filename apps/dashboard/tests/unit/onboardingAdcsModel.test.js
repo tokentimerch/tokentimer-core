@@ -11,6 +11,7 @@ import {
   buildCaConfig,
   namesCoveredByScopes,
   normalizeAdcsNames,
+  storeIssuanceStage,
 } from '../../src/components/onboarding/adcsModel.js';
 
 const good = {
@@ -309,5 +310,59 @@ describe('agent contract', () => {
         agentTemplate.test(t)
       );
     }
+  });
+});
+
+describe('where a store installation stands', () => {
+  it.each([
+    // The server does not know the job yet, or it is still at work.
+    [null, 'running'],
+    [
+      { jobStatus: 'pending_approval', enrollmentState: 'requested' },
+      'running',
+    ],
+    [{ jobStatus: 'running', enrollmentState: 'submitting' }, 'running'],
+    [{ jobStatus: 'succeeded', enrollmentState: 'installed' }, 'running'],
+    [{ installed: true, enrollmentState: 'installed' }, 'installed'],
+    [
+      { jobStatus: 'awaiting_issuer', enrollmentState: 'pending_issuance' },
+      'waiting',
+    ],
+    [{ jobStatus: 'awaiting_issuer', enrollmentState: 'issued' }, 'running'],
+    // Over: whatever the job says.
+    [{ jobStatus: 'failed', enrollmentState: 'denied' }, 'closed'],
+    [{ jobStatus: 'rejected', enrollmentState: 'refused' }, 'closed'],
+    [{ jobStatus: 'awaiting_issuer', enrollmentState: 'expired' }, 'closed'],
+    [
+      { jobStatus: 'orphaned_unknown_effect', enrollmentState: 'cancelled' },
+      'closed',
+    ],
+    [
+      {
+        jobStatus: 'rejected',
+        enrollmentState: 'requested',
+        neverSubmitted: true,
+      },
+      'unsent',
+    ],
+    // Without that proof, the CA may have the request.
+    [{ jobStatus: 'rejected', enrollmentState: 'requested' }, 'open'],
+    [
+      {
+        jobStatus: 'blocked',
+        enrollmentState: 'requested',
+        neverSubmitted: false,
+      },
+      'open',
+    ],
+    [{ jobStatus: 'failed', enrollmentState: 'submitting' }, 'open'],
+    [{ jobStatus: 'failed', enrollmentState: 'submission_uncertain' }, 'open'],
+    [{ jobStatus: 'failed', enrollmentState: 'install_failed' }, 'open'],
+    [
+      { jobStatus: 'orphaned_unknown_effect', enrollmentState: 'requested' },
+      'open',
+    ],
+  ])('%j is %s', (issuance, stage) => {
+    expect(storeIssuanceStage(issuance)).toBe(stage);
   });
 });

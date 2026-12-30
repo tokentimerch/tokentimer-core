@@ -89,6 +89,20 @@ async function findOpenEnrollment(db, workspaceId, certificateId) {
 // Other failures may have unknown effects and must never use this retry path.
 const LOCAL_DRY_RUN_REFUSAL = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
 
+// Whether this first request ended before the agent prepared or sent anything:
+// an approver refused it before any claim, or the agent is still in dry run
+// (the proof retryDryRunBlockedRenewal uses). Expects the job of the
+// enrollment's own agent. A job that stopped for any other reason may have
+// reached the CA.
+function endedBeforeSubmission({ enrollment, job }) {
+  if (enrollment.state !== "requested" || enrollment.requestId != null || enrollment.operatorRequestId != null ||
+      String(enrollment.currentJobId) !== String(job.id) || job.needsOperatorReconciliation === true) return false;
+  if (job.status === "rejected") {
+    return job.errorCode === "CERTOPS_APPROVAL_REJECTED" && job.claimedByAgentId == null && Number(job.attemptCount) === 0;
+  }
+  return job.status === "blocked" && job.mode === "real" && job.errorCode === "AGENT_RESULT_BLOCKED" && job.errorMessage === LOCAL_DRY_RUN_REFUSAL;
+}
+
 // Only an initial, explicit local-policy rejection proves that AD CS was not
 // contacted. A generic refused state can also follow an uncertain submission.
 const SAFE_INITIAL_LOCAL_REFUSAL_SQL = `e.state = 'refused' AND e.last_error_code = 'ADCS_CA_CONFIG_UNSAFE'
@@ -1688,6 +1702,7 @@ module.exports = {
   createIssuer,
   discardUnconfiguredIssuer,
   dispatchPreflight,
+  endedBeforeSubmission,
   listEnrollments,
   listIssuers,
   loadDispatchEnrollment,

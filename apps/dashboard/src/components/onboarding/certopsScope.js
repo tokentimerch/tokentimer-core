@@ -7,6 +7,7 @@
 // previous one is parked under `byObjective` and restored on the way back.
 
 import { isSupported, windowsDestinationFor } from './certopsMatrix.js';
+import { CLOSED_STORE_STATES } from './adcsModel.js';
 
 // Facts about the host or an in-flight token, not about a goal's steps.
 const HOST_KEYS = ['infrastructure', 'clusterId', 'tokenCreatedAt'];
@@ -231,15 +232,7 @@ export function windowsSetupWorkSettled(saved, certops) {
   const adcsSettled =
     adcs?.jobId === saved.storeIssueJobId &&
     (adcs?.installed === true ||
-      [
-        'cancelled',
-        'refused',
-        'denied',
-        'abandoned',
-        'expired',
-        'rejected_invalid',
-        'validation_expired',
-      ].includes(adcs?.enrollmentState));
+      CLOSED_STORE_STATES.has(adcs?.enrollmentState));
   return (
     settled(saved.dryRunJobId, certops?.dryRun) &&
     (acmeSettled ||
@@ -376,6 +369,29 @@ export function chooseIssuer(certops, objective, issuerId) {
   if (issuerId) next.chosenIssuerId = issuerId;
   else delete next.chosenIssuerId;
   return next;
+}
+
+/**
+ * What to save to ask for the Windows Store certificate again. The stopped
+ * request stays in the history. An issuer the operator picked stays picked; one
+ * made in this guide goes back to the guide's own list, and either can change.
+ */
+export function reopenStoreRequest(saved, { keepIssuer }) {
+  return {
+    storeIssueJobId: null,
+    adcsStoreRequest: null,
+    chosenIssuerConfirmed: null,
+    ...(keepIssuer ? {} : { chosenIssuerId: null }),
+    windowsJobHistory: [
+      ...(saved.windowsJobHistory || []),
+      {
+        destination: windowsDestinationFor(saved),
+        agentId: saved.chosenAgentId || null,
+        issuerId: saved.chosenIssuerId || null,
+        storeIssueJobId: saved.storeIssueJobId,
+      },
+    ],
+  };
 }
 
 /**

@@ -89,11 +89,14 @@ export function ExecutionStep({ ctx }) {
   // the polling effect below.
   const latest = useRef(ctx);
   latest.current = ctx;
+  const shownJobId = useRef(null);
 
   const loadJob = useCallback(async () => {
     if (!saved.dryRunJobId) return;
     try {
       const res = await getJob(ctx.workspaceId, saved.dryRunJobId);
+      // A new test may have replaced this one while the answer was on its way.
+      if (shownJobId.current !== saved.dryRunJobId) return;
       const next = res.job || res;
       setJob(next);
       // The journey is planned from the workspace summary, so it has to be
@@ -112,6 +115,8 @@ export function ExecutionStep({ ctx }) {
   }, [ctx.workspaceId, saved.dryRunJobId]);
 
   useEffect(() => {
+    shownJobId.current = saved.dryRunJobId || null;
+    setJob(shown => (shown?.id === saved.dryRunJobId ? shown : null));
     loadJob();
     if (!saved.dryRunJobId) return undefined;
     const t = setInterval(loadJob, 5000);
@@ -150,15 +155,24 @@ export function ExecutionStep({ ctx }) {
     );
   }
 
+  const testStopped =
+    isJobFinal(job?.status) && job.status !== 'dry_run_complete';
+
   const createDryRun = async () => {
-    if (busy || !agent || saved.dryRunJobId) return;
+    // A test job changes nothing on the server, so one that stopped can
+    // always be sent again, as a new job.
+    const stoppedId = testStopped ? saved.dryRunJobId : null;
+    if (busy || !agent || (saved.dryRunJobId && !stoppedId)) return;
     setBusy(true);
     setError('');
     try {
       const assignedAgentId =
-        (os === 'windows' && saved.dryRunRequestAgentId) || agent.id;
-      const requestKey =
-        saved.dryRunRequestAgentId === assignedAgentId && saved.dryRunRequestKey
+        (os === 'windows' && !stoppedId && saved.dryRunRequestAgentId) ||
+        agent.id;
+      const requestKey = stoppedId
+        ? `wizard-dryrun-${assignedAgentId}-${globalThis.crypto.randomUUID()}`
+        : saved.dryRunRequestAgentId === assignedAgentId &&
+            saved.dryRunRequestKey
           ? saved.dryRunRequestKey
           : `wizard-dryrun-${assignedAgentId}-${attemptId}`;
       // Save before submission: retries after a lost response recover the
@@ -166,6 +180,7 @@ export function ExecutionStep({ ctx }) {
       const preparation = {
         dryRunRequestKey: requestKey,
         dryRunRequestAgentId: assignedAgentId,
+        ...(stoppedId ? { dryRunJobId: null } : {}),
       };
       await saveCertops(
         ctx,
@@ -176,8 +191,9 @@ export function ExecutionStep({ ctx }) {
                 windowsDestinationFor(current) !==
                   windowsDestinationFor(saved) ||
                 current.chosenAgentId !== saved.chosenAgentId ||
-                current.dryRunJobId ||
-                (current.dryRunRequestKey &&
+                (current.dryRunJobId || null) !== stoppedId ||
+                (!stoppedId &&
+                  current.dryRunRequestKey &&
                   current.dryRunRequestKey !== requestKey)
               ) {
                 throw new Error(
@@ -233,13 +249,13 @@ export function ExecutionStep({ ctx }) {
         'Dry-run guide'
       )}
       actions={
-        agent && !saved.dryRunJobId ? (
+        agent && (!saved.dryRunJobId || testStopped) ? (
           <PrimaryButton
             onClick={createDryRun}
             isLoading={busy}
             isDisabled={!state.done.includes('enabled')}
           >
-            Send a test job
+            {testStopped ? 'Send a new test job' : 'Send a test job'}
           </PrimaryButton>
         ) : null
       }
@@ -308,10 +324,11 @@ export function ExecutionStep({ ctx }) {
           job={job}
           title='The test job is waiting for approval'
         />
-        {isJobFinal(job?.status) && job.status !== 'dry_run_complete' ? (
+        {testStopped ? (
           <StatusPanel status='warning' title='The test job has not passed'>
             The test job is {job.status}. A passing dry run ends as
-            dry_run_complete, not as succeeded.
+            dry_run_complete, not as succeeded. Fix the cause shown below, then
+            send a new test job.
           </StatusPanel>
         ) : null}
         {saved.dryRunJobId ? (
