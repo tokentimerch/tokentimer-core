@@ -390,6 +390,97 @@ describe('a step that finishes by itself stays open until Continue', () => {
     expect(await screen.findByTestId('stub-recipients')).toBeVisible();
   });
 
+  // Requesting the certificate records its issuer as chosen and confirmed.
+  const storeIssue = {
+    objective: 'adcs',
+    infrastructure: 'windows',
+    windowsDestination: 'store',
+    configReviewed: true,
+    chosenAgentId: 'agent-store',
+    chosenAgentConfirmed: 'agent-store',
+    chosenIssuerId: 'issuer-store',
+    chosenIssuerConfirmed: 'issuer-store',
+    storeIssueJobId: 'job-store',
+  };
+  const storeSummary = installed => ({
+    issuers: [
+      { id: 'issuer-store', confirmed: true, safe: true, profileCount: 0 },
+    ],
+    profiles: 0,
+    storeIssuance: {
+      jobId: 'job-store',
+      agentId: 'agent-store',
+      issuerId: 'issuer-store',
+      jobStatus: installed ? 'succeeded' : 'running',
+      requested: true,
+      installed,
+    },
+  });
+  const storeAgent = () =>
+    realAgent('win32', {
+      id: 'agent-store',
+      declaredCapabilities: [
+        ...realAgent('win32').declaredCapabilities,
+        'adcs-enroll-v1',
+        'evidence-claim-binding-v1',
+        'windows-store-only-adcs-v1',
+      ],
+    });
+
+  it('keeps the AD CS step open when the Windows store installation finishes', async () => {
+    seed('certops_adcs', storeIssue, {
+      agents: { live: 1, items: [storeAgent()] },
+      adcs: storeSummary(false),
+    });
+    mount();
+    await screen.findByTestId('stub-certops_adcs');
+    expect(continueBar()).toBeNull();
+
+    server.summary.certops.adcs = storeSummary(true);
+    poll('certops_adcs');
+
+    await waitFor(() => expect(continueBar()).not.toBeNull());
+    expect(screen.getByTestId('stub-certops_adcs')).toBeVisible();
+    clickContinue();
+    expect(await screen.findByTestId('stub-recipients')).toBeVisible();
+  });
+
+  it('keeps the AD CS step open when a new check renews a confirmed issuer', async () => {
+    const issuers = checkedAfterPin => [
+      {
+        id: 'issuer-iis',
+        confirmed: true,
+        safe: true,
+        profileCount: 1,
+        checkedAfterPin,
+      },
+    ];
+    seed(
+      'certops_adcs',
+      {
+        objective: 'adcs',
+        infrastructure: 'windows',
+        configReviewed: true,
+        chosenIssuerId: 'issuer-iis',
+        chosenIssuerConfirmed: 'issuer-iis',
+      },
+      {
+        agents: { live: 1, items: [realAgent('win32')] },
+        adcs: { issuers: issuers(false), profiles: 1 },
+      }
+    );
+    mount();
+    await screen.findByTestId('stub-certops_adcs');
+
+    server.summary.certops.adcs = { issuers: issuers(true), profiles: 1 };
+    poll('certops_adcs');
+
+    await waitFor(() => expect(continueBar()).not.toBeNull());
+    expect(screen.getByTestId('stub-certops_adcs')).toBeVisible();
+    clickContinue();
+    expect(await screen.findByTestId('stub-recipients')).toBeVisible();
+  });
+
   it('keeps the consumer step open when a rollout is verified', async () => {
     const material = materialContext();
     const profile = commandProfileFor('vault', 'linux');

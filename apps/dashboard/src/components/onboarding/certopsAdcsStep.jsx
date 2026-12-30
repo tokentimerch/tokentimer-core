@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FiRefreshCw } from 'react-icons/fi';
 import { Link as RouterLink, useInRouterContext } from 'react-router';
-import { HStack, Text, VStack } from '@chakra-ui/react';
+import { Box, HStack, Text, VStack } from '@chakra-ui/react';
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import StepFrame from './StepFrame.jsx';
@@ -37,7 +37,9 @@ import {
   overdueEnrollmentsMessage,
 } from './certopsWorkerMessages.js';
 import WorkerWarning from './WorkerWarning.jsx';
-import { JobTimelineList } from './JobActivity.jsx';
+import { ApprovalWaitPanel } from './approvalPolicy.jsx';
+import JobActivity, { JobTimelineList } from './JobActivity.jsx';
+import { isJobFinal } from './jobTimeline.js';
 import { Callout, StatusPanel, StatusTag, StepCard } from './panels.jsx';
 import AdcsIssuerWizard from '../certops/AdcsIssuerWizard.jsx';
 import AdcsProfileWizard from '../certops/AdcsProfileWizard.jsx';
@@ -46,6 +48,7 @@ import { useAdcsStoreIssueAttempts } from '../certops/AdcsStoreIssueAttempts.jsx
 import { listIssuers } from '../certops/certopsEnrollmentsApi.js';
 import { getWorkspaceCertOpsPauseState } from '../certops/certopsApi.js';
 import { listAllIssuers } from '../certops/certopsFormat.js';
+import { jobStatusLabel } from '../certops/certopsJobsFormat.js';
 import { adcsRecheckLink } from '../certops/adcsIssuerLink.js';
 import AdcsPostPinCheck from './AdcsPostPinCheck.jsx';
 
@@ -106,19 +109,64 @@ function Row({ n, done, label, hint, children }) {
 }
 
 // The router is absent in some isolated renders; the link is only a shortcut.
+// It takes its own line, also under the text of a panel.
 function PageLink({ to, children }) {
   const inRouter = useInRouterContext();
   if (!inRouter) return null;
   return (
-    <DashboardActionButton
-      as={RouterLink}
-      to={to}
-      variant='outline'
-      size='sm'
-      mt={2}
-    >
-      {children}
-    </DashboardActionButton>
+    <Box mt={2}>
+      <DashboardActionButton
+        as={RouterLink}
+        to={to}
+        variant='outline'
+        size='sm'
+      >
+        {children}
+      </DashboardActionButton>
+    </Box>
+  );
+}
+
+/** The store installation of this setup: its state and its job, live. */
+function StoreIssuance({ workspaceId, jobId, issuance, onFinal }) {
+  const installed = issuance?.installed === true;
+  const status = issuance?.jobStatus;
+  const stopped = !installed && isJobFinal(status) && status !== 'succeeded';
+  return (
+    <>
+      {status === 'pending_approval' ? (
+        <ApprovalWaitPanel job={{ status }} />
+      ) : (
+        <StatusPanel
+          status={installed ? 'success' : stopped ? 'warning' : 'info'}
+          title={
+            installed
+              ? 'Installed in Windows store'
+              : stopped
+                ? 'The certificate is not installed'
+                : 'Issuance requested'
+          }
+          testId='adcs-store-issuance'
+        >
+          {installed
+            ? 'The certificate and key were verified in LocalMachine\\My. Service activation is separate. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
+            : stopped
+              ? `The job ended as ${jobStatusLabel(status)}. Read what happened below, then open the job to review it.`
+              : 'The agent requests the certificate from your CA and installs it. You can follow the job here.'}
+        </StatusPanel>
+      )}
+      <JobActivity
+        workspaceId={workspaceId}
+        jobId={jobId}
+        title='What happened to this request'
+        onFinal={installed ? undefined : onFinal}
+      />
+      <PageLink
+        to={`/certops/jobs?workspace=${encodeURIComponent(workspaceId)}&job=${encodeURIComponent(jobId)}`}
+      >
+        Open issuance job
+      </PageLink>
+    </>
   );
 }
 
@@ -135,6 +183,8 @@ function IssuerBody({
   onChanged,
 }) {
   const { muted } = useDashboardTheme();
+  // A check started here stays on screen once it passed, with its job.
+  const [checkedId, setCheckedId] = useState('');
   if (ready) {
     const i = state.issuer;
     const pair =
@@ -145,13 +195,14 @@ function IssuerBody({
           {i.name} passed the CA check and its CA certificate is pinned.
           {pair ? ` ${pair}.` : ''}
         </Text>
-        {issuerNeedsRecheck(i) ? (
+        {issuerNeedsRecheck(i) || checkedId === i.id ? (
           <AdcsPostPinCheck
             key={`${workspaceId}:${i.id}:${agent?.id || ''}`}
             workspaceId={workspaceId}
             issuer={i}
             agent={agent}
             disabledReason={disabledReason}
+            onStarted={() => setCheckedId(i.id)}
             onChanged={onChanged}
           />
         ) : null}
@@ -341,13 +392,16 @@ export default function AdcsStep({ ctx }) {
   // The agent, the CA check and the attachment all show up on the server
   // without a click here: keep reading until every row is done. Dialogs read
   // on their own when they close.
+  const storeIssuance = scopeStoreIssuance(adcs, saved);
+  const lastRowDone = storeOnly
+    ? storeIssuance?.installed === true
+    : status.profile && status.attached !== false;
   useSummaryPolling(
     ctx.refresh,
     !issuerOpen &&
       !profileOpen &&
       !storeIssueOpen &&
-      (!(status.agent && status.issuer && status.profile) ||
-        status.attached === false),
+      !(status.agent && status.issuer && lastRowDone),
     WAIT_POLL_MS
   );
   const check = async () => {
@@ -377,6 +431,8 @@ export default function AdcsStep({ ctx }) {
   };
   const confirmIssuer = async () => {
     setChoiceError('');
+    // This click finishes the step, so the page must not wait for another.
+    ctx.release?.();
     try {
       await saveCertops(ctx, { chosenIssuerConfirmed: chosenIssuerId });
     } catch (e) {
@@ -386,7 +442,6 @@ export default function AdcsStep({ ctx }) {
   const confirmed =
     Boolean(chosenIssuerId) && saved.chosenIssuerConfirmed === chosenIssuerId;
   const scopedIds = new Set((adcs?.issuers || []).map(i => i.id));
-  const storeIssuance = scopeStoreIssuance(adcs, saved);
   const storeAgentLive =
     chosen?.livenessState === 'live' &&
     agentFitsSetup(chosen, 'adcs', 'windows', 'store');
@@ -424,10 +479,11 @@ export default function AdcsStep({ ctx }) {
           >
             Check again
           </DashboardActionButton>
-          {chosenIssuerId && !confirmed ? (
+          {/* For the store, the installation confirms the issuer. */}
+          {chosenIssuerId && !confirmed && !storeOnly ? (
             <PrimaryButton
               onClick={confirmIssuer}
-              isDisabled={!(status.issuer && (storeOnly || status.profile))}
+              isDisabled={!(status.issuer && status.profile)}
               data-testid='adcs-use-issuer'
             >
               Continue
@@ -520,24 +576,13 @@ export default function AdcsStep({ ctx }) {
               : 'For IIS, choose the confirmed issuer, site binding and certificate name.'
           }
         >
-          {storeOnly && storeIssuance?.requested ? (
-            <StatusPanel
-              status={storeIssuance.installed ? 'success' : 'info'}
-              title={
-                storeIssuance.installed
-                  ? 'Installed in Windows store'
-                  : 'Issuance requested'
-              }
-            >
-              {storeIssuance.installed
-                ? 'The certificate and key were verified in LocalMachine\\My. Service activation is separate. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
-                : `Job status: ${storeIssuance.jobStatus}. Follow the job for its result.`}
-              <PageLink
-                to={`/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(storeIssuance.jobId)}`}
-              >
-                Open issuance job
-              </PageLink>
-            </StatusPanel>
+          {storeOnly && saved.storeIssueJobId && !storeIssueOpen ? (
+            <StoreIssuance
+              workspaceId={ctx.workspaceId}
+              jobId={saved.storeIssueJobId}
+              issuance={storeIssuance}
+              onFinal={refreshQuietly}
+            />
           ) : null}
           {storeOnly &&
           !storeAgentLive &&
@@ -556,11 +601,7 @@ export default function AdcsStep({ ctx }) {
             ) : storeAgentLive ? (
               <PrimaryButton
                 onClick={() => setStoreIssueOpen(true)}
-                isDisabled={
-                  !status.issuer ||
-                  Boolean(profileDisabled) ||
-                  (Boolean(chosenIssuerId) && !confirmed)
-                }
+                isDisabled={!status.issuer || Boolean(profileDisabled)}
               >
                 Issue into Windows store
               </PrimaryButton>
@@ -606,7 +647,7 @@ export default function AdcsStep({ ctx }) {
             </HStack>
           </Row>
         ) : null}
-        {status.issuer ? (
+        {status.issuer && !storeIssuance?.installed ? (
           <Callout
             kind='next'
             title='Turn on real enrollment'

@@ -538,6 +538,9 @@ async function qualifyAdcsBrowserJourney(context) {
         mutations++;
         await jobFinished(dispatch.job.id);
         await dialog
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+        await dialog
           .getByRole("button", { name: "Use this certificate", exact: true })
           .first()
           .waitFor();

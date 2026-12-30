@@ -160,6 +160,20 @@ describe('JobActivity', () => {
     expect(api.getJob.mock.calls.length).toBe(calls);
   });
 
+  it('reports the end of the job once', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const onFinal = vi.fn();
+    api.getJob.mockResolvedValue({ job: { ...doneJob, status: 'running' } });
+    wrap(<JobActivity workspaceId='ws' jobId='j1' onFinal={onFinal} />);
+    await screen.findByText(/Running on the agent/);
+    expect(onFinal).not.toHaveBeenCalled();
+    api.getJob.mockResolvedValue({ job: doneJob });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_500);
+    });
+    expect(onFinal).toHaveBeenCalledTimes(1);
+  });
+
   it('notes when the event list is truncated', async () => {
     api.listJobLog.mockResolvedValue({
       items: [

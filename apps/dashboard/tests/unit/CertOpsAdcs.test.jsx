@@ -74,6 +74,15 @@ vi.mock('../../src/components/certops/certopsAgentsApi.js', () => ({
 vi.mock('../../src/components/certops/certopsJobsApi.js', () => ({
   getJob: getJobMock,
 }));
+// It reads the job on its own; onboardingJobActivity covers its content.
+vi.mock('../../src/components/onboarding/JobActivity.jsx', () => ({
+  default: ({ jobId, title }) => (
+    <div data-testid='live-job'>
+      {jobId}
+      {title}
+    </div>
+  ),
+}));
 
 vi.mock('../../src/components/certops/certopsEnrollmentsApi.js', async () => {
   const actual = await vi.importActual(
@@ -93,6 +102,15 @@ vi.mock('../../src/components/certops/certopsEnrollmentsApi.js', async () => {
 });
 
 const KEY = 'ab'.repeat(32);
+
+/** The dialog keeps a passed check on screen until the operator continues. */
+async function continueAfterCheck(timeout = 6000) {
+  await screen.findByText(/CA and template checks passed/, {}, { timeout });
+  expect(
+    screen.queryByRole('button', { name: 'Use this certificate' })
+  ).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+}
 
 function renderPage() {
   return render(
@@ -774,12 +792,9 @@ describe('CertOpsAdcs', () => {
       });
       fireEvent.click(screen.getByRole('button', { name: 'Run check' }));
 
+      await continueAfterCheck();
       fireEvent.click(
-        await screen.findByRole(
-          'button',
-          { name: 'Use this certificate' },
-          { timeout: 5000 }
-        )
+        screen.getByRole('button', { name: 'Use this certificate' })
       );
 
       expect(confirmIssuerKeyMock).toHaveBeenCalledWith(
@@ -955,12 +970,9 @@ describe('CertOpsAdcs', () => {
       screen.queryByRole('button', { name: /Use this certificate/ })
     ).not.toBeInTheDocument();
     phase = 'new';
+    await continueAfterCheck();
     fireEvent.click(
-      await screen.findByRole(
-        'button',
-        { name: /Use this certificate/ },
-        { timeout: 6000 }
-      )
+      screen.getByRole('button', { name: /Use this certificate/ })
     );
     expect(confirmIssuerKeyMock).toHaveBeenCalledWith(
       'ws-1',
@@ -1035,12 +1047,9 @@ describe('CertOpsAdcs', () => {
       },
       { timeout: 6000 }
     );
+    await continueAfterCheck();
     expect(
-      await screen.findByRole(
-        'button',
-        { name: /Use this certificate/ },
-        { timeout: 6000 }
-      )
+      screen.getByRole('button', { name: /Use this certificate/ })
     ).toBeInTheDocument();
   }, 15000);
   async function runCheck() {
@@ -1072,6 +1081,72 @@ describe('CertOpsAdcs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run check' }));
     await waitFor(() => expect(dispatchIssuerPreflightMock).toHaveBeenCalled());
   }
+
+  it('shows the check live in the dialog while the agent works', async () => {
+    getJobMock.mockResolvedValue({ job: { status: 'running' } });
+    await runCheck();
+    const dialog = screen.getByRole('dialog');
+    expect(await within(dialog).findByTestId('live-job')).toHaveTextContent(
+      'job-rCA check activity'
+    );
+    expect(within(dialog).getByTestId('adcs-check-facts')).toHaveTextContent(
+      'member-1'
+    );
+    // The form gives way to the check, and the button says what goes on.
+    expect(within(dialog).queryByLabelText('CA config')).toBeNull();
+    expect(
+      within(dialog).getByRole('button', { name: /Checking the CA/ })
+    ).toBeDisabled();
+  }, 15000);
+
+  it('gives the form back after a minute and still takes a later verdict', async () => {
+    getJobMock.mockResolvedValue({ job: { status: 'running' } });
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    try {
+      await runCheck();
+      await screen.findByTestId('live-job');
+      const tick = () =>
+        intervals.mock.calls
+          .filter(call => call[1] === 3000)
+          .at(-1)[0]();
+      for (let i = 0; i < 20; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await act(async () => tick());
+      }
+      expect(
+        screen.getByText(/The agent has not reported a verdict yet/)
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('CA config')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Run check' })).toBeEnabled();
+
+      listIssuersMock.mockResolvedValue({
+        items: [
+          issuer({
+            id: 'issuer-new',
+            currentVersion: 0,
+            lastPreflightJobId: 'job-r',
+            lastPreflight: {
+              ...issuer().lastPreflight,
+              caConfig: 'ca01.corp.example.com\\Corp Issuing CA',
+              template: 'WebServer',
+              caCheck: { verdict: 'safe' },
+              templateCheck: { verdict: 'safe' },
+            },
+          }),
+        ],
+        pagination: { total: 1 },
+      });
+      await act(async () => tick());
+      expect(
+        screen.getByText(/CA and template checks passed/)
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(/has not reported a verdict/)
+      ).not.toBeInTheDocument();
+    } finally {
+      intervals.mockRestore();
+    }
+  }, 20000);
 
   it('says why the agent refused a check instead of waiting for a verdict', async () => {
     getJobMock.mockResolvedValue({

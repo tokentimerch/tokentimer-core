@@ -82,24 +82,15 @@ describe('AdcsStep', () => {
     expect(screen.getAllByText('To do')).toHaveLength(3);
   });
 
-  it('lets an operator confirm a reused Store issuer without a renewal profile', async () => {
-    const ctx = ctxWith({
-      adcs: { issuers: [safe], profiles: 0 },
-      progress: { windowsDestination: 'store', chosenIssuerId: safe.id },
-    });
-    ctx.controller = {
-      update: vi.fn(mutate =>
-        Promise.resolve(Object.assign(ctx.session, mutate(ctx.session)))
-      ),
-    };
-    ctx.session.intent = { goal: 'certops_adcs' };
-    show(ctx);
-    const continueWithIssuer = screen.getByTestId('adcs-use-issuer');
-    expect(continueWithIssuer.disabled).toBe(false);
-    fireEvent.click(continueWithIssuer);
-    await waitFor(() =>
-      expect(ctx.session.progress.certops.chosenIssuerConfirmed).toBe(safe.id)
+  it('asks for no separate confirmation of a reused Store issuer', () => {
+    show(
+      ctxWith({
+        adcs: { issuers: [safe], profiles: 0 },
+        progress: { windowsDestination: 'store', chosenIssuerId: safe.id },
+      })
     );
+    // The installation in the Windows store confirms it.
+    expect(screen.queryByTestId('adcs-use-issuer')).toBeNull();
     expect(screen.queryByText('AD CS renewal profile created')).toBeNull();
   });
 

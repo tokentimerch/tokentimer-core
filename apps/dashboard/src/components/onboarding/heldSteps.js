@@ -4,6 +4,7 @@
 // only when the person presses Continue.
 import { allGoals, editionStepHolds } from './editionModules.js';
 import { scopeCertops } from './certopsScope.js';
+import { windowsDestinationFor } from './certopsMatrix.js';
 import { canTickGoal } from './groupAttachment.js';
 
 const WAITING_STEPS = new Set([
@@ -42,10 +43,19 @@ export function finishesByItself(stepId, { goal, progress } = {}) {
     return !scopeCertops(progress?.certops, objective).chosenAgentId;
   }
   // The same for the Microsoft CA issuer: a chosen one is confirmed by the
-  // step's own Continue, a new one is watched until it turns done.
+  // step's own Continue, a new one is watched until it turns done. Once that
+  // is confirmed, only a job can finish the step: the installation in the
+  // Windows store, or a new CA check.
   if (stepId === 'certops_adcs') {
     const objective = allGoals()[goal]?.certopsObjective;
-    return !scopeCertops(progress?.certops, objective).chosenIssuerId;
+    const saved = scopeCertops(progress?.certops, objective);
+    if (windowsDestinationFor(saved) === 'store' && saved.storeIssueJobId) {
+      return true;
+    }
+    return (
+      !saved.chosenIssuerId ||
+      saved.chosenIssuerConfirmed === saved.chosenIssuerId
+    );
   }
   // The same for a Vault distribution the operator chose to reuse.
   if (stepId === 'certops_vault') {

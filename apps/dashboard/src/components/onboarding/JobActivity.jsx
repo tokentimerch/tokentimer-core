@@ -169,7 +169,7 @@ export function JobTimelineList({ events, label = 'Job timeline' }) {
  * Timeline and live agent output for one job, read from the server. Reads
  * the job, its event log and evidence every few seconds while the job is
  * moving and stops once it is final. The agent output panel does the same for
- * its own lines.
+ * its own lines. `onFinal` runs once, when the job is seen in its final state.
  */
 export default function JobActivity({
   workspaceId,
@@ -177,6 +177,7 @@ export default function JobActivity({
   title = 'What happened',
   outputTitle = 'Agent output',
   showOutput = true,
+  onFinal,
 }) {
   const { muted } = useDashboardTheme();
   const [state, setState] = useState({
@@ -189,6 +190,8 @@ export default function JobActivity({
   });
   const [agentLines, setAgentLines] = useState([]);
   const finalRef = useRef(false);
+  const onFinalRef = useRef(onFinal);
+  onFinalRef.current = onFinal;
 
   const load = useCallback(
     async signal => {
@@ -199,6 +202,7 @@ export default function JobActivity({
           listJobEvidence(workspaceId, jobId, { limit: 100, signal }),
         ]);
         const job = jobRes.job || jobRes;
+        const wasFinal = finalRef.current;
         finalRef.current = isJobFinal(job?.status);
         setState({
           loading: false,
@@ -208,6 +212,7 @@ export default function JobActivity({
           logPagination: logRes.pagination || null,
           evidence: evidenceRes.items || [],
         });
+        if (finalRef.current && !wasFinal) onFinalRef.current?.();
       } catch (e) {
         if (signal?.aborted) return;
         setState(s => ({

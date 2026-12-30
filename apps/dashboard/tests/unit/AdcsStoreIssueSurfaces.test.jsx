@@ -7,7 +7,7 @@ import {
   within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
   AdcsStoreIssueAttemptsProvider,
@@ -23,6 +23,11 @@ const { createJob, listAgents, listIssuers } = vi.hoisted(() => ({
   listIssuers: vi.fn(),
 }));
 
+// It reads the job on its own; onboardingJobActivity covers its content.
+vi.mock('../../src/components/onboarding/JobActivity.jsx', () => ({
+  default: ({ jobId }) => <div data-testid='live-job'>{jobId}</div>,
+  JobTimelineList: () => null,
+}));
 vi.mock('../../src/components/certops/certopsJobsApi', async original => ({
   ...(await original()),
   createJob,
@@ -243,4 +248,73 @@ it('resumes the same AD CS request after the account provider and guide are remo
       adcsStoreRequest: null,
     })
   );
+});
+
+describe('the requested certificate in the setup guide', () => {
+  const requested = {
+    chosenAgentId: agent.id,
+    chosenAgentConfirmed: agent.id,
+    storeIssueJobId: 'job-9',
+  };
+  const guide = issuance => {
+    const ctx = onboardingContext([agent], requested);
+    ctx.summary.certops.adcs.storeIssuance = issuance && {
+      jobId: 'job-9',
+      agentId: agent.id,
+      issuerId: issuer.id,
+      requested: true,
+      installed: false,
+      ...issuance,
+    };
+    render(show(<AdcsStep ctx={ctx} />));
+  };
+  const panel = () => screen.getByTestId('adcs-store-issuance');
+
+  it('can be requested as soon as an existing issuer is picked', () => {
+    const picked = { ...requested, chosenIssuerConfirmed: undefined };
+    delete picked.storeIssueJobId;
+    render(show(<AdcsStep ctx={onboardingContext([agent], picked)} />));
+    expect(
+      screen.getByRole('button', { name: 'Issue into Windows store' })
+    ).toBeEnabled();
+  });
+
+  it('shows its job live, even before the summary knows it', () => {
+    guide(null);
+    expect(panel()).toHaveTextContent('Issuance requested');
+    expect(screen.getByTestId('adcs-real-enrollment')).toBeInTheDocument();
+    expect(screen.getByTestId('live-job')).toHaveTextContent('job-9');
+  });
+
+  it('keeps the job and the link under the text once installed', () => {
+    guide({ jobStatus: 'succeeded', installed: true });
+    expect(panel()).toHaveTextContent('Installed in Windows store');
+    // Real enrollment just worked, so nothing is left to turn on.
+    expect(screen.queryByTestId('adcs-real-enrollment')).toBeNull();
+    expect(screen.getByTestId('live-job')).toHaveTextContent('job-9');
+    const link = screen.getByRole('link', { name: 'Open issuance job' });
+    expect(panel()).not.toContainElement(link);
+    expect(link).toHaveAttribute(
+      'href',
+      '/certops/jobs?workspace=workspace-1&job=job-9'
+    );
+  });
+
+  it('does not call a succeeded job installed before the store is checked', () => {
+    guide({ jobStatus: 'succeeded' });
+    expect(panel()).toHaveTextContent('Issuance requested');
+  });
+
+  it('says that nothing is installed when the job stops', () => {
+    guide({ jobStatus: 'failed' });
+    expect(panel()).toHaveTextContent('The certificate is not installed');
+    expect(panel()).toHaveTextContent('The job ended as Failed');
+  });
+
+  it('guides the approval while the job waits for one', () => {
+    guide({ jobStatus: 'pending_approval' });
+    expect(screen.getByTestId('approval-wait')).toBeInTheDocument();
+    expect(screen.queryByTestId('adcs-store-issuance')).toBeNull();
+    expect(screen.getByTestId('live-job')).toHaveTextContent('job-9');
+  });
 });

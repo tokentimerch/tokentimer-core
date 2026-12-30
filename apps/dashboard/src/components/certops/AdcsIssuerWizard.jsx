@@ -34,7 +34,10 @@ import {
   listIssuers,
 } from './certopsEnrollmentsApi';
 import LearnMorePanel from '../LearnMorePanel.jsx';
-import { Callout } from '../onboarding/panels.jsx';
+import { ApprovalWaitPanel } from '../onboarding/approvalPolicy.jsx';
+import JobActivity from '../onboarding/JobActivity.jsx';
+import { isJobFinal } from '../onboarding/jobTimeline.js';
+import { Callout, FactsList } from '../onboarding/panels.jsx';
 import { getJob } from './certopsJobsApi.js';
 import { failedPreflightMessage } from './adcsPreflightJob.js';
 import { ADCS_DOCS } from '../../utils/docsUrls.js';
@@ -159,11 +162,16 @@ export default function AdcsIssuerWizard({
   const [template, setTemplate] = useState('');
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  // The running or last check: its job, shown live here, and what it covers.
+  const [check, setCheck] = useState(null);
+  const [checkStatus, setCheckStatus] = useState('');
+  const [checkPassed, setCheckPassed] = useState(false);
+  // The job is still open after a minute: keep watching, but allow a new check.
+  const [overdue, setOverdue] = useState(false);
   const [localError, setLocalError] = useState('');
   const draftIdRef = useRef(null);
   const finishedRef = useRef(false);
   const expectedPairRef = useRef(null);
-  const preflightJobIdRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -175,6 +183,10 @@ export default function AdcsIssuerWizard({
       setTemplate('');
       setBusy(false);
       setWaiting(false);
+      setCheck(null);
+      setCheckStatus('');
+      setCheckPassed(false);
+      setOverdue(false);
       setLocalError('');
       agentSeededRef.current = false;
       return;
@@ -213,17 +225,16 @@ export default function AdcsIssuerWizard({
         if (current) setIssuer(current);
         // An agent refusal never updates the issuer, so read the job itself.
         // A job that cannot be read must not stop the wait for the verdict.
-        const jobId = preflightJobIdRef.current;
-        if (jobId) {
-          let failure = '';
+        let job = null;
+        if (check?.jobId) {
           try {
-            failure = failedPreflightMessage(
-              (await getJob(workspaceId, jobId))?.job
-            );
+            job = (await getJob(workspaceId, check.jobId))?.job;
           } catch {
-            failure = '';
+            job = null;
           }
           if (cancelled) return;
+          setCheckStatus(job?.status || '');
+          const failure = failedPreflightMessage(job);
           if (failure) {
             setWaiting(false);
             setLocalError(failure);
@@ -241,11 +252,17 @@ export default function AdcsIssuerWizard({
           pairMatches &&
           current?.lastPreflight?.templateCheck?.verdict === 'safe' &&
           current?.lastPreflight?.caCheck?.verdict === 'safe';
-        if (safe || pairMatches || attempts >= 20) {
+        if (safe || pairMatches) {
           setWaiting(false);
-          if (safe) setStep(2);
-          else if (!pairMatches) {
-            // Without this the dialog just stops waiting and says nothing.
+          setLocalError('');
+          setCheckPassed(safe);
+        } else if (attempts >= 20 && job?.status !== 'pending_approval') {
+          // A job that is still open can finish later, so keep watching it.
+          const open = Boolean(job?.status) && !isJobFinal(job.status);
+          if (open) setOverdue(true);
+          else setWaiting(false);
+          if (!open || attempts === 20) {
+            // Without this the dialog just waits and says nothing.
             setLocalError(
               'The agent has not reported a verdict yet. Check that it is online, that its enrollment rule names this CA config and template, and that TokenTimerAgent was restarted after the rule was saved. Then run the check again.'
             );
@@ -264,9 +281,15 @@ export default function AdcsIssuerWizard({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isOpen, waiting, issuer?.id, workspaceId]);
+  }, [isOpen, waiting, issuer?.id, workspaceId, check]);
 
-  const advice = step === 0 || step >= 3 ? null : adviceFor(issuer, agents);
+  const checking = waiting && !overdue;
+  // The passed check has its own message until the operator continues.
+  const advice =
+    step === 0 || step >= 3 || (step === 1 && checkPassed)
+      ? null
+      : adviceFor(issuer, agents);
+  const checkedAgent = agents.find(agent => agent.id === check?.agentId);
   const groups = groupCaCertificates(issuer?.lastPreflight?.caCertificates);
 
   async function handleDismiss() {
@@ -288,6 +311,7 @@ export default function AdcsIssuerWizard({
   async function handlePreflight() {
     setBusy(true);
     setLocalError('');
+    setOverdue(false);
     try {
       let issuerId = issuer?.id;
       if (!issuerId) {
@@ -310,11 +334,14 @@ export default function AdcsIssuerWizard({
         caConfig: caConfig.trim(),
         template: template.trim(),
       });
-      preflightJobIdRef.current = dispatched?.job?.id || null;
+      setCheck({
+        jobId: dispatched?.job?.id || '',
+        agentId,
+        caConfig: caConfig.trim(),
+        template: template.trim(),
+      });
+      setCheckStatus(dispatched?.job?.status || '');
       setWaiting(true);
-      showSuccess(
-        'Preflight dispatched. This dialog updates when the agent reports.'
-      );
     } catch (err) {
       setLocalError(errorText(err, 'Could not dispatch preflight.'));
     } finally {
@@ -387,10 +414,47 @@ export default function AdcsIssuerWizard({
                 <AlertDescription fontSize='sm'>{advice.text}</AlertDescription>
               </Alert>
             ) : null}
-            {waiting ? (
-              <Text fontSize='sm'>
-                Waiting for the agent to report the preflight verdict.
-              </Text>
+            {step === 1 && (checking || checkPassed) ? (
+              <>
+                {checkPassed ? (
+                  <Alert status='success' borderRadius='md'>
+                    <AlertIcon />
+                    <AlertDescription fontSize='sm'>
+                      The CA and template checks passed. Continue to choose the
+                      CA certificate to trust.
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  <Text fontSize='sm' role='status'>
+                    Waiting for the agent to report the preflight verdict.
+                  </Text>
+                )}
+                <FactsList
+                  testId='adcs-check-facts'
+                  items={[
+                    {
+                      label: 'Agent',
+                      value:
+                        checkedAgent?.name ||
+                        checkedAgent?.hostname ||
+                        checkedAgent?.agentId,
+                    },
+                    { label: 'CA config', value: check?.caConfig },
+                    { label: 'Template', value: check?.template },
+                  ]}
+                />
+              </>
+            ) : null}
+            {step === 1 && check?.jobId ? (
+              <>
+                <ApprovalWaitPanel job={{ status: checkStatus }} />
+                <JobActivity
+                  key={check.jobId}
+                  workspaceId={workspaceId}
+                  jobId={check.jobId}
+                  title='CA check activity'
+                />
+              </>
             ) : null}
             {step === 0 ? (
               <FormControl isRequired>
@@ -407,7 +471,7 @@ export default function AdcsIssuerWizard({
                 </FormHelperText>
               </FormControl>
             ) : null}
-            {step === 1 ? (
+            {step === 1 && !checking && !checkPassed ? (
               <Stack spacing={3}>
                 <FormControl isRequired>
                   <FormLabel {...modal.labelProps}>
@@ -541,10 +605,9 @@ export default function AdcsIssuerWizard({
                 </Alert>
                 {setupGuide ? (
                   <Text fontSize='sm'>
-                    Close this dialog to return to the setup guide. Continue
-                    with the renewal profile step and attach the profile to your
-                    certificate. A new CA check must pass after pinning before
-                    enrollment can proceed.
+                    Close this dialog to return to the setup guide. A new CA
+                    check must pass after pinning before enrollment can proceed:
+                    run it there, then follow the next step of the guide.
                   </Text>
                 ) : (
                   <Callout title='Next steps'>
@@ -580,10 +643,16 @@ export default function AdcsIssuerWizard({
               Continue
             </Button>
           ) : null}
-          {step === 1 ? (
+          {step === 1 && checkPassed ? (
+            <Button {...modal.primaryButtonProps} onClick={() => setStep(2)}>
+              Continue
+            </Button>
+          ) : null}
+          {step === 1 && !checkPassed ? (
             <Button
               {...modal.primaryButtonProps}
-              isLoading={busy || waiting}
+              isLoading={busy || checking}
+              loadingText='Checking the CA'
               isDisabled={
                 paused || !agentId || !caConfig.trim() || !template.trim()
               }

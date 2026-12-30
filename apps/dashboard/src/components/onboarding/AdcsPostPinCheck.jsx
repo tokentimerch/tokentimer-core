@@ -8,7 +8,9 @@ import {
 import { findListedIssuer } from '../certops/certopsFormat.js';
 import { getJob } from '../certops/certopsJobsApi.js';
 import { failedPreflightMessage } from '../certops/adcsPreflightJob.js';
-import { jobStatusLabel } from '../certops/certopsJobsFormat.js';
+import { issuerNeedsRecheck } from './adcsModel.js';
+import { ApprovalWaitPanel } from './approvalPolicy.jsx';
+import JobActivity from './JobActivity.jsx';
 import { StatusPanel } from './panels.jsx';
 import { isJobFinal } from './jobTimeline.js';
 
@@ -18,6 +20,7 @@ export default function AdcsPostPinCheck({
   issuer,
   agent,
   disabledReason,
+  onStarted,
   onChanged,
 }) {
   const [jobId, setJobId] = useState('');
@@ -25,6 +28,7 @@ export default function AdcsPostPinCheck({
   const [dispatching, setDispatching] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  const [passed, setPassed] = useState(false);
   const dispatchRef = useRef(false);
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
@@ -48,7 +52,7 @@ export default function AdcsPostPinCheck({
         const result = await getJob(workspaceId, jobId);
         if (cancelled) return;
         const job = result?.job || result;
-        setStatus(jobStatusLabel(job?.status));
+        setStatus(job?.status || '');
         const failure = failedPreflightMessage(job);
         if (
           failure ||
@@ -86,7 +90,7 @@ export default function AdcsPostPinCheck({
             }
             await changedRef.current?.();
             if (cancelled) return;
-            setStatus('Post-pin CA and template checks passed.');
+            setPassed(true);
             setWaiting(false);
             return;
           }
@@ -121,6 +125,7 @@ export default function AdcsPostPinCheck({
     dispatchRef.current = true;
     setDispatching(true);
     setError('');
+    setPassed(false);
     try {
       const result = await dispatchIssuerPreflight(workspaceId, issuer.id, {
         agentId: agent.id,
@@ -130,8 +135,9 @@ export default function AdcsPostPinCheck({
       if (!result?.job?.id)
         throw new Error('The CA check did not return a job.');
       setJobId(result.job.id);
-      setStatus(jobStatusLabel(result.job.status));
+      setStatus(result.job.status);
       setWaiting(true);
+      onStarted?.();
     } catch (e) {
       setError(
         e?.response?.data?.error || e.message || 'Could not start the CA check.'
@@ -142,52 +148,72 @@ export default function AdcsPostPinCheck({
     }
   };
 
+  // The summary may still ask for a check just after this one passed.
+  const finished = passed && !issuerNeedsRecheck(issuer);
   return (
-    <StatusPanel
-      status='info'
-      title='Check the pinned CA'
-      testId='adcs-issuer-recheck'
-    >
-      <VStack align='stretch' spacing={2}>
-        <Text fontSize='sm'>
-          CA approval persists. Renewal needs a safe check from the last 24
-          hours, taken after the CA certificate was pinned. A due automatic
-          renewal requests this check on its eligible agent. To verify readiness
-          now, run it here on{' '}
-          {agent?.name || agent?.hostname || 'the selected Windows agent'}. This
-          checks the CA and template; it does not issue a certificate.
-        </Text>
-        {blocked ? <Text fontSize='sm'>{blocked}</Text> : null}
-        <DashboardActionButton
-          onClick={run}
-          isDisabled={Boolean(blocked) || waiting}
-          isLoading={dispatching}
-        >
-          Run post-pin check
-        </DashboardActionButton>
-        {status ? (
-          <Text fontSize='sm' role='status'>
-            {status}
-          </Text>
-        ) : null}
-        {error ? (
-          <>
-            <Text fontSize='sm' role='alert'>
-              {error}
-            </Text>
-            {jobId ? (
+    <VStack align='stretch' spacing={3}>
+      <StatusPanel
+        status={finished ? 'success' : 'info'}
+        title={finished ? 'The pinned CA is ready' : 'Check the pinned CA'}
+        testId='adcs-issuer-recheck'
+      >
+        <VStack align='stretch' spacing={2}>
+          {finished ? null : (
+            <>
+              <Text fontSize='sm'>
+                CA approval persists. Renewal needs a safe check from the last
+                24 hours, taken after the CA certificate was pinned. A due
+                automatic renewal requests this check on its eligible agent. To
+                verify readiness now, run it here on{' '}
+                {agent?.name || agent?.hostname || 'the selected Windows agent'}
+                . This checks the CA and template; it does not issue a
+                certificate.
+              </Text>
+              {blocked ? <Text fontSize='sm'>{blocked}</Text> : null}
               <DashboardActionButton
-                onClick={() => {
-                  setError('');
-                  setWaiting(true);
-                }}
+                onClick={run}
+                isDisabled={Boolean(blocked) || waiting}
+                isLoading={dispatching}
               >
-                Refresh check result
+                Run post-pin check
               </DashboardActionButton>
-            ) : null}
-          </>
-        ) : null}
-      </VStack>
-    </StatusPanel>
+            </>
+          )}
+          {passed || (waiting && status !== 'pending_approval') ? (
+            <Text fontSize='sm' role='status'>
+              {passed
+                ? 'Post-pin CA and template checks passed.'
+                : 'The check is running. You can follow it below.'}
+            </Text>
+          ) : null}
+          {error ? (
+            <>
+              <Text fontSize='sm' role='alert'>
+                {error}
+              </Text>
+              {jobId ? (
+                <DashboardActionButton
+                  onClick={() => {
+                    setError('');
+                    setWaiting(true);
+                  }}
+                >
+                  Refresh check result
+                </DashboardActionButton>
+              ) : null}
+            </>
+          ) : null}
+        </VStack>
+      </StatusPanel>
+      <ApprovalWaitPanel job={{ status }} />
+      {jobId ? (
+        <JobActivity
+          key={jobId}
+          workspaceId={workspaceId}
+          jobId={jobId}
+          title='CA check activity'
+        />
+      ) : null}
+    </VStack>
   );
 }

@@ -6,6 +6,7 @@ import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock } from './blocks.jsx';
 import JobActivity from './JobActivity.jsx';
+import { isJobFinal } from './jobTimeline.js';
 import { Callout, StatusPanel, StatusTag, StepCard } from './panels.jsx';
 import { GOALS } from './modules.js';
 import {
@@ -307,9 +308,7 @@ export function ExecutionStep({ ctx }) {
           job={job}
           title='The test job is waiting for approval'
         />
-        {job &&
-        job.status !== 'dry_run_complete' &&
-        job.status !== 'pending_approval' ? (
+        {isJobFinal(job?.status) && job.status !== 'dry_run_complete' ? (
           <StatusPanel status='warning' title='The test job has not passed'>
             The test job is {job.status}. A passing dry run ends as
             dry_run_complete, not as succeeded.
