@@ -744,7 +744,7 @@ function ConsumerForm({ consumer, agents, disabled, onSave, onCancel }) {
     'win32';
   const storeConnector = 'windows-material-store-only-v1';
   const storeCapable =
-    agent?.declaredCapabilities?.includes(storeConnector) ||
+    agent?.declared_capabilities?.includes(storeConnector) ||
     (editingSameAgent && consumer.connector === storeConnector);
   const windowsStore = windows && binding.verificationPolicy === 'installed';
   return (
