@@ -634,6 +634,7 @@ jobs:
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
               await client.query('CREATE DATABASE issuer_revocation_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
+              await client.query('CREATE DATABASE weekly_digest_claim_ci_test');
               await client.query('CREATE DATABASE pagerduty_ci_issue364_test');
               for (const history of ['78','80','81','82','92','94','legacy79','legacy81']) {
                 await client.query(`CREATE DATABASE pd_${history}_migration_issue364_test`);
@@ -704,6 +705,14 @@ jobs:
           DELIVERY_WORKER_DB_USER: ${{ env.DB_USER }}
           DELIVERY_WORKER_DB_PASSWORD: ${{ env.DB_PASSWORD }}
         run: node --test --test-force-exit tests/postgres/delivery-worker-ledger.test.js
+      - name: Verify weekly digest recipient claims and retries
+        env:
+          RV_TEST_DB_HOST: ${{ env.DB_HOST }}
+          RV_TEST_DB_PORT: ${{ env.DB_PORT }}
+          RV_TEST_DB_NAME: weekly_digest_claim_ci_test
+          RV_TEST_DB_USER: ${{ env.DB_USER }}
+          RV_TEST_DB_PASSWORD: ${{ env.DB_PASSWORD }}
+        run: node --test --test-force-exit tests/postgres/weekly-digest-claim.test.js
       - name: Prove lifecycle policy, concurrent verification, incident and retention fences
         env:
           DB_NAME: distribution_lifecycle_c1_test

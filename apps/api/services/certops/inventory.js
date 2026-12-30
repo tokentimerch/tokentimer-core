@@ -1150,6 +1150,7 @@ async function refreshManagedCertificateById(
             status = CASE
               WHEN managed_certificates.status IN (${RETIRE_STATUS_SQL_LIST})
               THEN managed_certificates.status
+              WHEN managed_certificates.status = 'active' THEN 'active'
               ELSE $4
             END,
             name = COALESCE($5, name),

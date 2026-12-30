@@ -1482,7 +1482,7 @@ export default function CreateManualJobModal({
                         : 'Create an API token scoped to a cluster on the API Tokens tab first, then come back here.'}
                     </FormHelperText>
                   </FormControl>
-                  <SimpleGrid columns={2} spacing={2}>
+                  <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                     <FormControl isRequired>
                       <FormLabel fontSize='sm'>Namespace</FormLabel>
                       <Input
@@ -1525,7 +1525,7 @@ export default function CreateManualJobModal({
                       TokenTimer.
                     </FormHelperText>
                   </FormControl>
-                  <SimpleGrid columns={2} spacing={2}>
+                  <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                     <FormControl isRequired>
                       <FormLabel fontSize='sm'>Issuer kind</FormLabel>
                       <Select
@@ -1811,7 +1811,7 @@ export default function CreateManualJobModal({
                             autoComplete='off'
                           />
                         </FormControl>
-                        <SimpleGrid columns={2} spacing={2}>
+                        <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                           <FormControl isRequired={isIssue}>
                             <FormLabel fontSize='xs' mb={0.5}>
                               Command ref

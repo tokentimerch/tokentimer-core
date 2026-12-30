@@ -152,6 +152,25 @@ describe("one HTTP-01 run on a POSIX host", { skip: LINUX_SKIP }, () => {
     assert.equal(fs.existsSync(lockPath), false);
   });
 
+  // skip-reason: platform - root bypasses the directory permissions under test.
+  it("reports an unwritable lock before Certbot starts under POSIX permissions", { skip: process.getuid?.() === 0 }, async () => {
+    const host = createHost();
+    const directory = path.dirname(host.certbotConfigDir);
+    fs.chmodSync(directory, 0o500);
+    try {
+      const result = await withWebrootChallenge(host, () => assert.fail("unexpected Certbot run"));
+      assert.equal(result.code, HTTP01_CODES.STATE_LOCK_FAILED);
+    } finally {
+      fs.chmodSync(directory, 0o700);
+    }
+  });
+
+  it("preserves an aborted execution lease", async () => {
+    const reason = new Error("lease expired");
+    const host = { ...createHost(), signal: AbortSignal.abort(reason) };
+    await assert.rejects(withWebrootChallenge(host, () => assert.fail("unexpected Certbot run")), reason);
+  });
+
   it("runs simultaneous attempts one after the other", async () => {
     const { webroot, certbotConfigDir } = createHost();
     let active = 0;

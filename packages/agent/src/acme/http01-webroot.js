@@ -15,7 +15,7 @@ const path = require("node:path");
 
 const CHALLENGE_SUBDIRECTORY = ".well-known/acme-challenge";
 const WEBROOT_REF_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
-const WEBROOT_PATH_PATTERN = /^(?:\/[A-Za-z0-9 _.@+:=-]+)+$/;
+const WEBROOT_PATH_PATTERN = /^(?:\/[A-Za-z0-9_.@+:=-]+)+$/;
 const HOSTNAME_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const MAX_WEBROOTS = 64;
@@ -36,6 +36,7 @@ const HTTP01_CODES = Object.freeze({
   WEBROOT_WORLD_WRITABLE: "HTTP01_WEBROOT_WORLD_WRITABLE",
   WEBROOT_READ_ONLY: "HTTP01_WEBROOT_READ_ONLY",
   WEBROOT_NOT_WRITABLE: "HTTP01_WEBROOT_NOT_WRITABLE",
+  STATE_LOCK_FAILED: "HTTP01_STATE_LOCK_FAILED",
   CLIENT_BUSY: "HTTP01_CLIENT_BUSY",
   PORT80_UNREACHABLE: "HTTP01_PORT80_UNREACHABLE",
   CHALLENGE_NOT_SERVED: "HTTP01_CHALLENGE_NOT_SERVED",
@@ -65,6 +66,15 @@ function isDomainCovered(name, allowed) {
   return name === allowed || name.endsWith(`.${allowed}`);
 }
 
+function isWebrootPath(value) {
+  return (
+    typeof value === "string" &&
+    value !== "/etc" &&
+    WEBROOT_PATH_PATTERN.test(value) &&
+    path.posix.normalize(value) === value
+  );
+}
+
 /**
  * Validates the optional `acmeWebroots` block of the agent's config.json.
  *
@@ -86,12 +96,10 @@ function validateAcmeWebroots(raw) {
     if (!isPlainObject(entry)) throw invalid(`.${ref} must be an object`);
     const unknown = Object.keys(entry).filter((key) => key !== "path" && key !== "domains");
     if (unknown.length > 0) throw invalid(`.${ref} has unknown field(s): ${unknown.join(", ")}`);
-    if (
-      typeof entry.path !== "string" ||
-      !WEBROOT_PATH_PATTERN.test(entry.path) ||
-      path.posix.normalize(entry.path) !== entry.path
-    ) {
-      throw invalid(`.${ref}.path must be an absolute Linux directory without "..", a trailing slash or special characters`);
+    if (!isWebrootPath(entry.path)) {
+      throw invalid(
+        `.${ref}.path must name an absolute site directory without "..", spaces, a trailing slash or special characters`,
+      );
     }
     if (!Array.isArray(entry.domains) || entry.domains.length === 0) {
       throw invalid(`.${ref}.domains must list the names this webroot serves`);
@@ -299,7 +307,7 @@ function classifyCertbotHttp01Failure({ stdout = "", stderr = "" }) {
   if (/Another instance of Certbot is already running/.test(`${stdout}\n${stderr}`)) {
     return failure(HTTP01_CODES.CLIENT_BUSY, "another Certbot run uses this agent's state directory. Retry later");
   }
-  const reported = /^ *Domain: *(\S+)\n *Type: *(\S+)\n *Detail: *(.*)$/m.exec(stdout.replace(/\r\n/g, "\n"));
+  const reported = /^ *(?:Domain|Identifier): *(\S+)\n *Type: *(\S+)\n *Detail: *(.*)$/m.exec(stdout.replace(/\r\n/g, "\n"));
   const problem = reported && Object.hasOwn(CA_PROBLEMS, reported[2]) ? CA_PROBLEMS[reported[2]] : null;
   if (!problem) return null;
   return failure(problem.code, `${printable(reported[1])}: ${problem.hint}. CA response: ${printable(reported[3])}`);
@@ -308,6 +316,7 @@ function classifyCertbotHttp01Failure({ stdout = "", stderr = "" }) {
 module.exports = {
   HTTP01_CODES,
   WEBROOT_REF_PATTERN,
+  isWebrootPath,
   validateAcmeWebroots,
   authorizeHttp01,
   inspectWebroot,

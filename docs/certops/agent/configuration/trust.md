@@ -75,6 +75,10 @@ TokenTimer lists the addresses that certificates advertise and prepares the
 setting. It cannot change the agent, and an address read from a certificate is
 never contacted before you approve it.
 
+The check needs an OCSP address or a complete CRL. Let's Encrypt and Google Trust
+Services publish only partitioned CRLs, which the agent cannot read yet. Their
+certificates stay without a result.
+
 ### Approve origins
 
 You need the workspace manager or admin role, an agent that has reported a
@@ -83,7 +87,9 @@ certificate, and administrator access to the agent host.
 1. Open **Certificate Management**, then the **Certificates** tab. Open the
    certificate and find **Revocation check**.
 2. Select **Review addresses**. Each address shows its CA, whether it serves a
-   CRL or OCSP, and whether the agent may contact it.
+   CRL or OCSP, and whether the agent may contact it. If the list is partial
+   or the approval counts disagree, check `config.json` on the agent. Keep
+   existing approvals until **Refresh** shows a complete, consistent list.
 3. Select the addresses you recognize. This also turns on **Check revocation on
    this agent**. The console prepares the setting and the commands of the next
    steps for this agent.
@@ -199,11 +205,11 @@ Copy-Item C:\ProgramData\TokenTimerAgent\state\config.json.bak C:\ProgramData\To
 | **Response out of date** | The next update time has passed. | Publish a new CRL or OCSP response, then check the host clock. |
 | **Response could not be verified** | The response is malformed, not signed by the issuing CA, or an OCSP response that includes the certificate of the issuing CA. | Check which CA the server publishes for. In the last case, remove that certificate from the OCSP responses or publish a CRL. |
 | **Certificate unknown to the server** | The OCSP server does not know the certificate. | Check that it is configured for the issuing CA. |
-| **Format not supported** | The certificate offers only LDAP or a restricted CRL scope. | Publish an HTTP CRL or an OCSP address. |
+| **Format not supported** | The CA offers only LDAP or a restricted CRL scope, such as the partitioned CRLs of Let's Encrypt and Google Trust Services. | For a private CA, publish a complete HTTP CRL or an OCSP address. For a public CA, leave the agent as it is. |
 | **No address in the certificate** | The certificate or a CA above it lists neither a CRL nor an OCSP address. | Add one to the CA configuration. New certificates will include it. |
 | **Chain not trusted** | The agent host does not trust the root CA. | Install the root, or list it in `trustAnchorFiles`. |
 | **CA certificates unavailable** | The agent cannot read its trusted CAs, or an intermediate CA is missing. | Check that the files in `trustAnchorFiles` and `intermediateFiles` exist and are readable. |
-| **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | Remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. |
+| **Several CA chains found** | A cross-signed CA gives the certificate more than one trusted chain. | For a private CA, remove the cross-signed CA certificate from the certificate file, `intermediateFiles`, or the CA store of the host. For a public CA, keep it: some clients need it. |
 | **Too many CA certificates** | The host supplies more CA certificates than one check accepts. | Remove the CA certificates you do not need. |
 | **Check could not run** | The verification program returned no result. | Check that the installation is complete, then restart the agent. |
 | **Report not usable** | The last report was incomplete or inconsistent. | Check the host clock and update the agent, then restart it to start a scan. |

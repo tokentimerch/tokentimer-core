@@ -115,7 +115,7 @@ In remaining workspaces, TokenTimer disables only an unchanged contact it can id
 
 A workspace with no members is kept for recovery. A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
 
-If a step fails, nothing is deleted and you can try again. The API logs the cause as `Error deleting user account`.
+If the connection closes before you see confirmation, ask your administrator to check whether the account still exists before trying again. The API logs deletion errors as `Error deleting user account`.
 
 ## Auth tuning
 

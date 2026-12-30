@@ -913,7 +913,7 @@ function validateAcmeChallenge(payload) {
     acmeKind: payload.acmeKind,
     names: [payload.target?.reference, ...(Array.isArray(payload.sans) ? payload.sans : [])],
     targetTypes: [payload.target, ...targets].map((target) => target?.type),
-    hasDns: payload.dnsProvider != null || payload.dnsZone != null,
+    hasDns: payload.dnsProvider !== undefined || payload.dnsZone !== undefined,
     hasPublication: payload.publication != null || payload.publicationDestination != null,
   });
   if (problem) throw executionFieldError("challengeType", problem);
@@ -1542,6 +1542,10 @@ async function resolveManagedCertificateJobDefaults({
             mc.source,
             mc.source_ref,
             mc.reconciliation_reason,
+            CASE WHEN $3::boolean THEN (
+              SELECT status FROM certops_agents
+               WHERE workspace_id = mc.workspace_id AND id = mc.deployed_agent_id
+            ) END AS deployment_agent_status,
             mc.deployed_agent_id,
             mc.public_metadata->'controllerObservation'->>'agentId'
               AS discovery_agent_id,
@@ -1617,6 +1621,14 @@ async function resolveManagedCertificateJobDefaults({
   // The webroot belongs to one host, so an HTTP-01 renewal stays with the
   // agent that installed the certificate.
   if (operation === "renew" && usesHttp01(payload)) {
+    if (row.deployment_agent_status === "retired") {
+      const error = serviceError(
+        "The HTTP-01 agent has been retired. Discover the certificate file on the replacement host and set up renewal on the new record.",
+        CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE,
+      );
+      error.agentRetired = true;
+      throw error;
+    }
     return { autoAssignedAgentId: row.deployed_agent_id || null };
   }
 

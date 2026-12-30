@@ -462,7 +462,7 @@ function createPolicyEngine(policyConfig, { declaredTargetSelectors = [] } = {})
    * @returns {{ allowed: true } | ReturnType<typeof reject>}
    */
   function checkDnsZone(zone) {
-    const isAllowed = policyConfig.allowedDnsZones.some((allowedZone) =>
+    const isAllowed = typeof zone === "string" && policyConfig.allowedDnsZones.some((allowedZone) =>
       isZoneCoveredBy(zone, allowedZone),
     );
 

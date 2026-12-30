@@ -6201,7 +6201,7 @@ paths:
       tags: [Workspaces]
       summary: Trigger auto-sync run
       operationId: triggerAutoSyncRun
-      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> Requests a run of an enabled auto-sync configuration. The worker starts it at once, without waiting for the schedule, or after the run already in progress. Requests made before the worker starts one share the same run. To follow the result, find `run_generation` in the run history. TokenTimer Cloud does not offer auto-sync (this route returns 404).
+      description: <span class="tt-deployment-badge tt-deployment-badge--selfhosted">Self-hosted / Enterprise only</span> The API saves a request for an enabled configuration and tries to start a background sync. Requests made during an active run share one follow-up. If the API cannot start the run, the scheduled worker can pick it up. Match the returned `run_generation` to `generation` in the run history to check the result. TokenTimer Cloud does not offer auto-sync (this route returns 404).
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -6211,7 +6211,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Request saved. The run itself appears in the run history once the worker claims it.
+          description: Request saved. The run appears in the run history when it starts.
           content:
             application/json:
               schema:
@@ -6671,7 +6671,8 @@ paths:
       description: >-
         Returns the caller's persisted onboarding intent, progress and
         non-secret operation references for this workspace. A session that has
-        never been written has revision 0.
+        never been written has revision 0. A saved session includes its
+        setup record UUID (id) and revision for conditional resets.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/onboardingFlowParam"
@@ -7263,10 +7264,31 @@ paths:
       tags: [Workspaces]
       summary: Reset the caller's onboarding session
       operationId: resetOnboardingSession
-      description: Deletes the caller's session. Created assets are not touched.
+      description: >-
+        Deletes only the caller's setup progress. Created assets are kept.
+        To restart a displayed guide, send its id and revision together.
+        A request without a body or with an empty object explicitly clears the current session.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - $ref: "#/components/parameters/onboardingFlowParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+                - maxProperties: 0
+                - required: [expectedId, expectedRevision]
+              properties:
+                expectedId:
+                  type: string
+                  format: uuid
+                expectedRevision:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                  example: 1
       responses:
         "200":
           description: Reset result
@@ -7281,6 +7303,22 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The session changed or was removed. Resume the current session instead of retrying the reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, error, current]
+                properties:
+                  code:
+                    type: string
+                    enum: [REVISION_CONFLICT]
+                  error:
+                    type: string
+                  current:
+                    type: object
+                    additionalProperties: true
         "500":
           $ref: "#/components/responses/InternalError"
   /api/v1/workspaces/{id}/contacts/{contactId}:

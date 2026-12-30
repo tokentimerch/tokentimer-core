@@ -102,14 +102,19 @@ function result(eligible, reason, determinate = true) {
  * Liveness is deliberately separate: dispatch authentication proves the
  * caller is live, while health combines this result with last-seen state.
  */
-function evaluateAgentJobEligibility({
+function evaluateAgentJobEligibility(args = {}) {
+  return checkEligibility(args, false);
+}
+
+function checkEligibility({
   agent,
   job,
   compatibility,
   env = process.env,
   now = Date.now(),
-} = {}) {
+}, offlineExplanation) {
   if (!agent || !job) return result(false, "facts_unavailable", false);
+  if (agent.status === "retired") return result(false, "agent_retired");
   if (["revoke-from-issuer", "verify-issuer-revocation"].includes(job.operation) &&
       (agent.platform !== "linux" || !job.assignedAgentId ||
        !["issuer-acme-revocation-v1", EVIDENCE_CLAIM_BINDING_CAPABILITY].every(capability =>
@@ -125,11 +130,16 @@ function evaluateAgentJobEligibility({
     return result(false, "certbot_account_evidence_capability_unavailable");
   }
   // An older agent would ignore the challenge fields and try DNS-01.
-  if (job.payload?.challengeType !== undefined &&
-      (agent.platform !== "linux" || !job.assignedAgentId ||
-       !hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
-         capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability: HTTP01_CAPABILITY, env, now }))) {
-    return result(false, HTTP01_CAPABILITY_REASON);
+  if (job.payload?.challengeType !== undefined) {
+    // A missed heartbeat also ages the declaration. Retain that dependency
+    // for offline alerts only. Dispatch always requires fresh capabilities.
+    const supportsHttp01 = offlineExplanation
+      ? persistedTextArray(agent.declaredCapabilities)?.includes(HTTP01_CAPABILITY)
+      : hasFreshCapability({ declaredCapabilities: agent.declaredCapabilities,
+          capabilitiesUpdatedAt: agent.capabilitiesUpdatedAt, capability: HTTP01_CAPABILITY, env, now });
+    if (agent.platform !== "linux" || !job.assignedAgentId || !supportsHttp01) {
+      return result(false, HTTP01_CAPABILITY_REASON);
+    }
   }
   const binding = job.payload?.target?.type === "windows-iis" ? job.payload.target.binding : null;
   if (binding?.address != null && binding.address !== "*" && binding.address !== "0.0.0.0" &&
@@ -158,7 +168,6 @@ function evaluateAgentJobEligibility({
   if (routing.executorKind !== "agent") {
     return result(false, "executor_lane_mismatch");
   }
-  if (agent.status === "retired") return result(false, "agent_retired");
   if (!compatibility || typeof compatibility.compatibilityState !== "string") {
     return result(false, "compatibility_unknown", false);
   }
@@ -314,12 +323,12 @@ function evaluateAgentJobEligibility({
 }
 
 /**
- * Same verdict as evaluateAgentJobEligibility, for explanation surfaces. When
+ * Includes a known offline HTTP-01 dependency for explanations only. When
  * the only blocker is the AD CS gate, the reason names it; any other blocker
  * is reported instead, so the explanation never hides a second problem.
  */
 function explainAgentJobEligibility(args = {}) {
-  const evaluation = evaluateAgentJobEligibility(args);
+  const evaluation = checkEligibility(args, args.offline === true);
   if (evaluation.reason !== ADCS_ENROLL_CAPABILITY_REASON) return evaluation;
   const withoutGate = evaluateAgentJobEligibility({
     ...args,

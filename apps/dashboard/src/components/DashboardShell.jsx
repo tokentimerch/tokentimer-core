@@ -118,7 +118,7 @@ function notificationActionHint(notification) {
     notification.id === 'alerts-disabled' ||
     notification.id === 'no-contacts-defined'
   ) {
-    return 'Go to Preferences to update alert settings.';
+    return 'Open Workspace preferences to update alert settings.';
   }
   return 'Open related page';
 }

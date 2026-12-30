@@ -640,6 +640,7 @@ function indexWebhooksByUrl(webhookUrls) {
 }
 
 export async function deliverRecipientDigest({
+  digestRecipientId,
   row,
   ws,
   weekStartDate,
@@ -657,6 +658,7 @@ export async function deliverRecipientDigest({
       ws.workspace_name,
     );
     return sendEmailNotification({
+      logRef: { digestRecipientId },
       to: row.recipientKey,
       subject,
       text,
@@ -689,6 +691,7 @@ export async function deliverRecipientDigest({
         },
       );
       return sendWhatsApp({
+        logRef: { digestRecipientId },
         to: row.recipientKey,
         contentSid,
         contentVariables,
@@ -696,6 +699,7 @@ export async function deliverRecipientDigest({
       });
     }
     return sendWhatsApp({
+      logRef: { digestRecipientId },
       to: row.recipientKey,
       body: buildDigestWhatsAppText(tokens, groupNames, ws.workspace_name),
       idempotencyKey,
@@ -1123,6 +1127,7 @@ async function deliverWeeklyDigests() {
           if (typeof timer.unref === "function") timer.unref();
           try {
             sendResult = await deliverRecipientDigest({
+              digestRecipientId: claim.id,
               row,
               ws,
               weekStartDate,
@@ -1143,10 +1148,10 @@ async function deliverWeeklyDigests() {
           }
         });
         if (outcome.completion === "rejected") {
-          logger.warn("Digest delivery rejected", {
-            ...digestRef,
-            ...failureMetadata(sendResult),
-          });
+          // Webhooks have no separate provider error log. Count a rejection once.
+          const failure = { ...digestRef, ...failureMetadata(sendResult) };
+          if (sendResult && row.channel === "webhook") logger.error("Digest delivery rejected", failure);
+          else logger.warn("Digest delivery rejected", failure);
           try {
             cWeeklyDigestSent.labels(row.channel, "failure").inc();
           } catch (_) {}

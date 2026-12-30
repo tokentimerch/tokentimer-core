@@ -458,7 +458,9 @@ describe('IssuerRevocationPanel: the four stages', () => {
     );
     renderPanel();
     expect(
-      await screen.findByText(/The request may have reached the CA/)
+      await screen.findByText(
+        /The CA outcome is unknown\. The request may have reached the CA/
+      )
     ).toBeInTheDocument();
     expect(
       screen.getByText(/TokenTimer never resends it automatically/)
