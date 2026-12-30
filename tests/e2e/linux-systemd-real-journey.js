@@ -357,13 +357,11 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       });
       require("../../scripts/certops-linux-published-package").verifyTree(`${ROOT}/app`, vaultCleanup.fileInventory, { installed: true });
     } else {
-      const waitPublishedWindow = async () => {
-        if (!published) return;
-        await installedDiscovery.waitForStartWindow({ serviceProperty, checkProcess: async () => {
-          const pid = await identity(false);
-          return { pid, birth: processBirth(pid) };
-        } });
-      };
+      const waitStartWindow = () => installedDiscovery.waitForStartWindow({ serviceProperty, checkProcess: async () => {
+        const pid = await identity(false);
+        return { pid, birth: processBirth(pid) };
+      } });
+      const waitPublishedWindow = async () => { if (published) await waitStartWindow(); };
       const beforeRestart = await lastSeen();
       fs.chmodSync(writeFixture.allowed,0o777);fs.chmodSync(writeFixture.denied,0o777);
       command("runuser",["-u",USER,"--",nodeBinary,writeFixture.probe,writeFixture.allowed,writeFixture.denied,"dac"]);
@@ -394,7 +392,7 @@ module.exports = async function qualifyLinuxSystemd({ pool, baseUrl, workspaceId
       await waitFor(async () => Date.parse(await lastSeen()) > Date.parse(seenBeforeCrash), "recovered service authenticates again");
       assert.equal(digest(credential), originalCredential);
       if(published) await require("./helpers/linux-systemd-published-upgrade").qualifyPublishedUpgrade({published,pool,workspaceId,userId,agentId,baseUrl,repoRoot,nodeBinary,writeFixture,command,waitFor,mainPid,identity,lastSeen,createBootstrap,uid,gid,waitPublishedWindow});
-      else await require("./helpers/linux-systemd-reapply").qualifyReapply({pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid});
+      else await require("./helpers/linux-systemd-reapply").qualifyReapply({pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid,waitStartWindow});
       await installedDiscovery.qualifyInstalledDiscovery({pool,workspaceId,agentId,agentRowId,baseUrl,repoRoot,writeFixture,uid,gid,command,waitFor,mainPid,identity,serviceProperty,registerResource:resource=>discoveryResources.push(resource)});
       installedDiscovery.assertCompletion(ownershipPlan,process.env.RUNNER_TEMP);
       const { retireAgent } = require("../../apps/api/services/certops/agentRegistry");
