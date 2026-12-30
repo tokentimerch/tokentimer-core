@@ -141,6 +141,32 @@ describe('inline AD CS post-pin check', () => {
     unmount();
   });
 
+  it('stops waiting when another check has replaced it', async () => {
+    listIssuers.mockResolvedValue({
+      items: [{ ...safe, lastPreflightJobId: 'newer-job' }],
+    });
+    vi.useFakeTimers();
+    try {
+      const { onChanged } = show();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Run post-pin check' })
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'no longer the latest one'
+      );
+      expect(
+        screen.getByRole('button', { name: 'Run post-pin check' })
+      ).toBeEnabled();
+      expect(onChanged).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [
       'unsafe template',

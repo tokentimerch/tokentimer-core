@@ -174,6 +174,29 @@ describe('JobActivity', () => {
     expect(onFinal).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the job again at once when the caller knows that it is over', async () => {
+    const view = knownStatus => (
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <JobActivity
+            workspaceId='ws'
+            jobId='j1'
+            showOutput={false}
+            knownStatus={knownStatus}
+          />
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+    api.getJob.mockResolvedValue({ job: { ...doneJob, status: 'running' } });
+    const { rerender } = render(view('running'));
+    await screen.findByText(/Running on the agent/);
+    api.getJob.mockResolvedValue({ job: doneJob });
+    rerender(view('succeeded'));
+    // The next timed read would come only after four seconds.
+    expect(await screen.findByText('Finished: Succeeded')).toBeVisible();
+    expect(api.getJob).toHaveBeenCalledTimes(2);
+  });
+
   it('notes when the event list is truncated', async () => {
     api.listJobLog.mockResolvedValue({
       items: [

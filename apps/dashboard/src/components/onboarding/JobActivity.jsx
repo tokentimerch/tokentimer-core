@@ -170,6 +170,8 @@ export function JobTimelineList({ events, label = 'Job timeline' }) {
  * the job, its event log and evidence every few seconds while the job is
  * moving and stops once it is final. The agent output panel does the same for
  * its own lines. `onFinal` runs once, when the job is seen in its final state.
+ * `knownStatus` is the job status that the caller already shows: once it is
+ * final, the job is read again at once, so both say the same thing.
  */
 export default function JobActivity({
   workspaceId,
@@ -177,6 +179,7 @@ export default function JobActivity({
   title = 'What happened',
   outputTitle = 'Agent output',
   showOutput = true,
+  knownStatus,
   onFinal,
 }) {
   const { muted } = useDashboardTheme();
@@ -241,6 +244,15 @@ export default function JobActivity({
   }, [workspaceId, jobId, load]);
 
   const { job } = state;
+  const behind =
+    Boolean(job) && !isJobFinal(job.status) && isJobFinal(knownStatus);
+  useEffect(() => {
+    if (!behind) return undefined;
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, [behind, load]);
+
   const events = buildJobTimeline({
     job,
     logEntries: state.logEntries,

@@ -47,6 +47,7 @@ export default function AdcsPostPinCheck({
     if (!waiting || !jobId) return undefined;
     let cancelled = false;
     let timer;
+    let readsAfterSuccess = 0;
     const poll = async () => {
       try {
         const result = await getJob(workspaceId, jobId);
@@ -91,6 +92,14 @@ export default function AdcsPostPinCheck({
             await changedRef.current?.();
             if (cancelled) return;
             setPassed(true);
+            setWaiting(false);
+            return;
+          }
+          readsAfterSuccess += 1;
+          if (readsAfterSuccess >= 3) {
+            setError(
+              'This check is no longer the latest one for the issuer. Run the post-pin check again.'
+            );
             setWaiting(false);
             return;
           }
@@ -212,6 +221,7 @@ export default function AdcsPostPinCheck({
           workspaceId={workspaceId}
           jobId={jobId}
           title='CA check activity'
+          knownStatus={status}
         />
       ) : null}
     </VStack>

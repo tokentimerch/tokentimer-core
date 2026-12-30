@@ -326,9 +326,8 @@ describe('the requested certificate in the setup guide', () => {
       'Check this request before you ask again'
     );
     expect(panel()).toHaveTextContent('Install failed');
-    expect(panel()).toHaveTextContent(
-      'tick "Show not started or install failed"'
-    );
+    // The list shows these rows from the start: there is no box to tick.
+    expect(panel()).toHaveTextContent('in the Enrollments list. Finish it');
     expect(screen.getByRole('link', { name: 'Open Renewals' })).toHaveAttribute(
       'href',
       // Opens the AD CS issuers section, just above the enrollment list.

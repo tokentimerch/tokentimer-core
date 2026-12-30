@@ -23,6 +23,7 @@ import {
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { jobStatusLabel } from '../certops/certopsJobsFormat.js';
 import {
   ApprovalPolicyNote,
   ApprovalWaitPanel,
@@ -79,6 +80,8 @@ export function ExecutionStep({ ctx }) {
   const agents = agentsFor(allAgents, agent);
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
+  // Kept apart: the next successful read clears it, not the error of an action.
+  const [readError, setReadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [attemptId] = useState(() => globalThis.crypto.randomUUID());
   const { required: approvalRequired } = useJobApprovalPolicy(ctx.workspaceId);
@@ -99,6 +102,7 @@ export function ExecutionStep({ ctx }) {
       if (shownJobId.current !== saved.dryRunJobId) return;
       const next = res.job || res;
       setJob(next);
+      setReadError('');
       // The journey is planned from the workspace summary, so it has to be
       // re-read once the test job reaches its final state or the guide would
       // keep showing this step after it passed.
@@ -110,13 +114,15 @@ export function ExecutionStep({ ctx }) {
         await current.refresh();
       }
     } catch (e) {
-      setError(e.message);
+      if (shownJobId.current !== saved.dryRunJobId) return;
+      setReadError(e.message);
     }
   }, [ctx.workspaceId, saved.dryRunJobId]);
 
   useEffect(() => {
     shownJobId.current = saved.dryRunJobId || null;
     setJob(shown => (shown?.id === saved.dryRunJobId ? shown : null));
+    setReadError('');
     loadJob();
     if (!saved.dryRunJobId) return undefined;
     const t = setInterval(loadJob, 5000);
@@ -261,7 +267,9 @@ export function ExecutionStep({ ctx }) {
       }
     >
       <VStack align='stretch' spacing={4}>
-        {error ? <DashboardErrorAlert>{error}</DashboardErrorAlert> : null}
+        {error || readError ? (
+          <DashboardErrorAlert>{error || readError}</DashboardErrorAlert>
+        ) : null}
         <VStack
           as='ol'
           align='stretch'
@@ -326,9 +334,9 @@ export function ExecutionStep({ ctx }) {
         />
         {testStopped ? (
           <StatusPanel status='warning' title='The test job has not passed'>
-            The test job is {job.status}. A passing dry run ends as
-            dry_run_complete, not as succeeded. Fix the cause shown below, then
-            send a new test job.
+            The test job ended as {jobStatusLabel(job.status)}. A passing test
+            ends as {jobStatusLabel('dry_run_complete')}. Fix the cause shown
+            below, then send a new test job.
           </StatusPanel>
         ) : null}
         {saved.dryRunJobId ? (

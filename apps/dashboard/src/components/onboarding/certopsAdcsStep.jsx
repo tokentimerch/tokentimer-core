@@ -132,9 +132,6 @@ function PageLink({ to, children }) {
   );
 }
 
-// Hidden from the enrollment list on the Renewals page until its box is ticked.
-const PARKED_STATES = new Set(['requested', 'install_failed']);
-
 /** What the panel says for each stage of the store installation. */
 function storeIssuancePanel(stage, issuance) {
   const state = issuance?.enrollmentState;
@@ -171,11 +168,7 @@ function storeIssuancePanel(stage, issuance) {
       return {
         status: 'warning',
         title: 'Check this request before you ask again',
-        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals, find it under AD CS issuers in the Enrollments list${
-          PARKED_STATES.has(state)
-            ? ' (tick "Show not started or install failed")'
-            : ''
-        }, finish or cancel it there, then come back here.`,
+        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals and find it under AD CS issuers, in the Enrollments list. Finish it there, or cancel it once you have checked that your CA did not issue a certificate. Then come back here.`,
       };
     case 'waiting':
       return {
@@ -248,6 +241,7 @@ function StoreIssuance({
         workspaceId={workspaceId}
         jobId={jobId}
         title='What happened to this request'
+        knownStatus={status}
         onFinal={stage === 'installed' ? undefined : onFinal}
       />
       <PageLink

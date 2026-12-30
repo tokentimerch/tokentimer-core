@@ -22,6 +22,7 @@ const {
   createIssuerMock,
   dispatchIssuerPreflightMock,
   discardIssuerMock,
+  cancelEnrollmentMock,
   proposeEnrollmentRequestIdMock,
   confirmIssuerKeyMock,
   getJobMock,
@@ -36,6 +37,7 @@ const {
   createIssuerMock: vi.fn(),
   dispatchIssuerPreflightMock: vi.fn(),
   discardIssuerMock: vi.fn(),
+  cancelEnrollmentMock: vi.fn(),
   proposeEnrollmentRequestIdMock: vi.fn(),
   confirmIssuerKeyMock: vi.fn(),
   getJobMock: vi.fn(),
@@ -95,6 +97,7 @@ vi.mock('../../src/components/certops/certopsEnrollmentsApi.js', async () => {
     listAgents: listAgentsMock,
     createIssuer: createIssuerMock,
     discardIssuer: discardIssuerMock,
+    cancelEnrollment: cancelEnrollmentMock,
     dispatchIssuerPreflight: dispatchIssuerPreflightMock,
     proposeEnrollmentRequestId: proposeEnrollmentRequestIdMock,
     confirmIssuerKey: confirmIssuerKeyMock,
@@ -157,6 +160,7 @@ beforeEach(() => {
   dispatchIssuerPreflightMock.mockReset();
   getJobMock.mockReset().mockResolvedValue({ job: { status: 'running' } });
   discardIssuerMock.mockReset();
+  cancelEnrollmentMock.mockReset().mockResolvedValue(undefined);
   proposeEnrollmentRequestIdMock.mockReset();
   showErrorMock.mockReset();
   confirmIssuerKeyMock.mockReset();
@@ -446,6 +450,50 @@ describe('CertOpsAdcs', () => {
     expect(screen.getByText('Cancelled')).toBeInTheDocument();
     expect(screen.queryByText(/MIIB/)).not.toBeInTheDocument();
   });
+
+  it.each([
+    [
+      'the agent never took it',
+      'failed',
+      /The CA has not accepted this request/,
+      'Enrollment cancelled. The CA was not contacted.',
+    ],
+    [
+      'the agent stopped during the attempt',
+      'orphaned_unknown_effect',
+      /the CA may have this request\. Check there before you cancel/,
+      'Enrollment cancelled. Check on your CA that it did not issue a certificate for this request.',
+    ],
+  ])(
+    'says what cancelling means when %s',
+    async (_, jobStatus, notice, done) => {
+      canManageMock.mockReturnValue(true);
+      listEnrollmentsMock.mockResolvedValue({
+        items: [
+          {
+            id: 'enrollment-7',
+            state: 'requested',
+            currentJobId: 'job-7',
+            jobStatus,
+            caConfig: 'ca01.corp.example.com\\Corp Issuing CA 01',
+            template: 'TokenTimerWebServer',
+          },
+        ],
+      });
+
+      renderPage();
+
+      expect(await screen.findByText(notice)).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole('button', { name: /Cancel enrollment/ })
+      );
+      await waitFor(() => expect(showSuccessMock).toHaveBeenCalledWith(done));
+      expect(cancelEnrollmentMock).toHaveBeenCalledExactlyOnceWith(
+        'ws-1',
+        'enrollment-7'
+      );
+    }
+  );
 
   it('offers key confirmation only after a safe preflight', async () => {
     canManageMock.mockReturnValue(true);
@@ -1098,6 +1146,78 @@ describe('CertOpsAdcs', () => {
       within(dialog).getByRole('button', { name: /Checking the CA/ })
     ).toBeDisabled();
   }, 15000);
+
+  it('drops the verdict of the previous check while a new one runs', async () => {
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    try {
+      await runCheck();
+      await screen.findByTestId('live-job');
+      const tick = () =>
+        intervals.mock.calls
+          .filter(call => call[1] === 3000)
+          .at(-1)[0]();
+      listIssuersMock.mockResolvedValue({
+        items: [
+          issuer({
+            id: 'issuer-new',
+            currentVersion: 0,
+            lastPreflightJobId: 'job-r',
+            lastPreflight: {
+              ...issuer().lastPreflight,
+              caConfig: 'ca01.corp.example.com\\Corp Issuing CA',
+              template: 'WebServer',
+            },
+          }),
+        ],
+        pagination: { total: 1 },
+      });
+      await act(async () => tick());
+      expect(screen.getByText(/CA check is unsafe/)).toBeInTheDocument();
+
+      dispatchIssuerPreflightMock.mockResolvedValue({ job: { id: 'job-s' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Run check' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('live-job')).toHaveTextContent('job-s')
+      );
+      expect(screen.queryByText(/CA check is unsafe/)).toBeNull();
+      await act(async () => tick());
+      expect(screen.queryByText(/CA check is unsafe/)).toBeNull();
+    } finally {
+      intervals.mockRestore();
+    }
+  }, 20000);
+
+  it('starts the minute once an approver has let the check go', async () => {
+    getJobMock.mockResolvedValue({ job: { status: 'pending_approval' } });
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    try {
+      await runCheck();
+      await screen.findByTestId('live-job');
+      const ticks = async count => {
+        for (let i = 0; i < count; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await act(async () =>
+            intervals.mock.calls
+              .filter(call => call[1] === 3000)
+              .at(-1)[0]()
+          );
+        }
+      };
+      await ticks(30);
+      getJobMock.mockResolvedValue({ job: { status: 'running' } });
+      await ticks(19);
+      expect(
+        screen.getByRole('button', { name: /Checking the CA/ })
+      ).toBeDisabled();
+      expect(screen.queryByText(/has not reported a verdict/)).toBeNull();
+      await ticks(1);
+      expect(
+        screen.getByText(/has not reported a verdict yet/)
+      ).toBeInTheDocument();
+    } finally {
+      intervals.mockRestore();
+    }
+  }, 20000);
 
   it('gives the form back after a minute and still takes a later verdict', async () => {
     getJobMock.mockResolvedValue({ job: { status: 'running' } });

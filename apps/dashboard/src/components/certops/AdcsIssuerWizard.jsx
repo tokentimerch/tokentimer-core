@@ -213,7 +213,6 @@ export default function AdcsIssuerWizard({
     let cancelled = false;
     let attempts = 0;
     const timer = setInterval(async () => {
-      attempts += 1;
       try {
         const current = await findListedIssuer(
           listIssuers,
@@ -241,6 +240,8 @@ export default function AdcsIssuerWizard({
             return;
           }
         }
+        // The minute starts once an approver has let the job go.
+        if (job?.status !== 'pending_approval') attempts += 1;
         const expected = expectedPairRef.current;
         const pairMatches = Boolean(
           current?.lastPreflight?.caConfig === expected?.caConfig &&
@@ -256,7 +257,7 @@ export default function AdcsIssuerWizard({
           setWaiting(false);
           setLocalError('');
           setCheckPassed(safe);
-        } else if (attempts >= 20 && job?.status !== 'pending_approval') {
+        } else if (attempts >= 20) {
           // A job that is still open can finish later, so keep watching it.
           const open = Boolean(job?.status) && !isJobFinal(job.status);
           if (open) setOverdue(true);
@@ -285,10 +286,12 @@ export default function AdcsIssuerWizard({
 
   const checking = waiting && !overdue;
   // The passed check has its own message until the operator continues.
-  const advice =
+  const lastAdvice =
     step === 0 || step >= 3 || (step === 1 && checkPassed)
       ? null
       : adviceFor(issuer, agents);
+  // A verdict of the previous check says nothing about the one that runs now.
+  const advice = checking && lastAdvice?.status === 'error' ? null : lastAdvice;
   const checkedAgent = agents.find(agent => agent.id === check?.agentId);
   const groups = groupCaCertificates(issuer?.lastPreflight?.caCertificates);
 
@@ -453,6 +456,7 @@ export default function AdcsIssuerWizard({
                   workspaceId={workspaceId}
                   jobId={check.jobId}
                   title='CA check activity'
+                  knownStatus={checkStatus}
                 />
               </>
             ) : null}

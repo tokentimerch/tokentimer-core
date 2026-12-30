@@ -250,6 +250,10 @@ describe('execution step', () => {
         const { context } = stoppedGuide();
         const button = await retry();
         expect(document.body.textContent).toContain('send a new test job');
+        // The words of the Jobs page, not the names the API uses.
+        expect(document.body.textContent).toMatch(
+          /ended as (Failed|Rejected|Cancelled|Blocked)\. .* as Dry-run complete/
+        );
         fireEvent.click(button);
         await waitFor(() =>
           expect(context.session.progress.certops.dryRunJobId).toBe('job-1')
@@ -270,6 +274,21 @@ describe('execution step', () => {
         expect(screen.queryByRole('button', { name: /test job/ })).toBeNull();
       }
     );
+
+    it('drops a read error once the job can be read again', async () => {
+      vi.useFakeTimers();
+      try {
+        getJob.mockRejectedValue(new Error('Too many requests'));
+        stoppedGuide();
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        expect(screen.getByText('Too many requests')).toBeInTheDocument();
+        getJob.mockResolvedValue({ job: { id: 'dry-1', status: 'running' } });
+        await act(async () => vi.advanceTimersByTimeAsync(5000));
+        expect(screen.queryByText('Too many requests')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('recovers the new job, not the old one, after a lost response', async () => {
       getJob.mockResolvedValue({ job: { id: 'dry-1', status: 'failed' } });
