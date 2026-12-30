@@ -300,6 +300,91 @@ describe('Core provider administration', () => {
     }
   );
 
+  it('keeps the SAML decryption key out of public configuration', async () => {
+    const provider = {
+      slug: 'office',
+      displayName: 'Office',
+      type: 'saml',
+      enabled: true,
+      config: { signing_cert: 'signing certificate' },
+      security: { sign_authn_requests: true },
+    };
+    api.get.mockResolvedValue({ data: provider });
+    api.put.mockImplementation(async (_url, { config }) => ({
+      data: { ...provider, config },
+    }));
+    mount(<SsoProviderEdit session={{}} />);
+    await screen.findByLabelText(/^SP Entity ID/);
+    click('Show advanced options');
+    enter(/^SP decryption key/, 'synthetic-key');
+    enter(/^SP encryption certificate/, 'encryption certificate');
+    click('Save');
+    expect(api.put).toHaveBeenCalledExactlyOnceWith(
+      '/api/admin/sso/providers/office',
+      expect.objectContaining({
+        config: {
+          signing_cert: 'signing certificate',
+          decryption_cert: 'encryption certificate',
+        },
+        secrets: { decryption_key: 'synthetic-key' },
+      })
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/^SP decryption key/)).toHaveValue('')
+    );
+    enter(/^SP encryption certificate/, '');
+    click('Save');
+    const body = api.put.mock.calls[1][1];
+    expect(body.config.decryption_cert).toBe('');
+    expect(body).not.toHaveProperty('secrets');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Test' })).toBeEnabled()
+    );
+  });
+
+  it('keeps the key pending and stops the test if secret storage is unavailable', async () => {
+    const provider = {
+      slug: 'office',
+      displayName: 'Office',
+      type: 'saml',
+      enabled: false,
+    };
+    api.get.mockResolvedValue({ data: provider });
+    api.put.mockResolvedValue({
+      data: { ...provider, warnings: [{ code: 'secrets_not_persisted' }] },
+    });
+    mount(<SsoProviderEdit session={{}} />);
+    await screen.findByLabelText(/^SP Entity ID/);
+    click('Show advanced options');
+    enter(/^SP decryption key/, 'synthetic-key');
+    click('Save and run test');
+    await waitFor(() =>
+      expect(showWarning).toHaveBeenCalledWith(expect.stringMatching(/keyring/))
+    );
+    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/^SP decryption key/)).toHaveValue(
+      'synthetic-key'
+    );
+  });
+
+  it('respects separate SAML key and certificate locks', async () => {
+    api.get.mockResolvedValue({
+      data: {
+        slug: 'office',
+        displayName: 'Office',
+        type: 'saml',
+        enabled: true,
+        locked_fields: ['config.decryption_cert', 'secrets.decryption_key'],
+      },
+    });
+    mount(<SsoProviderEdit session={{}} />);
+    await screen.findByLabelText(/^SP Entity ID/);
+    click('Show advanced options');
+    expect(screen.getByLabelText(/^SP decryption key/)).toBeDisabled();
+    expect(screen.getByLabelText(/^SP encryption certificate/)).toBeDisabled();
+    expect(screen.queryByLabelText(/^SP signing certificate/)).toBeNull();
+  });
+
   it('previews dependencies and requires explicit retirement choices', async () => {
     api.get.mockResolvedValue({
       data: {

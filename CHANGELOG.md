@@ -30,6 +30,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **SAML metadata downloads.** Providers that sign requests or decrypt assertions can now export SP metadata. Add the matching public signing certificate for signed requests. The [encryption certificate](docs/authentication/sso.md#connect-a-provider) is optional.
 - Old links to `/alert-preferences` and `/usage` open Workspace preferences and Control Center respectively, preserving the workspace and anchor. The import guide’s **Alert Preferences** button opens Workspace preferences directly. The notification menu scrolls on small screens.
 - **[Automatic ACME renewals](docs/certops/agent/operations.md#recover-a-failed-job)** can retry eligible failures up to seven times over about four days. A retry blocked by the CA limit or an unavailable agent can trigger one alert per expiry. **Operator guidance:** Past failures can resume on upgrade. Set `CERTOPS_RENEWAL_PER_CA_CAP` beforehand to limit concurrent jobs per workspace and CA (default 5).
 - **Create manual job** shows the selected operation’s fields during solo confirmation. **Set up renewal** keeps all recorded DNS names and allows a second manager to approve a discovered file certificate’s first renewal. **Operator guidance:** Reject older requests reporting `CERTOPS_RENEWAL_PROFILE_INCOMPLETE` and repeat setup.

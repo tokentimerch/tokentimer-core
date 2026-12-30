@@ -30,6 +30,7 @@ function normalizeInResponseToMode(value) {
  *   Keep connections apart in it, as createPostgresSamlCacheProvider does: an answer meant
  *   for one could otherwise be used on another that trusts the same IdP key.
  * @param {string} [settings.decryptionKey] Requires a signed response before decryption.
+ * @param {string} [settings.decryptionCert] Public SP certificate to advertise for encryption.
  * @param {boolean} [settings.signAuthnRequests] Requires `signingKey`
  * @param {string} [settings.signingKey]
  * @param {string} [settings.signingCert]
@@ -70,6 +71,7 @@ function buildSamlOptions(settings) {
   if (settings.idpIssuer) options.idpIssuer = settings.idpIssuer;
   if (settings.nameIdFormat) options.identifierFormat = settings.nameIdFormat;
   if (settings.decryptionKey) options.decryptionPvk = settings.decryptionKey;
+  if (settings.decryptionCert) options.decryptionCert = settings.decryptionCert;
   if (settings.signAuthnRequests) {
     if (!settings.signingKey) {
       const err = new Error("signing_key_missing");

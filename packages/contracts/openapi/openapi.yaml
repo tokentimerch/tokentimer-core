@@ -2644,6 +2644,11 @@ paths:
       summary: Start browser sign-in with a SAML provider
       security: []
       responses:
+        "200":
+          description: The browser submits this HTML form to the identity provider when the request uses HTTP-POST.
+          content:
+            text/html:
+              schema: { type: string }
         "302":
           description: Redirect the browser to the provider or the sign-in error page.
           headers:
@@ -2709,6 +2714,15 @@ paths:
           content:
             application/xml:
               schema: { type: string }
+        "409":
+          description: The service provider certificate configuration prevents metadata export. Check the signing and encryption certificates against their respective keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
         "501":
           description: Metadata generation is unavailable.
         "404":

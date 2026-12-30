@@ -1,5 +1,7 @@
 "use strict";
 
+const { readSamlCertificate } = require("./saml-certificates.js");
+
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 /**
@@ -28,6 +30,11 @@ function validateProviderConfig(type, config) {
     if (!cfg.entry_point) errors.push("entry_point_required");
     if (!cfg.issuer) errors.push("issuer_required");
     if (!cfg.cert) errors.push("cert_required");
+    for (const field of ["signing_cert", "decryption_cert"]) {
+      const value = cfg[field];
+      if (value == null || (typeof value === "string" && !value.trim())) continue;
+      if (!readSamlCertificate(value)) errors.push(field + "_invalid");
+    }
   } else {
     errors.push("invalid_type");
   }

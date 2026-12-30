@@ -18,6 +18,14 @@ const EXCLUSIVE_C14N = "http://www.w3.org/2001/10/xml-exc-c14n#";
 const SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
 const SAMLP = "urn:oasis:names:tc:SAML:2.0:protocol";
 
+// Use the XML implementations pinned by node-saml for the encrypted test case.
+const { createRequire } = require("node:module");
+const api = createRequire(require.resolve("../../apps/api/package.json"));
+const passport = createRequire(api.resolve("@node-saml/passport-saml"));
+const saml = createRequire(passport.resolve("@node-saml/node-saml"));
+const encrypt = require("node:util").promisify(saml("xml-encryption").encrypt);
+const { SignedXml } = saml("xml-crypto");
+
 function signatureOf(element, id, privateKey) {
   const digest = createHash("sha256").update(element).digest("base64");
   const signedInfo = (namespace) =>
@@ -66,7 +74,36 @@ function createSamlIdp(issuer) {
     ).toString("base64");
   }
 
-  return { issuer, publicKey, privateKey, answer };
+  async function encryptedAnswer(settings, certificate, signResponse = true) {
+    const response = Buffer.from(answer(settings), "base64").toString();
+    const assertion = response.match(/<saml:Assertion [\s\S]+<\/saml:Assertion>/)[0];
+    const encrypted = await encrypt(assertion, {
+      rsa_pub: certificate,
+      pem: certificate,
+      encryptionAlgorithm: "http://www.w3.org/2009/xmlenc11#aes256-gcm",
+      keyEncryptionAlgorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
+      keyEncryptionDigest: "sha256",
+    });
+    const xml = response.replace(assertion,
+      '<saml:EncryptedAssertion xmlns:saml="' + SAML + '">' + encrypted + "</saml:EncryptedAssertion>");
+    if (!signResponse) return Buffer.from(xml).toString("base64");
+    const signature = new SignedXml({
+      privateKey,
+      signatureAlgorithm: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+      canonicalizationAlgorithm: EXCLUSIVE_C14N,
+    });
+    signature.addReference({
+      xpath: "/*[local-name()='Response']",
+      digestAlgorithm: "http://www.w3.org/2001/04/xmlenc#sha256",
+      transforms: [DSIG + "enveloped-signature", EXCLUSIVE_C14N],
+    });
+    signature.computeSignature(xml, {
+      location: { reference: "/*[local-name()='Response']", action: "prepend" },
+    });
+    return Buffer.from(signature.getSignedXml()).toString("base64");
+  }
+
+  return { issuer, publicKey, privateKey, answer, encryptedAnswer };
 }
 
 module.exports = { createSamlIdp };

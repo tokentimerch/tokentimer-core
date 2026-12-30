@@ -3,7 +3,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
+const { createHash, X509Certificate } = require("node:crypto");
 const { once } = require("node:events");
 const http = require("node:http");
 const path = require("node:path");
@@ -17,6 +17,7 @@ const { MultiSamlStrategy } = apiRequire("@node-saml/passport-saml");
 const { createSamlRouter, createSamlStrategy } = require("../../apps/api/sso/saml-protocol.js");
 const { buildSamlOptions } = require("../../apps/api/sso/saml-options.js");
 const { createSamlIdp } = require("../helpers/saml-idp-fixture.js");
+const { generateSelfSignedCert } = require("../../scripts/proxy-smoke/cert-gen.js");
 
 const serviceProvider = "https://sp.example.test/saml";
 const idp = createSamlIdp("https://idp.example.test/metadata");
@@ -155,6 +156,7 @@ describe("SAML protocol layer", () => {
       [
         "session-cookie-options.js",
         "sso/saml-cache-provider.js",
+        "sso/saml-certificates.js",
         "sso/saml-message-limits.js",
         "sso/saml-options.js",
         "sso/saml-protocol.js",
@@ -375,6 +377,114 @@ describe("SAML protocol layer", () => {
       hooks[name] = working;
       assert.equal(response.status, 500, name);
       assert.deepEqual(response.json, { handler: `${name} failed` });
+    }
+  });
+
+  it("publishes the signing certificate only for a provider signing requests", async (t) => {
+    const { certPem, keyPem } = generateSelfSignedCert();
+    const signed = connectionFor("signed", {
+      signAuthnRequests: true, signingKey: keyPem, signingCert: certPem, signatureAlgorithm: "sha256",
+    });
+    const plain = connectionFor("plain");
+    const { browser } = await startCaller(t, {
+      loadConnection: (_req, { slug }) => slug === "signed" ? signed : plain,
+    });
+    const [a, b] = await Promise.all(["signed", "plain"].map(
+      (slug) => browser().get("/auth/saml/" + slug + "/metadata"),
+    ));
+    assert.equal(a.status, 200, a.text);
+    assert.match(a.headers["content-type"], /^application\/xml/);
+    assert.match(a.text, /AuthnRequestsSigned="true"/);
+    assert.match(a.text, /KeyDescriptor use="signing"/);
+    assert.ok(a.text.includes(new X509Certificate(certPem).raw.toString("base64")));
+    assert.doesNotMatch(a.text, /PRIVATE KEY|use="encryption"/);
+    assert.equal(b.status, 200);
+    assert.match(b.text, /AuthnRequestsSigned="false"/);
+    assert.doesNotMatch(b.text, /KeyDescriptor/);
+  });
+
+  it("keeps decryption enabled with manually configured IdP encryption", async (t) => {
+    const { keyPem, certPem } = generateSelfSignedCert();
+    const connection = connectionFor("manual", { decryptionKey: keyPem });
+    Object.freeze(connection.options);
+    const { browser } = await startCaller(t, { loadConnection: () => connection });
+    const metadata = await browser().get("/auth/saml/manual/metadata");
+    assert.equal(metadata.status, 200, metadata.text);
+    assert.doesNotMatch(metadata.text, /KeyDescriptor|PRIVATE KEY/);
+    assert.equal(connection.options.decryptionPvk, keyPem);
+    assert.equal(connection.options.wantAuthnResponseSigned, true);
+    const alice = browser();
+    const signIn = async (signResponse) => {
+      const { requestId } = await alice.start("manual");
+      const SAMLResponse = await idp.encryptedAnswer({
+        nameId: "alice", audience: serviceProvider,
+        callbackUrl: connection.options.callbackUrl, inResponseTo: requestId,
+      }, certPem, signResponse);
+      return (await alice.finish("manual", { SAMLResponse })).json;
+    };
+    assert.match((await signIn(false)).refused, /signature/i);
+    assert.deepEqual(await signIn(true), { verified: "alice" });
+  });
+
+  it("can advertise encryption without signing requests", async (t) => {
+    const { keyPem, certPem } = generateSelfSignedCert();
+    const cert = new X509Certificate(certPem).raw.toString("base64");
+    const connection = connectionFor("encrypted", { decryptionKey: keyPem, decryptionCert: cert });
+    const { browser } = await startCaller(t, { loadConnection: () => connection });
+    const alice = browser();
+    const metadata = await alice.get("/auth/saml/encrypted/metadata");
+    assert.equal(metadata.status, 200, metadata.text);
+    assert.match(metadata.text, /KeyDescriptor use="encryption"/);
+    assert.ok(metadata.text.includes(cert));
+    assert.doesNotMatch(metadata.text, /use="signing"|PRIVATE KEY/);
+    const { requestId } = await alice.start("encrypted");
+    const SAMLResponse = await idp.encryptedAnswer({
+      nameId: "alice", audience: serviceProvider,
+      callbackUrl: connection.options.callbackUrl, inResponseTo: requestId,
+    }, certPem);
+    assert.deepEqual((await alice.finish("encrypted", { SAMLResponse })).json, { verified: "alice" });
+  });
+
+  it("advertises the right public certificate for each enabled use", async (t) => {
+    const signing = generateSelfSignedCert();
+    const encryption = generateSelfSignedCert();
+    const connection = connectionFor("both", {
+      signAuthnRequests: true, signingKey: signing.keyPem, signingCert: signing.certPem,
+      signatureAlgorithm: "sha256", decryptionKey: encryption.keyPem,
+      decryptionCert: encryption.certPem,
+    });
+    const { browser } = await startCaller(t, { loadConnection: () => connection });
+    const result = await browser().get("/auth/saml/both/metadata");
+    assert.equal(result.status, 200, result.text);
+    const certificates = [...result.text.matchAll(
+      /<KeyDescriptor use="(\w+)">[\s\S]*?<ds:X509Certificate>([^<]+)<\/ds:X509Certificate>/g,
+    )].map(([, use, body]) => [use, body]);
+    assert.deepEqual(certificates, [
+      ["signing", new X509Certificate(signing.certPem).raw.toString("base64")],
+      ["encryption", new X509Certificate(encryption.certPem).raw.toString("base64")],
+    ]);
+    assert.doesNotMatch(result.text, /PRIVATE KEY/);
+  });
+
+  it("returns configuration errors as JSON without echoing credentials", async (t) => {
+    const a = generateSelfSignedCert();
+    const b = generateSelfSignedCert();
+    const sign = { signAuthnRequests: true, signingKey: a.keyPem, signatureAlgorithm: "sha256" };
+    let connection;
+    const { browser } = await startCaller(t, { loadConnection: () => connection });
+    for (const [settings, reason] of [
+      [sign, /signing_cert/],
+      [{ ...sign, signingCert: b.certPem }, /signing_cert/],
+      [{ decryptionCert: a.certPem }, /decryption_cert/],
+      [{ decryptionCert: b.certPem, decryptionKey: a.keyPem }, /decryption_cert/],
+      [{ ...sign, signingCert: a.certPem, decryptionCert: a.certPem, decryptionKey: a.keyPem }, /separate keys/],
+    ]) {
+      connection = connectionFor("acme", settings);
+      const reply = await browser().get("/auth/saml/acme/metadata");
+      assert.equal(reply.status, 409);
+      assert.match(reply.headers["content-type"], /^application\/json/);
+      assert.match(reply.json.error, reason);
+      assert.doesNotMatch(reply.text, /BEGIN|END|PRIVATE KEY/);
     }
   });
 
