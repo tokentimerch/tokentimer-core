@@ -316,7 +316,7 @@ export async function sendOperationalIncidentEmail(
     });
 
     for (const to of recipients) {
-      const res = await sendEmail({ to, subject, html, text });
+      const res = await sendEmail({ to, subject, html, text, logRef: { notificationId } });
       if (res.success) {
         delivered = true;
       } else {

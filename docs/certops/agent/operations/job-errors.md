@@ -124,7 +124,8 @@ jobs arrives as `policy.checked` items; execution steps report
 - **Renew job creation refused for a certificate visible in inventory**:
   `409 CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE`. The certificate was only
   observed (endpoint/domain monitor), so no agent holds its key. Install an
-  agent on the host that serves it.
+  agent on the host that serves it. If its HTTP-01 agent was retired, [replace
+  the agent](../operations.md#replace-a-lost-host).
 - **Agent healthy but automatic renewals never happen**: a control-plane
   problem, not an agent one. The `certops` worker target
   (`worker-certops` / `cronjob-certops`) creates renewal jobs; without it,

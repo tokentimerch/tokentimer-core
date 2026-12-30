@@ -33,7 +33,7 @@ const CA_RESPONSE_TEXT = {
   accepted: 'The CA accepted the request.',
   rejected: 'The CA rejected the request. A new request can be made.',
   no_reply:
-    'No reply was recorded. The request may have reached the CA. TokenTimer never resends it automatically.',
+    'The CA outcome is unknown. The request may have reached the CA. TokenTimer never resends it automatically.',
   not_sent: 'The request was not sent. A new request can be made.',
 };
 

@@ -14,6 +14,8 @@
  *   node host-sandbox.js memory-override SIZE
  *   node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]
  *   node host-sandbox.js validate-path PATH
+ *   node host-sandbox.js validate-webroot PATH
+ *   node host-sandbox.js check-challenge-access --user NAME PATH
  *   node host-sandbox.js map-reload-service NAME
  *   node host-sandbox.js check-polkit "pkaction version VERSION"
  *   node host-sandbox.js trust-store-paths FAMILY
@@ -408,6 +410,8 @@ function printUsage() {
       "  node host-sandbox.js memory-override SIZE\n" +
       "  node host-sandbox.js polkit --user NAME [--rule-file FILE] [--replace] [--reload-service UNIT ...]\n" +
       "  node host-sandbox.js validate-path PATH\n" +
+      "  node host-sandbox.js validate-webroot PATH\n" +
+      "  node host-sandbox.js check-challenge-access --user NAME PATH\n" +
       "  node host-sandbox.js map-reload-service NAME\n" +
       "  node host-sandbox.js trust-store-paths FAMILY\n" +
       "  node host-sandbox.js is-trust-store-path PATH\n" +
@@ -459,7 +463,7 @@ function parseArgs(argv) {
       options.reloadServices.push(argv[++i] || "");
     } else if (arg.startsWith("--reload-service=")) {
       options.reloadServices.push(arg.slice("--reload-service=".length));
-    } else if (command === "validate-path" && !options.path) {
+    } else if (["validate-path", "validate-webroot", "check-challenge-access"].includes(command) && !options.path) {
       options.path = arg;
     } else if (command === "memory-override" && !options.size) {
       options.size = arg;
@@ -551,6 +555,22 @@ function main(argv = process.argv.slice(2)) {
       }
     }
     if (plan.rule) process.stdout.write(plan.rule);
+    return 0;
+  }
+  if (command === "validate-webroot") {
+    const { isWebrootPath } = require("../src/acme/http01-webroot");
+    if (!isWebrootPath(options.path)) {
+      fail("use an absolute webroot without spaces, a trailing slash or special characters");
+    }
+    process.stdout.write(`${validateAbsolutePath(options.path)}\n`);
+    return 0;
+  }
+  if (command === "check-challenge-access") {
+    // An installer running as root can traverse directories the service cannot.
+    process.initgroups(options.user, options.user);
+    process.setgid(options.user);
+    process.setuid(options.user);
+    fs.accessSync(options.path, fs.constants.W_OK | fs.constants.X_OK);
     return 0;
   }
   if (command === "validate-path") {

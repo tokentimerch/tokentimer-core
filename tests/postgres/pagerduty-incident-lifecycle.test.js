@@ -341,6 +341,38 @@ describe(
       await pool.end();
     });
 
+    it("links queue discovery and failed PagerDuty retries without provider text", async (t) => {
+      const { logger } = await import("../../apps/worker/src/logger.js");
+      const info = t.mock.method(logger, "info", () => {});
+      const warn = t.mock.method(logger, "warn", () => {});
+      await discovery.queueDiscoveryJob({ closePool: false });
+      const alert = (await pool.query("SELECT * FROM alert_queue WHERE token_id=$1", [tokenId])).rows[0];
+      assert.ok(alert);
+      const queued = info.mock.calls.find(({ arguments: [message, fields] }) =>
+        message === "Alert queued" && fields.workspaceId === workspaceId);
+      assert.equal(queued?.arguments[1].alertId, alert.id);
+
+      const hidden = "simulated provider response";
+      const outcome = await lifecycle.deliverPagerDutyExpiration(client, {
+        alert: { ...alert, workspace_id: workspaceId },
+        webhook: pd,
+        send: async () => ({ success: false, status: 503, error: hidden }),
+      });
+      assert.equal(outcome.error, "pagerduty_http_503");
+      const [incident] = await incidentRows();
+      await due(incident.id);
+      await reconcile(async () => ({ success: false, code: "WEBHOOK_UNREACHABLE", causeCode: "ECONNRESET" }));
+      await due(incident.id);
+      await reconcile(async () => { throw Object.assign(new Error(hidden), { code: "CERT_HAS_EXPIRED" }); });
+      const records = warn.mock.calls
+        .filter(({ arguments: [message] }) => message === "PagerDuty incident delivery failed")
+        .map(({ arguments: [, fields] }) => fields);
+      assert.deepEqual(records.map(row => row.statusCode ?? row.errorCode), [503, "ECONNRESET", "CERT_HAS_EXPIRED"]);
+      assert.ok(records.every(row => row.incidentId === incident.id && row.alertId === alert.id));
+      assert.ok(!JSON.stringify(records).includes(hidden));
+      assert.equal((await incidentRows())[0].last_error, "pagerduty_transport_failure");
+    });
+
     for (const [dateSource, label] of [
       ["updated_time", "KV version created"],
       ["custom_metadata.last_rotated_at", "Last recorded rotation"],

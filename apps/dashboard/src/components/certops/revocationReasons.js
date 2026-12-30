@@ -85,8 +85,9 @@ export const REVOCATION_REASONS = {
   unsupported_format: {
     title: 'Format not supported',
     cause:
-      'The certificate only offers an address or a response format that the agent cannot check, such as LDAP.',
-    action: 'Publish an HTTP CRL or an OCSP address from the CA.',
+      'The CA offers only an address or a format that the agent cannot check, such as LDAP or a partitioned CRL. Let’s Encrypt and Google Trust Services offer only partitioned CRLs.',
+    action:
+      'For a private CA, publish a complete HTTP CRL or an OCSP address. For a public CA, leave the agent as it is: no setting changes this result.',
   },
   no_endpoint_published: {
     title: 'No address in the certificate',
@@ -114,7 +115,7 @@ export const REVOCATION_REASONS = {
     cause:
       'The certificate leads to more than one trusted CA, for example through a cross-signed CA. The agent checks only an unambiguous chain.',
     action:
-      'Remove the cross-signed CA certificate from the certificate file, intermediateFiles, or the CA store of the agent host, so that one chain remains.',
+      'For a private CA, remove the cross-signed CA certificate from the certificate file, intermediateFiles, or the CA store of the agent host. For a public CA, keep it: some clients need it, and renewals restore it.',
   },
   trust_limits_exceeded: {
     title: 'Too many CA certificates',

@@ -25,12 +25,12 @@ describe("Endpoint check worker integration", function () {
   }
 
   // Production mode writes one JSON record per line.
-  async function endpointWorkerRecords(monitor) {
+  async function endpointWorkerRecords(monitor, envOverrides = {}) {
     const { stdout } = await TestUtils.runNode(
       "node",
       ["src/endpoint-check-worker.js"],
       "apps/worker",
-      { ...process.env, NODE_ENV: "production" },
+      { ...process.env, NODE_ENV: "production", ...envOverrides },
       { captureOutput: true },
     );
     expect(stdout).to.not.contain("SENTINEL");
@@ -261,6 +261,72 @@ describe("Endpoint check worker integration", function () {
       [`endpoint_health:${monitorId}:down`],
     );
     expect(staleDown.rows).to.have.length(0);
+  });
+
+  it("retries a transition if PostgreSQL refuses the alert without claiming the status was saved", async () => {
+    const { rows: [monitor] } = await TestUtils.execQuery(
+      `INSERT INTO domain_monitors
+        (workspace_id, url, token_id, health_check_enabled, check_interval, last_health_status,
+         consecutive_failures, alert_after_failures, created_by)
+       VALUES ($1, 'http://127.0.0.1:9/SENTINEL', $2, TRUE, '1min', 'healthy', 0, 1, $3)
+       RETURNING id`,
+      [workspaceId, tokenId, testUser.id],
+    );
+    const schema = "endpoint_test_" + require("node:crypto").randomBytes(8).toString("hex");
+    const prefix = `endpoint_health:${monitor.id}:`;
+    const server = http.createServer((_req, res) => res.end("ok"));
+    const alerts = async () => (await TestUtils.execQuery(
+      "SELECT alert_key, status FROM alert_queue WHERE alert_key LIKE $1", [prefix + "%"],
+    )).rows;
+    try {
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      await TestUtils.execQuery(`CREATE SCHEMA ${schema}`);
+      for (const transition of ["down", "recovered"]) {
+        if (transition === "recovered") {
+          await TestUtils.execQuery(
+            "UPDATE alert_queue SET status = 'sent' WHERE alert_key = $1", [prefix + "down"],
+          );
+          await TestUtils.execQuery("UPDATE domain_monitors SET url = $2 WHERE id = $1", [
+            monitor.id, `http://127.0.0.1:${server.address().port}/SENTINEL`,
+          ]);
+        }
+        const { rows: [before] } = await TestUtils.execQuery(
+          `UPDATE domain_monitors SET last_health_check_at = NOW() - INTERVAL '2 minutes'
+           WHERE id = $1 RETURNING last_health_status, last_health_check_at, consecutive_failures`,
+          [monitor.id],
+        );
+        const previousAlerts = await alerts();
+        // Only this worker session rejects the next alert. Keep prior deliveries visible.
+        await TestUtils.execQuery(
+          `CREATE OR REPLACE VIEW ${schema}.alert_queue AS SELECT * FROM public.alert_queue
+           WHERE alert_key NOT LIKE 'endpoint_health:%:${transition}' WITH LOCAL CHECK OPTION`,
+        );
+        const records = await endpointWorkerRecords(monitor.id, { PGOPTIONS: `-c search_path=${schema},public` });
+        const messages = records.map((record) => record.message);
+        expect(messages).to.include("Failed to queue endpoint alert");
+        expect(messages).not.to.include("Endpoint health status saved");
+        expect(messages).not.to.include("Endpoint alert queued");
+        const { rows: [prior] } = await TestUtils.execQuery(
+          `SELECT last_health_status, last_health_check_at, consecutive_failures, check_claim_id,
+                  check_claimed_until > NOW() AS deferred
+             FROM domain_monitors WHERE id = $1`,
+          [monitor.id],
+        );
+        expect(prior).to.deep.equal({ ...before, check_claim_id: null, deferred: true });
+        expect(await alerts()).to.deep.equal(previousAlerts);
+
+        await TestUtils.execQuery("UPDATE domain_monitors SET check_claimed_until = NULL WHERE id = $1", [monitor.id]);
+        const retry = await endpointWorkerRecords(monitor.id);
+        expect(retry.map((record) => record.message)).to.include("Endpoint alert queued");
+        expect(await alerts()).to.deep.equal([{ alert_key: prefix + transition, status: "pending" }]);
+      }
+    } finally {
+      server.close();
+      await TestUtils.execQuery(`DROP VIEW IF EXISTS ${schema}.alert_queue`);
+      await TestUtils.execQuery(`DROP SCHEMA IF EXISTS ${schema}`);
+      await TestUtils.execQuery("DELETE FROM alert_queue WHERE alert_key LIKE $1", [prefix + "%"]);
+      await TestUtils.execQuery("DELETE FROM domain_monitors WHERE id = $1", [monitor.id]);
+    }
   });
 
   it("logs one warning per outage with its cause and without the monitored URL", async () => {

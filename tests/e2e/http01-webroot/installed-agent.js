@@ -96,6 +96,19 @@ function servedTokens(name) {
   return new Set(lines.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length)));
 }
 
+function siteValidations() {
+  return SITE_NAMES.map((name) => servedTokens(name).size);
+}
+
+function requireFreshChallenges() {
+  // The service account only needs access to the lab.
+  run("runuser", ["-u", USER, "--", "/opt/certbot/bin/python", "-I", "-", "systemd", caRoot], {
+    cwd: lab,
+    input: fs.readFileSync(path.join(__dirname, "require-fresh-challenges.py")),
+    timeout: 30_000,
+  });
+}
+
 async function install() {
   const bootstrap = await api("agent-bootstrap-tokens", "POST", {
     name: `http01-${randomUUID()}`,
@@ -263,6 +276,29 @@ step("the installer opens only the challenge directory", () => {
   assert.equal(unitProperty("ProtectSystem"), "strict");
 });
 
+step("an inaccessible webroot leaves the installed agent and running service intact", () => {
+  const previous = fs.statSync("/opt/tokentimer-agent/app").ino;
+  const invocation = unitProperty("InvocationID");
+  const grants = unitProperty("ReadWritePaths");
+  const parent = fs.mkdtempSync(path.join(lab, "private-"));
+  const siteRoot = path.join(parent, "site");
+  fs.mkdirSync(siteRoot);
+  const result = spawnSync("sh", [
+    installer, "--api-url", API, "--workspace-id", fixture.workspaceId, "--allow-insecure-local-http",
+    "--no-trust-store", "--write-path", deployDir, "--acme-webroot", siteRoot,
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, TOKENTIMER_AGENT_BOOTSTRAP_TOKEN: "ttboot_unused_test_value" },
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /search permission/);
+  assert.equal(fs.statSync("/opt/tokentimer-agent/app").ino, previous);
+  assert.equal(unitProperty("InvocationID"), invocation);
+  assert.equal(unitProperty("ReadWritePaths"), grants);
+  assert.equal(unitProperty("ActiveState"), "active");
+});
+
 step("the agent offers HTTP-01 once a webroot is configured", async () => {
   await configure((config) => ({
     ...config,
@@ -343,7 +379,8 @@ step("DNS-01 still issues a wildcard on the same agent", async () => {
 step("the scheduler renews both certificates after a restart", async () => {
   for (const { profile } of [site, dnsSite]) await api(`profiles/${profile.id}`, "PATCH", { renewBeforeDays: 30 });
   await restart();
-  const tokens = servedTokens(SITE_NAMES[0]).size;
+  const tokens = siteValidations();
+  requireFreshChallenges();
   const { runRenewalSchedulerSweep } = require("../../../apps/api/services/certops/renewalScheduler");
   const sweep = await runRenewalSchedulerSweep({ dbPool: fixture.pool, env: process.env });
   assert.deepEqual(sweep.errors, []);
@@ -364,14 +401,15 @@ step("the scheduler renews both certificates after a restart", async () => {
     assert.equal(fields.includes("challengeType"), certificate === site);
     assert.equal(fields.includes("dnsProvider"), certificate === dnsSite);
   }
-  assert.equal(servedTokens(SITE_NAMES[0]).size, tokens + 1);
+  assert.deepEqual(siteValidations(), tokens.map((count) => count + 1));
   assert.deepEqual(fs.readdirSync(challengeDir), []);
 });
 
 step("a workspace token renews the served certificate after independent approval", async () => {
   const previous = readLeaf(site);
   await verifyServedLeaf(site.port, SITE_NAMES[0], previous);
-  const challenges = servedTokens(SITE_NAMES[0]).size;
+  const challenges = siteValidations();
+  requireFreshChallenges();
   const reviewer = await createApiFixture(API);
   try {
     await fixture.pool.query(
@@ -383,7 +421,7 @@ step("a workspace token renews the served certificate after independent approval
     const renewed = readLeaf(site);
     assert.notEqual(renewed.serialNumber, previous.serialNumber);
     await verifyServedLeaf(site.port, SITE_NAMES[0], renewed);
-    assert.equal(servedTokens(SITE_NAMES[0]).size, challenges + 1);
+    assert.deepEqual(siteValidations(), challenges.map((count) => count + 1));
     assert.deepEqual(fs.readdirSync(challengeDir), []);
   } finally {
     await reviewer.cleanup();

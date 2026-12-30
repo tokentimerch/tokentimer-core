@@ -36,6 +36,22 @@ function renderNotifications(
 }
 
 describe('DashboardShell notification indicator', () => {
+  it.each(['alerts-disabled', 'no-contacts-defined'])(
+    'names the workspace page for %s',
+    async id => {
+      renderNotifications(
+        [{ id, href: '/workspace-preferences', text: 'Check alerts' }],
+        0
+      );
+      fireEvent.click(screen.getByLabelText('Mobile notifications'));
+      expect(
+        await screen.findByRole('menuitem', {
+          name: /Open Workspace preferences/,
+        })
+      ).toBeVisible();
+    }
+  );
+
   it('lets a long notification title wrap in the mobile menu', async () => {
     const title =
       'Delivery blocked: ' +
@@ -65,6 +81,27 @@ describe('DashboardShell notification indicator', () => {
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(21);
     expect(menu).toHaveStyle({ overflowY: 'auto' });
     expect(window.getComputedStyle(menu).maxHeight).toContain('dvh');
+  });
+
+  it('shows keyboard focus on linked and informational notifications', async () => {
+    renderNotifications(
+      [
+        { id: 'action', text: 'Check alerts', href: '/workspace-preferences' },
+        { id: 'information', text: 'Waiting for approval' },
+      ],
+      0
+    );
+    fireEvent.click(screen.getByLabelText('Mobile notifications'));
+    const menu = await screen.findByRole('menu');
+    const [action, information] = within(menu).getAllByRole('menuitem');
+    await waitFor(() => expect(menu).toHaveFocus());
+    const focusStyle = { outline: '2px solid', outlineOffset: '-2px' };
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    await waitFor(() => expect(action).toHaveFocus());
+    expect(action).toHaveStyle(focusStyle);
+    fireEvent.keyDown(action, { key: 'ArrowDown' });
+    await waitFor(() => expect(information).toHaveFocus());
+    expect(information).toHaveStyle(focusStyle);
   });
 
   it('offers marking all as read as a menu action and closes the menu', async () => {

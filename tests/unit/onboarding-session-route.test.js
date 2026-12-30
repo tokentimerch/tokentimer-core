@@ -67,6 +67,12 @@ function sessionDatabaseFixture() {
         }
         return { rows: [{ ...row }], rowCount: 1 };
       }
+      if (text.startsWith("DELETE FROM onboarding_sessions")) {
+        assert.match(text, /user_id = \$1 AND workspace_id = \$2 AND flow = \$3 AND id = \$4 AND revision = \$5/);
+        if (!row || row.id !== values[3] || row.revision !== values[4]) return { rowCount: 0 };
+        row = null;
+        return { rowCount: 1 };
+      }
       if (text.startsWith("SELECT") && text.includes("FROM onboarding_sessions")) {
         return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
       }
@@ -169,6 +175,27 @@ describe("onboarding HTTP private-material boundary", () => {
     assert.equal(stale.body.current.revision, 2);
     assert.deepEqual(stale.body.current.progress, { note: "Still public" });
     assert.equal(database.row.revision, 2);
+  });
+
+  it("only records a reset when the displayed session was actually deleted", async () => {
+    const reset = (body) => request(server).post(SESSION_URL + "/reset")
+      .set("X-Test-Session", "member").send(body);
+    const audits = () => database.calls.filter(({ text }) => text.startsWith("INSERT INTO audit_events")).length;
+    const created = await put({ expectedRevision: 0, status: "completed" }).expect(200);
+    const { id, revision } = created.body.session;
+    assert.ok(id);
+    const before = audits();
+    for (const invalid of [[], { unrelated: true }, { expectedRevision: revision }, { expectedId: id },
+      { expectedId: id, expectedRevision: "1" }, { expectedId: id, expectedRevision: 2147483648 }]) {
+      await reset(invalid).expect(400);
+    }
+    const stale = await reset({ expectedId: id, expectedRevision: revision + 1 }).expect(409);
+    assert.deepEqual(stale.body.current, created.body.session);
+    assert.equal(audits(), before);
+    await reset({ expectedId: id, expectedRevision: revision }).expect(200, { reset: true });
+    const duplicate = await reset({ expectedId: id, expectedRevision: revision }).expect(409);
+    assert.equal(duplicate.body.current.exists, false);
+    assert.equal(audits(), before + 1);
   });
 
   it("keeps the actual authentication guard before any database access", async () => {

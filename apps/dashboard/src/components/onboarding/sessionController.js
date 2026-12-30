@@ -1,7 +1,7 @@
-// Serialises writes to one onboarding session and survives concurrent tabs.
-// The server owns the revision; on a conflict this adopts the server copy and
-// replays the caller's change on top of it so no step progress is lost and
-// nothing is created twice.
+import { RevisionConflictError } from '../../utils/onboardingApi.js';
+
+// Ordinary edits can be replayed after a concurrent update. A reset belongs
+// only to the journey the operator saw and must never be replayed.
 
 const MAX_CONFLICT_RETRIES = 3;
 
@@ -65,13 +65,29 @@ export class SessionController {
    * `mutate` then writes the first change of the new journey, if there is one.
    */
   restart(mutate = null) {
-    return this.enqueue(async () => {
-      await this.api.resetSession(this.workspaceId, this.flow);
-      this.session = await this.api.getSession(this.workspaceId, this.flow);
-      if (mutate) return this.write(mutate);
-      this.onChange(this.session);
-      return this.session;
+    if (this.restarting) return this.restarting;
+    const displayed = this.session;
+    this.restarting = this.enqueue(async () => {
+      try {
+        await this.api.resetSession(this.workspaceId, this.flow, displayed);
+        const fresh = await this.api.getSession(this.workspaceId, this.flow);
+        // Another tab can start its own journey between reset and first save.
+        if (fresh.exists) throw new RevisionConflictError(fresh);
+        this.session = fresh;
+        if (mutate) return await this.write(mutate, { retries: 0 });
+        this.onChange(fresh);
+        return fresh;
+      } catch (error) {
+        if (error?.name === 'RevisionConflictError' && error.current) {
+          this.session = error.current;
+          this.onChange(this.session, { resetConflict: true });
+        }
+        throw error;
+      }
+    }).finally(() => {
+      this.restarting = null;
     });
+    return this.restarting;
   }
 
   enqueue(run) {
@@ -80,7 +96,7 @@ export class SessionController {
     return next;
   }
 
-  async write(mutate) {
+  async write(mutate, { retries = MAX_CONFLICT_RETRIES } = {}) {
     if (!this.session) await this.load();
     let restore = null;
     for (let attempt = 0; ; attempt += 1) {
@@ -102,7 +118,7 @@ export class SessionController {
         return this.session;
       } catch (e) {
         if (e?.name !== 'RevisionConflictError' || !e.current) throw e;
-        if (attempt >= MAX_CONFLICT_RETRIES) throw e;
+        if (attempt >= retries) throw e;
         // Never let a conflict silently reset a goal the user chose.
         restore = lostGoalByAccident(base, e.current)
           ? {

@@ -28,6 +28,8 @@ Choose before assigning consumers. Existing assignments retain their policy; cha
 
 Use version metadata for status checks. Vault and OpenBao expose numeric KV v2 revisions. Azure Key Vault Secrets uses an opaque secret version. The raw certificate bundle contains private key material.
 
+If an RSA installation fails with `material_bundle_invalid`, compare the allowed names and key type in the agent settings with the published certificate. If they differ, copy the settings again from the guide and keep your local paths and credentials.
+
 ## Publish, assign and roll out
 
 After readiness checks, deliberately set `execution.enabled: true` and `execution.dryRun: false` on the prepared hosts and restart their agents. Do not insert another dry-run polling phase while the real publication is queued. Approve the held job if required and follow the original publication under the actual workspace policy. Inspect its public receipt; publication alone is not installation.

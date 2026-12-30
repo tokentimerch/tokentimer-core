@@ -559,8 +559,22 @@ if ($env:NODE_OPTIONS -ne $ttOldOptions -or $env:NODE_PATH -ne $ttOldPath) { thr
   }
 });
 
+/** Windows can keep a program file open for a moment after the program exits. */
+async function renameWhenReleased(from, to) {
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (error) {
+      if (!["EPERM", "EBUSY"].includes(error.code) || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
+
 // skip-reason: platform
-test("runtime package marker selects bundled Node and rejects incomplete bundles", { skip: process.platform !== "win32", timeout: 30000 }, () => {
+test("runtime package marker selects bundled Node and rejects incomplete bundles", { skip: process.platform !== "win32", timeout: 30000 }, async () => {
   const tempParent = fs.realpathSync(os.tmpdir());
   const fixture = fs.mkdtempSync(path.join(tempParent, "tt542-runtime-"));
   assert.equal(path.dirname(fs.realpathSync(fixture)).toLowerCase(), tempParent.toLowerCase());
@@ -636,7 +650,7 @@ Invoke-Expression $ttRuntimeCheck
     const hiddenRuntime = path.join(bundle, "hidden-runtime");
     assert.equal(path.dirname(fs.realpathSync(runtimeDirectory)).toLowerCase(), fs.realpathSync(bundle).toLowerCase());
     assert.equal(path.dirname(path.resolve(hiddenRuntime)).toLowerCase(), path.resolve(bundle).toLowerCase());
-    fs.renameSync(runtimeDirectory, hiddenRuntime);
+    await renameWhenReleased(runtimeDirectory, hiddenRuntime);
     result = run(bundle);
     assert.notEqual(result.status, 0, "removing both the marker and runtime must not downgrade a Windows bundle to system Node");
     result = run(legacy);

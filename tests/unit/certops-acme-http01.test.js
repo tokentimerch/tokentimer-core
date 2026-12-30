@@ -120,6 +120,8 @@ describe("HTTP-01 job requests", () => {
       [{ webrootRef: undefined }, /webrootRef is required/],
       [{ webrootRef: "/var/www/html" }, /webrootRef is required and accepts/],
       [{ webrootRef: ["site"] }, /must be a string/],
+      [{ dnsProvider: null }, /does not accept a DNS provider or zone/],
+      [{ dnsZone: null }, /does not accept a DNS provider or zone/],
       [DNS01, /does not accept a DNS provider or zone/],
       [{ acmeKind: "acme.sh" }, /requires the certbot ACME client/],
       [{ publicationDestination: { type: "vault-kv2" } }, /installed as files/],
@@ -152,6 +154,10 @@ describe("HTTP-01 job requests", () => {
     const renewal = database(owned);
     await assert.rejects(createJob(renewal, "renew", payload), /job inserted/);
     assert.ok(renewal.inserted[0].includes(AGENT));
+
+    const retired = database({ ...owned, deployment_agent_status: "retired" });
+    await assert.rejects(createJob(retired, "renew", payload), { message: /replacement host/, agentRetired: true });
+    assert.equal(retired.inserted.length, 0);
 
     const orphan = database({ ...owned, deployed_agent_id: null });
     await assert.rejects(createJob(orphan, "renew", payload), { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" });
@@ -304,6 +310,20 @@ describe("HTTP-01 agent selection", () => {
     assert.equal(evaluate(agent({ id: "another" }), { assignedAgentId: AGENT }).reason, "assigned_agent_mismatch");
   });
 
+  it("explains an offline dependency without allowing a claim from stale capabilities", () => {
+    const { pendingReasonForJob } = service("jobPendingReason.js");
+    const job = { operation: "renew", status: "pending", assignedAgentId: AGENT, payload: { ...BASE, ...HTTP01 } };
+    const offline = agent({ status: "offline", compatibilityState: "compatible", capabilitiesUpdatedAt: new Date(0) });
+    const check = candidate => evaluateAgentJobEligibility({
+      agent: candidate, job, compatibility: { compatibilityState: "compatible" }, env: {}, now: NOW,
+    });
+    assert.equal(check(offline).reason, "acme_http01_capability_unavailable");
+    assert.equal(check({ ...offline, status: "retired" }).reason, "agent_retired");
+    assert.equal(pendingReasonForJob(job, offline).code, "agent_offline");
+    assert.equal(pendingReasonForJob(job, { ...offline, status: "retired" }).code, "agent_retired");
+    assert.match(pendingReasonForJob(job, { ...offline, status: "active" }).message, /execution\.enabled/);
+  });
+
   it("shows the same answer as renewal health", () => {
     const health = (candidate, deployedAgentId = AGENT) => resolveRenewalPathForRow({
       certificateRow: {
@@ -313,7 +333,8 @@ describe("HTTP-01 agent selection", () => {
       },
       agentIndex: {
         byRowId: new Map([[candidate.id, candidate]]), byAgentIdString: new Map([[candidate.agentId, candidate]]),
-        retiredRowIds: new Set(), retiredAgentIdStrings: new Set(), all: [candidate],
+        retiredRowIds: new Set(candidate.status === "retired" ? [candidate.id] : []),
+        retiredAgentIdStrings: new Set(), all: candidate.status === "retired" ? [] : [candidate],
       },
       env: {}, now: NOW,
     });
@@ -322,6 +343,12 @@ describe("HTTP-01 agent selection", () => {
       assert.equal(result.renewalPathState, eligible ? "healthy" : "unavailable", label);
       if (!eligible) assert.match(result.renewalPathSummary, /allowed webroot/, label);
     }
+    const offline = agent({ lastSeenAt: new Date(NOW - 601_000), capabilitiesUpdatedAt: new Date(NOW - 601_000) });
+    const result = health(offline);
+    assert.equal(result.renewalPathReason, "agent_offline");
+    assert.deepEqual(result.dependencies.map(item => item.agentRowId), [AGENT]);
+    assert.equal(health({ ...offline, declaredCapabilities: [] }).renewalPathReason, "assigned_agent_ineligible");
+    assert.match(health({ ...offline, status: "retired" }).renewalPathSummary, /replacement host/);
     assert.match(health(agent(), null).renewalPathSummary, /needs an owning agent/);
   });
 });

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-12-21",
+  "reviewedAt": "2026-12-29",
   "repository": "tokentimerch/tokentimer-core",
   "outcomes": [
     {
@@ -19,7 +19,10 @@
       ],
       "implementationPrs": [
         498,
-        460
+        460,
+        1144,
+        1159,
+        1290
       ],
       "planningStatus": "In Progress"
     },
@@ -43,7 +46,7 @@
       "edition": "core",
       "horizon": "pre-v1",
       "inRoadmap": true,
-      "implementationPrs": [1107]
+      "implementationPrs": [1107, 1137]
     },
     {
       "id": "diagnostics",
@@ -61,7 +64,7 @@
     },
     {
       "id": "owners",
-      "title": "Multiple workspace owners",
+      "title": "Grantable workspace admin and manager roles",
       "issue": 239,
       "edition": "core",
       "horizon": "v1",
@@ -95,7 +98,8 @@
       "issue": 242,
       "edition": "core",
       "horizon": "v1",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPrs": [1283]
     },
     {
       "id": "permission-matrix",
@@ -103,7 +107,8 @@
       "issue": 243,
       "edition": "core",
       "horizon": "v1",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPrs": [1139]
     },
     {
       "id": "upgrade-proof",
@@ -192,7 +197,7 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
-      "implementationPrs": [614, 862]
+      "implementationPrs": [614, 814, 862]
     },
     {
       "id": "agent-release-signatures",
@@ -200,7 +205,8 @@
       "issue": 537,
       "edition": "core",
       "horizon": "later",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPrs": [1148, 1162, 1186, 1189]
     },
     {
       "id": "readiness",
@@ -267,7 +273,7 @@
       "edition": "core",
       "horizon": "later",
       "inRoadmap": true,
-      "implementationPrs": [1111],
+      "implementationPrs": [1111, 1183, 1214, 1284],
       "feedback": [
         {
           "slug": "create-playbooks-and-cicd-templates-to-ease-lifecycle-management",
@@ -291,8 +297,10 @@
       "title": "Job cancellation",
       "issue": 344,
       "edition": "core",
-      "horizon": "later",
-      "inRoadmap": true
+      "horizon": "shipped",
+      "inRoadmap": false,
+      "implementationPr": 785,
+      "release": "v0.21.0"
     },
     {
       "id": "followup-341",
@@ -308,7 +316,8 @@
       "issue": 410,
       "edition": "core",
       "horizon": "later",
-      "inRoadmap": true
+      "inRoadmap": true,
+      "implementationPr": 1109
     },
     {
       "id": "followup-300",

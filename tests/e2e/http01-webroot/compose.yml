@@ -21,7 +21,7 @@ services:
     command: ["-config", "/lab/pebble.json", "-strict", "-dnsserver", "dns:8053"]
     environment:
       PEBBLE_VA_NOSLEEP: "1"
-      # Every order must be validated again, so a renewal proves HTTP-01 too.
+      # Tests that need a new challenge also retire any valid site authorization.
       PEBBLE_AUTHZREUSE: "0"
       # Pebble rejects 5% of valid nonces by default and Certbot retries only once.
       PEBBLE_WFE_NONCEREJECT: "0"
@@ -61,6 +61,7 @@ services:
     volumes:
       - ../../../packages/agent:/opt/agent:ro
       - ./scenarios.js:/lab/scenarios.js:ro
+      - ./require-fresh-challenges.py:/lab/require-fresh-challenges.py:ro
       - site:/var/www/html
       - site:/srv/read-only:ro
       - state:/state

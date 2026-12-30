@@ -372,6 +372,27 @@ describe('CreateManualJobModal executor toggle', () => {
     expect(screen.getByText('Payload')).toBeInTheDocument();
   });
 
+  it('stacks adjacent agent and controller inputs below the small breakpoint', () => {
+    const expectSingleColumn = label => {
+      const field = screen
+        .getByLabelText(label)
+        .closest('.chakra-form-control');
+      expect(getComputedStyle(field.parentElement).gridTemplateColumns).toMatch(
+        /^repeat\(1,/
+      );
+    };
+
+    renderModal();
+    selectOperation('issue');
+    expectSingleColumn(/^Cert file path/);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Controller (cluster)' })
+    );
+    expectSingleColumn(/^Certificate name/);
+    expectSingleColumn(/^Issuer name/);
+  });
+
   it('switches to the controller fields and hides the agent-only sections', () => {
     useCertOpsControllerClustersMock.mockReturnValue({
       enabled: true,

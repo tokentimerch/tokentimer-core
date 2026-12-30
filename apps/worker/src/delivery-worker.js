@@ -2403,6 +2403,7 @@ async function deliverAlerts({
                   }
                   emailSends += 1;
                   const res = await sendEmailNotification({
+                    logRef: { alertId: alert.id },
                     to: rcpt,
                     subject,
                     text,
@@ -3002,6 +3003,7 @@ async function deliverAlerts({
                     success = false;
                     errorMessage = isDistributionAlert(alert)?"WHATSAPP_DISTRIBUTION_TEMPLATE_NOT_CONFIGURED":"WHATSAPP_ENDPOINT_TEMPLATE_NOT_CONFIGURED";
                     errorCode = errorMessage;
+                    logger.warn("whatsapp-send-failed", { alertId: alert.id, errorCode });
                     try {
                       await recordAlertDelivery(client, alert, {
                         channel: "whatsapp",
@@ -3175,6 +3177,7 @@ async function deliverAlerts({
                       }
                       whatsAppSends += 1;
                       const res = await sendWhatsApp({
+                        logRef: { alertId: alert.id },
                         to: rcpt,
                         body: null,
                         contentSid: selectedContentSid,
