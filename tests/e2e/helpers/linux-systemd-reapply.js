@@ -2,7 +2,9 @@
  * Qualification: same-candidate installed reapplication
  *
  * Run three linux-systemd-reapply cases inside owned Ubuntu 22.04/24.04 journey after
- * crash recovery, before retirement. Stop service, set supported operator
+ * crash recovery, before retirement. First wait one full systemd start window: the
+ * journey has already used three of its five starts, and systemd 255 keeps that count
+ * across the installer's daemon-reload. Stop service, set supported operator
  * poll/heartbeat/ execution settings, capture exact config/credential/runtime-drop-in,
  * then rerun same candidate installer with existing write-path and fresh spare bootstrap
  * token. Installed package must match candidate; config/credential/drop-in/private
@@ -38,7 +40,7 @@ function verifyProof(value) {
   assert.ok(Number.isInteger(value.nativeUid)&&value.nativeUid>0);return true;
 }
 async function qualifyReapply(context) {
-  const {pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid}=context;
+  const {pool,workspaceId,agentId,baseUrl,repoRoot,installer,nodeBinary,writeFixture,command,waitFor,mainPid,serviceProperty,identity,lastSeen,createBootstrap,uid,gid,waitStartWindow}=context;
   assert.equal(process.platform,"linux");assert.equal(process.getuid(),0);
   require("../../../scripts/certops-linux-systemd-ownership").validateHostedEnvironment(process.env);
   const state="/opt/tokentimer-agent/state",configFile=path.join(state,"config.json"),credential=path.join(state,"credential"),dropin="/etc/systemd/system/tokentimer-agent.service.d/99-qualification.conf";
@@ -55,7 +57,7 @@ async function qualifyReapply(context) {
   try {
     await gate.preflight();ready=true;
     await gate.scenario(SCENARIOS[0],async()=>{
-      command("systemctl",["stop","tokentimer-agent.service"]);assert.equal(mainPid(),0);
+      await waitStartWindow();command("systemctl",["stop","tokentimer-agent.service"]);assert.equal(mainPid(),0);
       const operator=JSON.parse(original);operator.pollIntervalMs=1000;operator.heartbeatIntervalMs=3000;
       operator.execution={...operator.execution,enabled:false,dryRun:true};
       fs.writeFileSync(configFile,JSON.stringify(operator,null,2)+"\n",{mode:0o600});changed=true;operatorConfigHash=digest(configFile);
