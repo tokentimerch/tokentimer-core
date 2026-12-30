@@ -178,7 +178,9 @@ function withPebble(task) {
   const programs = [
     { command: "pebble-challtestsrv", args: ["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "",
       "-dns01", "127.0.0.1:8053", "-management", "127.0.0.1:8055"] },
-    { command: "pebble", args: ["-config", config, "-dnsserver", "127.0.0.1:8053"], env: { ...process.env, PEBBLE_VA_NOSLEEP: "1" } },
+    // Pebble rejects 5% of valid nonces by default and Certbot retries only once.
+    { command: "pebble", args: ["-config", config, "-dnsserver", "127.0.0.1:8053"],
+      env: { ...process.env, PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0" } },
   ];
   const reachable = (client, url) => new Promise((resolve) => {
     const request = client.get(url, { rejectUnauthorized: false }, (response) => { response.resume(); resolve(true); });
