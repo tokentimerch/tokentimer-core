@@ -329,7 +329,8 @@ describe('where a store installation stands', () => {
       'waiting',
     ],
     [{ jobStatus: 'awaiting_issuer', enrollmentState: 'issued' }, 'running'],
-    // Over: whatever the job says.
+    [{ jobStatus: 'failed', enrollmentState: 'submitting' }, 'retrying'],
+    // Over, whatever the job says.
     [{ jobStatus: 'failed', enrollmentState: 'denied' }, 'closed'],
     [{ jobStatus: 'rejected', enrollmentState: 'refused' }, 'closed'],
     [{ jobStatus: 'awaiting_issuer', enrollmentState: 'expired' }, 'closed'],
@@ -342,26 +343,25 @@ describe('where a store installation stands', () => {
         jobStatus: 'rejected',
         enrollmentState: 'requested',
         neverSubmitted: true,
+        stalled: true,
       },
       'unsent',
     ],
-    // Without that proof, the CA may have the request.
-    [{ jobStatus: 'rejected', enrollmentState: 'requested' }, 'open'],
-    [
-      {
-        jobStatus: 'blocked',
-        enrollmentState: 'requested',
-        neverSubmitted: false,
-      },
+    // Nothing moves it on, and the CA may have the request.
+    ...[
+      ['rejected', 'requested'],
+      ['blocked', 'requested'],
+      ['failed', 'submission_uncertain'],
+      ['failed', 'install_failed'],
+      ['orphaned_unknown_effect', 'requested'],
+      // A later attempt failed after the CA had answered.
+      ['awaiting_issuer', 'install_failed'],
+      ['awaiting_issuer', 'installing'],
+      ['awaiting_issuer', 'pending_issuance'],
+    ].map(([jobStatus, enrollmentState]) => [
+      { jobStatus, enrollmentState, neverSubmitted: false, stalled: true },
       'open',
-    ],
-    [{ jobStatus: 'failed', enrollmentState: 'submitting' }, 'open'],
-    [{ jobStatus: 'failed', enrollmentState: 'submission_uncertain' }, 'open'],
-    [{ jobStatus: 'failed', enrollmentState: 'install_failed' }, 'open'],
-    [
-      { jobStatus: 'orphaned_unknown_effect', enrollmentState: 'requested' },
-      'open',
-    ],
+    ]),
   ])('%j is %s', (issuance, stage) => {
     expect(storeIssuanceStage(issuance)).toBe(stage);
   });

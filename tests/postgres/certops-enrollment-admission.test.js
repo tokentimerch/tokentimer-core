@@ -648,9 +648,27 @@ test("a store request that never left can be cancelled and requested again", asy
   assert.equal((await seen(blocked)).neverSubmitted, true);
   await cancel(blocked);
 
+  // Once the CA holds the request, its first job stays as it was and later
+  // attempts are jobs of their own. A lost one must not look like progress.
+  const held = await request(false);
+  const attempt = async (status) => (await pool.query(`INSERT INTO certificate_jobs(workspace_id,subject_type,subject_id,operation,status,assigned_agent_id,enrollment_id)
+    SELECT workspace_id,subject_type,subject_id,'continue-enrollment',$2,assigned_agent_id,enrollment_id FROM certificate_jobs WHERE id=$1 RETURNING id`, [held.id, status])).rows[0].id;
+  const move = (state, jobId, next) => pool.query("UPDATE certificate_enrollments SET state=$2,current_job_id=$3,next_poll_at=$4 WHERE id=$1",
+    [held.enrollmentId, state, jobId, next]);
+  await pool.query("UPDATE certificate_jobs SET status='awaiting_issuer',claimed_by_agent_id=$2 WHERE id=$1", [held.id, f.agentId]);
+  await move("pending_issuance", held.id, new Date(Date.now() + 900000));
+  assert.deepEqual([(await seen(held)).jobStatus, (await seen(held)).stalled], ["awaiting_issuer", false]);
+  const second = await attempt("running");
+  await move("installing", second, null);
+  assert.equal((await seen(held)).stalled, false, "the later attempt is at work");
+  await pool.query("UPDATE certificate_jobs SET status='orphaned_unknown_effect' WHERE id=$1", [second]);
+  assert.deepEqual([(await seen(held)).jobStatus, (await seen(held)).stalled, (await seen(held)).neverSubmitted], ["awaiting_issuer", true, false]);
+  await move("cancelled", second, null);
+  assert.equal((await seen(held)).stalled, false);
+
   const again = await request(false);
   assert.notEqual(again.enrollmentId, blocked.enrollmentId);
-  assert.deepEqual([(await seen(again)).enrollmentState, (await seen(again)).neverSubmitted], ["requested", false]);
+  assert.deepEqual([(await seen(again)).enrollmentState, (await seen(again)).neverSubmitted, (await seen(again)).stalled], ["requested", false, false]);
 });
 
 test("first store issuance remains tracking-only on proof replay until explicit renewal consent", async () => {

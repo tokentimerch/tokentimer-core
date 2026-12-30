@@ -316,7 +316,12 @@ describe('the requested certificate in the setup guide', () => {
   });
 
   it('warns before a second request while the enrollment is still open', () => {
-    guide({ jobStatus: 'failed', enrollmentState: 'install_failed' });
+    // The CA answered, then a later job failed: the first one never says so.
+    guide({
+      jobStatus: 'awaiting_issuer',
+      enrollmentState: 'install_failed',
+      stalled: true,
+    });
     expect(panel()).toHaveTextContent(
       'Check this request before you ask again'
     );
@@ -330,6 +335,13 @@ describe('the requested certificate in the setup guide', () => {
       `/certops/renewals?workspace=workspace-1&action=check-adcs-issuer&issuerId=${issuer.id}`
     );
     expect(screen.queryByRole('button', { name: 'Request again' })).toBeNull();
+  });
+
+  it('says that the server tries again on its own', () => {
+    guide({ jobStatus: 'failed', enrollmentState: 'submitting' });
+    expect(panel()).toHaveTextContent('TokenTimer will try again');
+    expect(screen.queryByRole('button', { name: 'Request again' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Renewals' })).toBeNull();
   });
 
   it('says that the CA has to issue the certificate', () => {

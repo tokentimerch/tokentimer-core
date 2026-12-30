@@ -171,7 +171,7 @@ function storeIssuancePanel(stage, issuance) {
       return {
         status: 'warning',
         title: 'Check this request before you ask again',
-        text: `The job stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals, find it under AD CS issuers in the Enrollments list${
+        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals, find it under AD CS issuers in the Enrollments list${
           PARKED_STATES.has(state)
             ? ' (tick "Show not started or install failed")'
             : ''
@@ -182,6 +182,12 @@ function storeIssuancePanel(stage, issuance) {
         status: 'info',
         title: 'Waiting for your CA',
         text: 'The CA has the request and has not issued the certificate yet. If the template needs a CA manager to approve it, approve it on the CA. TokenTimer then installs the certificate.',
+      };
+    case 'retrying':
+      return {
+        status: 'info',
+        title: 'TokenTimer will try again',
+        text: 'The job below did not finish. TokenTimer continues this request on its own, with a new job. You can wait here.',
       };
     default:
       return {

@@ -234,6 +234,34 @@ describe("loadAdcsReality", () => {
     }
   });
 
+  it("says when a store request needs an operator to move on", async () => {
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const later = new Date(Date.now() + 900000);
+    // [enrollment state, latest job, next attempt, needs an operator]
+    const cases = [
+      ["requested", "pending_approval", null, false],
+      ["submitting", "running", null, false],
+      ["submitting", "failed", later, false],
+      ["pending_issuance", "awaiting_issuer", later, false],
+      ["installing", "orphaned_unknown_effect", null, true],
+      ["requested", "failed", null, true],
+      ["requested", "blocked", null, true],
+      ["install_failed", "failed", null, true],
+      ["submission_uncertain", "failed", null, true],
+      ["installed", "succeeded", null, false],
+      ["denied", "failed", null, false],
+      ["cancelled", "failed", null, false],
+    ];
+    for (const [state, latest, next, expected] of cases) {
+      // The first job keeps the status it had when the CA took over.
+      const row = { job_id: jobId, agent_id: jobId, issuer_id: jobId, enrollment_id: "e", certificate_id: "c", job_status: "awaiting_issuer",
+        enrollment_state: state, latest_job_status: latest, next_poll_at: next, certificate_status: "provisioning", fingerprint_sha256: null };
+      const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [row] }];
+      const result = await loadAdcsReality({ query: async () => answers.shift() }, "workspace", { issueJobId: jobId, agentId: jobId, issuerId: jobId });
+      assert.equal(result.storeIssuance.stalled, expected, `${state} ${latest}`);
+    }
+  });
+
   it("does not adopt a store issue outside the selected agent or issuer", async () => {
     const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [] }];
     const id = "11111111-1111-4111-8111-111111111111";

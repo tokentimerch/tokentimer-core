@@ -14,6 +14,7 @@ const { endedBeforeSubmission } = require("../certops/certificateEnrollments");
 const {
   CONTINUATION_STATES,
   DEFAULT_POLL_INTERVAL_SECONDS,
+  TERMINAL: CLOSED_ENROLLMENT_STATES,
 } = require("../certops/enrollmentLifecycle");
 
 // Operations that only exist once execution is switched on in the agent.
@@ -536,11 +537,12 @@ async function loadAdcsReality(
     const result = await pool.query(
       `SELECT j.id AS job_id, j.status AS job_status, j.error_code, j.error_message, j.claimed_by_agent_id, j.attempt_count, j.mode,
               j.needs_operator_reconciliation, e.id AS enrollment_id, e.state AS enrollment_state,
-              e.current_job_id, e.request_id, e.operator_request_id,
+              e.current_job_id, e.request_id, e.operator_request_id, e.next_poll_at, latest.status AS latest_job_status,
               e.certificate_id, e.agent_id, e.issuer_id, mc.status AS certificate_status, mc.fingerprint_sha256
          FROM certificate_jobs j
          JOIN certificate_enrollments e ON e.workspace_id=j.workspace_id AND e.id=j.enrollment_id
          JOIN managed_certificates mc ON mc.workspace_id=e.workspace_id AND mc.id=e.certificate_id
+         LEFT JOIN certificate_jobs latest ON latest.workspace_id=e.workspace_id AND latest.id=e.current_job_id
         WHERE j.workspace_id=$1 AND j.id=$2::uuid AND j.operation='issue'
           AND e.agent_id=$3::uuid AND j.assigned_agent_id=e.agent_id
           AND e.issuer_id=$4::uuid AND e.deploy_target->>'type'='windows-cert-store'
@@ -560,6 +562,10 @@ async function loadAdcsReality(
         job: { id: row.job_id, status: row.job_status, mode: row.mode, attemptCount: row.attempt_count, errorCode: row.error_code, errorMessage: row.error_message,
           claimedByAgentId: row.claimed_by_agent_id, needsOperatorReconciliation: row.needs_operator_reconciliation },
       }),
+      // Later attempts run in jobs of their own, so jobStatus cannot tell this:
+      // with no attempt active or planned, only an operator can move it on.
+      stalled: !CLOSED_ENROLLMENT_STATES.has(row.enrollment_state) && row.next_poll_at == null &&
+        !ACTIVE_JOB_STATUSES.includes(row.latest_job_status),
       served: null,
     };
   }
