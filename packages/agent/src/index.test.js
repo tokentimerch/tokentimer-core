@@ -4791,6 +4791,7 @@ describe("windows-iis renew job (os-store-managed)", () => {
     storeKeyContainer = null,
     storeLanguage = "en",
     acceptExitCode = 0,
+    csrExitCode = 0,
     keySurvivorMode = "absent",
   } = {}) {
     const storeListing = windowsStoreListing(
@@ -4814,11 +4815,16 @@ describe("windows-iis renew job (os-store-managed)", () => {
       } else if (file === "certreq.exe" && args[2] === "-new") {
         const reqPath = args[args.length - 1];
         calls.at(-1).generatedContainer = fs.readFileSync(args[args.length - 2], "utf8").match(/KeyContainer = "([^"]+)"/)[1];
-        fs.writeFileSync(
-          reqPath,
-          require("./keys").generateCsr({ keyPath: path.join(__dirname, "verify/fixtures/leaf.key.pem"), subject: { commonName: "iis.example.com" }, altNames: ["iis.example.com"] }).csrPem,
-          "utf8",
-        );
+        if (csrExitCode !== 0) {
+          error = Object.assign(new Error("Command failed"), { code: csrExitCode });
+          stderr = "Access is denied.";
+        } else {
+          fs.writeFileSync(
+            reqPath,
+            require("./keys").generateCsr({ keyPath: path.join(__dirname, "verify/fixtures/leaf.key.pem"), subject: { commonName: "iis.example.com" }, altNames: ["iis.example.com"] }).csrPem,
+            "utf8",
+          );
+        }
       } else if (file === "certreq.exe" && args[2] === "-accept") {
         // acceptCertificateViaCng computes the thumbprint itself from the
         // certificatePem bytes; certreq's own stdout is not parsed.
@@ -4930,25 +4936,31 @@ describe("windows-iis renew job (os-store-managed)", () => {
   }
 
   // A target in the store only, as the control plane dispatches it.
-  async function runStoreRenew({ stderr }) {
+  async function runStoreRenew({ stderr = "", csrExitCode, acmeKind = "acme.sh", eab }) {
     const storeJobId = "11111111-2222-4333-8444-555555555555";
     const target = { type: "windows-cert-store", reference: "iis.example.com", store: "My" };
     const job = { ...makeJob(), jobId: storeJobId, agentId: "agent-one", issuerKind: "acme", target,
-      acmeKind: "acme.sh", sans: ["iis.example.com"], keyAlgorithm: "rsa", keySize: 2048 };
+      acmeKind, sans: ["iis.example.com"], keyAlgorithm: "rsa", keySize: 2048, ...(eab ? { eabRef: "my-ca" } : {}) };
     const request = Buffer.from(JSON.stringify({ version: 1, workspaceId: job.workspaceId, certificateId: job.certificateId,
       agentId: "66666666-7777-4888-8999-aaaaaaaaaaaa", agentPublicId: job.agentId, jobId: storeJobId, target,
       dnsNames: job.sans, caEndpoint: CA_ENDPOINT, commandRef: job.commandRef, keyAlgorithm: "rsa-2048", acmeKind: job.acmeKind,
-      preferredChain: null, eabAccountRef: null, issuanceMode: "renew", predecessorFingerprintSha256: "ab".repeat(32) }));
+      preferredChain: null, eabAccountRef: job.eabRef || null, issuanceMode: "renew", predecessorFingerprintSha256: "ab".repeat(32) }));
     job.acmeStoreEnrollment = { enrollmentId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", originalJobId: storeJobId,
       requestB64: request.toString("base64"), requestSha256: crypto.createHash("sha256").update(request).digest("hex") };
     const client = createRecordingClient(), receiptClient = createRecordingClient();
-    const windowsExecFileImpl = makeWindowsExecStub();
-    const mutations = [];
+    const windowsExecFileImpl = makeWindowsExecStub({ csrExitCode });
+    const mutations = [], logs = [];
+    const executionContext = makeExecutionContext({ windowsExecFileImpl, windowsConnectImpl: makeConnectStub(),
+      acmeExecFileImpl: (_file, _args, _options, callback) =>
+        callback(Object.assign(new Error("Command failed"), { code: 1 }), `Using CA: ${CA_ENDPOINT}\n`, stderr) });
+    if (eab) {
+      ensureConfigDir(workDir);
+      const credentialsFile = path.join(workDir, "eab.json");
+      fs.writeFileSync(credentialsFile, JSON.stringify(eab), { mode: 0o600 });
+      executionContext.acmeAccounts = { "my-ca": { credentialsFile } };
+    }
     const outcome = await executeWindowsIisRenewJob({
-      job, jobId: storeJobId, policyEngine: permissiveEngine(), client, receiptClient, log: silentLog,
-      executionContext: makeExecutionContext({ windowsExecFileImpl, windowsConnectImpl: makeConnectStub(),
-        acmeExecFileImpl: (_file, _args, _options, callback) =>
-          callback(Object.assign(new Error("Command failed"), { code: 1 }), `Using CA: ${CA_ENDPOINT}\n`, stderr) }),
+      job, jobId: storeJobId, policyEngine: permissiveEngine(), client, receiptClient, log: (...line) => logs.push(line), executionContext,
       leaseOpts: { leaseClient: client, jobId: storeJobId, claimId: job.claimId },
       onBeforeMutation: (stage) => mutations.push(stage),
       journalCtx: { stateDir: stateDir(), jobId: storeJobId, attemptId: "attempt-1", claimId: job.claimId },
@@ -4956,7 +4968,8 @@ describe("windows-iis renew job (os-store-managed)", () => {
     const containerName = windowsExecFileImpl.calls.find((call) => call.generatedContainer).generatedContainer;
     const facts = ({ calls }) => calls.reportEvidence.flatMap((body) => body.evidenceItems)
       .map((item) => Object.fromEntries(item.metadata.map(({ name, value }) => [name, value])));
-    return { outcome, mutations, containerName, evidence: facts(client), receipts: facts(receiptClient).map(({ state }) => state),
+    const receipts = facts(receiptClient);
+    return { outcome, mutations, logs, containerName, evidence: facts(client), receipts: receipts.map(({ state }) => state), closing: receipts.at(-1),
       deletedKeys: windowsExecFileImpl.calls.filter((call) => call.args.includes("-delkey")).map((call) => call.args.at(-1)),
       keyRecord: require("./windows-cert-store").readIssuedContainerRecord({ stateDir: stateDir(), containerName }) };
   }
@@ -4972,6 +4985,30 @@ describe("windows-iis renew job (os-store-managed)", () => {
     assert.deepEqual(run.deletedKeys, [run.containerName]);
     assert.equal(run.keyRecord, null);
   });
+
+  it("ends a store renewal as an ordinary failure when Windows cannot create its key", async () => {
+    const run = await runStoreRenew({ csrExitCode: 5 });
+    assert.equal(run.outcome.status, "failed");
+    assert.match(run.outcome.errorMessage, /^CNG CSR generation failed \(exit code 5\): Access is denied/);
+    assert.deepEqual(run.mutations, ["keygen"]);
+    assert.deepEqual(run.receipts, ["cancelled_no_effect"]);
+    assert.deepEqual(Object.keys(run.closing), ["step", "receiptId", "enrollmentId", "requestSha256", "containerName", "state"]);
+    assert.deepEqual(run.deletedKeys, [run.containerName]);
+  });
+
+  for (const [acmeKind, eabHmacKey, problem] of [
+    ["acme.sh", "private value", /^ACME_EAB_CREDENTIALS_INVALID: eabHmacKey is not valid base64url/],
+    ["certbot", "private;value", /^acme: eabHmacKey contains a disallowed shell metacharacter$/],
+  ]) {
+    it(`ends a store renewal without quoting an unusable EAB key (${acmeKind})`, async () => {
+      const run = await runStoreRenew({ acmeKind, eab: { eabKid: "kid-1", eabHmacKey } });
+      assert.equal(run.outcome.status, "failed");
+      assert.match(run.outcome.errorMessage, problem);
+      assert.deepEqual(run.receipts, ["prepared", "submitting", "cancelled_no_effect"]);
+      assert.deepEqual(run.deletedKeys, [run.containerName]);
+      assert.doesNotMatch(JSON.stringify(run), /private/);
+    });
+  }
 
   it("keeps the key of a store renewal for reconciliation when an order may exist", async () => {
     const run = await runStoreRenew({ stderr: "Error adding TXT record" });

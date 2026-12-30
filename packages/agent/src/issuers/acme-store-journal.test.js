@@ -340,7 +340,7 @@ test("an attempt that placed no order closes its enrollment, then deletes its ke
       assert.equal(result.status, undefined, "an ordinary failure needs no reconciliation");
       assert.equal(result.noOrderPlaced, true);
       const journal = item.journal(), closing = item.server.at(-1);
-      assert.equal(journal.state, "cancelled_no_effect");
+      assert.deepEqual([journal.state, journal.acknowledged], ["cancelled_no_effect", true]);
       assert.deepEqual([closing.state, closing.containerName, closing.csrSha256], ["cancelled_no_effect", journal.containerName, journal.csrSha256]);
       assert.equal(closing.csrSha256 === undefined, withoutCsr);
       // Nothing deletes the key before the server closed the enrollment.
@@ -399,10 +399,12 @@ test("an older server keeps the previous result, and Recover closes the enrollme
   assert.deepEqual(await item.run({ recoveryOnly: true }), { status: "orphaned_unknown_effect", keyRotated: null,
     errorMessage: `ACME order or installation requires reconciliation ${uncertain}` });
   assert.deepEqual([keyDeletions(item.calls), item.reported], [[], []]);
+  assert.deepEqual([item.journal().state, item.journal().acknowledged], ["cancelled_no_effect", undefined]);
 
   item.refuse.clear();
   assert.equal((await item.run({ recoveryOnly: true })).outcome, "failed");
   assert.equal(item.server.at(-1).state, "cancelled_no_effect");
+  assert.equal(item.journal().acknowledged, true);
   assert.equal(keyDeletions(item.calls).length, 1);
 });
 
@@ -416,18 +418,18 @@ test("a lost lock closes nothing, even with proof that no order was placed", asy
   assert.deepEqual(keyDeletions(item.calls), []);
 });
 
-test("only a closed enrollment lets the startup cleanup delete its key", () => {
+test("only an enrollment that the control plane closed lets the startup cleanup delete its key", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acme-store-closed-"));
   try {
     const item = scenario();
     const file = path.join(stateDir, "acme-store-enrollments", `${require("node:crypto").createHash("sha256").update(item.args.jobId).digest("hex")}.json`);
     fs.mkdirSync(path.dirname(file));
     const isProtected = () => isAcmeStoreContainerProtected({ stateDir, jobId: item.args.jobId, containerName: item.args.containerName });
-    for (const state of ["keygen_intent", "prepared", "submitting", "issued", "installing", "installed", undefined]) {
+    for (const state of ["keygen_intent", "prepared", "submitting", "issued", "installing", "installed", "cancelled_no_effect", undefined]) {
       fs.writeFileSync(file, JSON.stringify({ ...item.state(), state }));
       assert.equal(isProtected(), true, `${state}`);
     }
-    fs.writeFileSync(file, JSON.stringify({ ...item.state(), state: "cancelled_no_effect" }));
+    fs.writeFileSync(file, JSON.stringify({ ...item.state(), state: "cancelled_no_effect", acknowledged: true }));
     assert.equal(isProtected(), false);
     fs.writeFileSync(file, "{");
     assert.equal(isProtected(), true);

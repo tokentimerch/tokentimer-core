@@ -129,12 +129,13 @@ function saveStoreCsr({ stateDir, jobId, agentId, csrPem, assertLock, storage = 
   return prepared;
 }
 
-// Final: no later attempt can use this key or this CSR.
-function closeStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage = diskStorage(stateDir, jobId) }) {
+// Final: no later attempt can use this key or this CSR. The key stays protected
+// until the control plane acknowledged the closure: it may know an order that a
+// lost journal does not.
+function closeStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage = diskStorage(stateDir, jobId), acknowledged = false }) {
   const record = readStoreEnrollment({ stateDir, jobId, agentId, assertLock, storage });
   if (!record || ["issued", "installing", "installed"].includes(record.state)) throw new Error("ACME store enrollment cannot be closed");
-  if (record.state === "cancelled_no_effect") return record;
-  const closed = { ...record, state: "cancelled_no_effect" };
+  const closed = { ...record, state: "cancelled_no_effect", ...(acknowledged ? { acknowledged } : {}) };
   storage.write(closed);
   assertLock();
   return closed;
@@ -146,7 +147,7 @@ function isAcmeStoreContainerProtected({ stateDir, jobId, containerName }) {
   try {
     if (buildEnrollmentContainerName(storeEnrollmentLockId(jobId)) !== containerName) return false;
     const record = diskStorage(stateDir, jobId).read();
-    return record !== null && record.state !== "cancelled_no_effect";
+    return record !== null && !(record.state === "cancelled_no_effect" && record.acknowledged === true);
   } catch { return true; }
 }
 
@@ -196,6 +197,7 @@ async function runAcmeStoreOperation({ stateDir, jobId, enrollmentId, agentId, d
           await receipt("uncertain").catch(() => {});
           return { outcome: "uncertain", ...(recoveryOnly ? {} : { errorMessage: failure.detail }) };
         }
+        closeStoreEnrollment({ ...common, acknowledged: true });
         await reportIssuance(failure);
         await discardKey({ containerName: record.containerName, signal });
         return failure;

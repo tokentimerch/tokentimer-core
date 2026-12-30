@@ -138,8 +138,11 @@ async function storeReceipt(job, claimId, state) {
       requestSha256: enrollment.request_sha256,
       containerName: enrollment.container_name,
       state,
-      csrSha256: "a".repeat(64),
-      csrSpkiSha256: "b".repeat(64),
+      // An agent that could not create its key closes the order without a CSR.
+      ...(state === "cancelled_no_effect" && !enrollment.csr_sha256 ? {} : {
+        csrSha256: "a".repeat(64),
+        csrSpkiSha256: "b".repeat(64),
+      }),
     }, claimId)],
     deps: AGENT_DEPS,
   });
@@ -727,6 +730,14 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
       const lookup = await lookupAcmeStoreRecoveryByJob({ client: pool, workspaceId, jobId: first.id });
       assert.equal(lookup.outcomeUncertain, false);
       assert.equal(lookup.recoveryAvailable, false);
+      assert.equal((await renewNow()).created, true);
+    });
+
+    it("renews again when the agent could not create its key", async () => {
+      const { job } = await renewNow();
+      await agentReports(job, { receipts: ["cancelled_no_effect"], step: null });
+      assert.equal(await enrollmentState(job), "cancelled_no_effect");
+      assert.equal((await enrollmentOf(job)).csr_sha256, null);
       assert.equal((await renewNow()).created, true);
     });
 
