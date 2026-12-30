@@ -156,6 +156,17 @@ test("a wrong HMAC key fails with a code, and the corrected key then works", { t
   assert.equal(requests("register").length, 2);
 });
 
+test("a new HMAC key for the same key ID registers a new account", { timeout: TEST_BUDGET }, async (t) => {
+  const { requests, run, setCa } = fixture(t);
+  assert.equal((await run(ONE)).renewed, true);
+
+  // The CA replaced the key and may have closed the first account.
+  setCa({ accounts: { "kid-one": HMAC_TWO } });
+  const replaced = await run({ eabKid: "kid-one", eabHmacKey: HMAC_TWO });
+  assert.equal(replaced.renewed, true, replaced.stderrExcerpt);
+  assert.equal(requests("register").length, 2);
+});
+
 test("a CA that does not answer is not reported as a refused key", { timeout: TEST_BUDGET }, async (t) => {
   const { run } = fixture(t, { ca: { unreachable: true } });
 
@@ -211,18 +222,19 @@ test("EAB accounts work when the state path has spaces", { timeout: TEST_BUDGET 
 
 test("the stored EAB values are private and keep the settings acme.sh added", { timeout: TEST_BUDGET }, async (t) => {
   const { home, run } = fixture(t);
+  const { CA_HOME: folder, CA_CONF: file } = prepareAccount({ home, caEndpoint: CA_ENDPOINT, ...ONE });
+  // As left by a run that was killed before the file had its final name.
+  fs.renameSync(file, `${file}.tmp`);
   assert.equal((await run(ONE)).renewed, true);
 
-  const [folder] = fs.readdirSync(path.join(home, "accounts"));
-  const file = path.join(home, "accounts", folder, "ca.conf");
   const settings = fs.readFileSync(file, "utf8");
   assert.match(settings, new RegExp(`^CA_EAB_KEY_ID='kid-one'\nCA_EAB_HMAC_KEY='${HMAC_ONE}'\nACCOUNT_URL='.+'\nCA_KEY_HASH='.+'\n$`));
-  assert.equal(folder.includes("kid-one"), false);
+  assert.equal(path.basename(folder).includes("kid-one"), false);
   if (process.platform !== "win32") {
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
   }
-  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith(".tmp")), []);
+  assert.deepEqual(fs.readdirSync(folder).filter((name) => name.endsWith(".tmp")), []);
 });
 
 test("credentials acme.sh cannot store are refused before it starts, without showing them", { timeout: TEST_BUDGET }, async (t) => {
@@ -324,19 +336,24 @@ test("the shared CA folder is the one acme.sh uses", () => {
   }
 });
 
-test("the same CA written another way keeps its account", (t) => {
+test("the same CA and key written another way keep their account", (t) => {
   const { home } = fixture(t);
   const own = prepareAccount({ home, caEndpoint: CA_ENDPOINT, ...ONE });
   for (const caEndpoint of [`${CA_ENDPOINT}/`, `${CA_ENDPOINT}?action=renew`, CA_ENDPOINT.toUpperCase().replace("/ACME/DIRECTORY", "/acme/directory")]) {
     assert.deepEqual(prepareAccount({ home, caEndpoint, ...ONE }), own, caEndpoint);
   }
+  const padded = Buffer.from(HMAC_ONE, "base64url").toString("base64");
+  assert.deepEqual(prepareAccount({ home, caEndpoint: CA_ENDPOINT, eabKid: "kid-one", eabHmacKey: padded }), own);
 
   const shared = path.join(home, "ca", "ca.example.test", "acme", "directory");
   fs.mkdirSync(shared, { recursive: true });
   fs.writeFileSync(path.join(shared, "account.key"), "existing account key");
-  fs.writeFileSync(path.join(shared, "ca.conf"), "CA_EAB_KEY_ID='kid-one'\nACCOUNT_URL='https://ca.example.test/account/1'\n");
+  fs.writeFileSync(path.join(shared, "ca.conf"), `CA_EAB_KEY_ID='kid-one'\nCA_EAB_HMAC_KEY='${padded}'\nACCOUNT_URL='https://ca.example.test/account/1'\n`);
   // acme.sh 3.1.8 leaves the query string out of the folder name.
   assert.deepEqual(prepareAccount({ home, caEndpoint: `${CA_ENDPOINT}?action=renew`, ...ONE }), {});
+
+  // An account registered with another key is not the configured one.
+  assert.notDeepEqual(prepareAccount({ home, caEndpoint: CA_ENDPOINT, eabKid: "kid-one", eabHmacKey: HMAC_TWO }), {});
 
   // Without its key the shared account is unusable, so the agent keeps its own.
   fs.rmSync(path.join(shared, "account.key"));

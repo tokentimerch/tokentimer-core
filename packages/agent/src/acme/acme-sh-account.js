@@ -9,9 +9,10 @@
  * agent writes them there: this works with every version, and the HMAC key
  * stays out of the command line.
  *
- * acme.sh keeps a single account per CA. Each CA endpoint and key ID therefore
- * gets a folder of its own, selected with CA_HOME and CA_CONF. The rest of the
- * acme.sh home (account.conf, DNS hook, domain folders) stays shared.
+ * acme.sh keeps a single account per CA. Each CA endpoint and EAB key therefore
+ * gets a folder of its own, selected with CA_HOME and CA_CONF: new credentials
+ * register a new account. The rest of the acme.sh home (account.conf, DNS hook,
+ * domain folders) stays shared.
  */
 
 const crypto = require("node:crypto");
@@ -62,6 +63,11 @@ function sharedCaFolder(home, caEndpoint) {
   return path.join(home, "ca", host.split(":")[0], ...rest);
 }
 
+/** One value for a key written in base64 or base64url, with or without padding. */
+function keyBytes(eabHmacKey) {
+  return Buffer.from(eabHmacKey, "base64url").toString("hex");
+}
+
 function readSetting(settings, name) {
   return new RegExp(`^${name}=(['"]?)(.*)\\1\\r?$`, "m").exec(settings)?.[2] ?? "";
 }
@@ -71,14 +77,18 @@ function readSetting(settings, name) {
  * only once. acme.sh 3.1.4 and later, and a manual --register-account, leave it
  * in the shared folder.
  */
-function isRegisteredInSharedHome(home, caEndpoint, eabKid) {
+function isRegisteredInSharedHome(home, caEndpoint, { eabKid, eabHmacKey }) {
   // acme.sh 3.1.8 leaves a query string out of the folder name.
   return [caEndpoint, caEndpoint.split("?")[0]].some((url) => {
     const folder = sharedCaFolder(home, url);
     try {
       const settings = fs.readFileSync(path.join(folder, "ca.conf"), "utf8");
       fs.accessSync(path.join(folder, "account.key"), fs.constants.R_OK);
-      return readSetting(settings, "CA_EAB_KEY_ID") === eabKid && readSetting(settings, "ACCOUNT_URL") !== "";
+      return (
+        readSetting(settings, "CA_EAB_KEY_ID") === eabKid &&
+        keyBytes(readSetting(settings, "CA_EAB_HMAC_KEY")) === keyBytes(eabHmacKey) &&
+        readSetting(settings, "ACCOUNT_URL") !== ""
+      );
     } catch {
       // Missing, or registered by another user such as root: unusable here.
       return false;
@@ -95,14 +105,12 @@ function storeCredentials(file, { eabKid, eabHmacKey }) {
   const next = [`CA_EAB_KEY_ID='${eabKid}'`, `CA_EAB_HMAC_KEY='${eabHmacKey}'`, ...kept, ""].join("\n");
   if (next === current) return;
 
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  try {
-    // On Windows the file inherits the restricted ACL of the state directory.
-    fs.writeFileSync(temporary, next, { mode: 0o600, flag: "wx" });
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
+  // The agent runs one job at a time. With a fixed name, the next run replaces
+  // what a killed one left behind.
+  const temporary = `${file}.tmp`;
+  // On Windows the file inherits the restricted ACL of the state directory.
+  fs.writeFileSync(temporary, next, { mode: 0o600 });
+  fs.renameSync(temporary, file);
 }
 
 /**
@@ -113,11 +121,12 @@ function storeCredentials(file, { eabKid, eabHmacKey }) {
  * @returns {{ CA_HOME?: string, CA_CONF?: string }} environment for acme.sh
  */
 function prepareAccount({ home, caEndpoint, eabKid, eabHmacKey }) {
-  if (isRegisteredInSharedHome(home, caEndpoint, eabKid)) return {};
+  if (isRegisteredInSharedHome(home, caEndpoint, { eabKid, eabHmacKey })) return {};
   // A query string can select an order at the CA, never another account.
   const { origin, pathname } = new URL(caEndpoint);
   const endpoint = origin + pathname.replace(/\/+$/, "");
-  const id = crypto.createHash("sha256").update(`${endpoint}\n${eabKid}`).digest("hex").slice(0, 32);
+  const account = [endpoint, eabKid, keyBytes(eabHmacKey)].join("\n");
+  const id = crypto.createHash("sha256").update(account).digest("hex").slice(0, 32);
   const folder = path.join(home, "accounts", id);
   const settingsFile = path.join(folder, "ca.conf");
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });

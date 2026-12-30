@@ -89,11 +89,13 @@ Some CAs register an ACME account only with a key ID and an HMAC key. With acme.
 
 1. Save both values in a [protected file](dns/configuration.md#protect-the-credentials-file) on the agent host: `{ "eabKid": "<key ID>", "eabHmacKey": "<HMAC key>" }`.
 2. In `config.json`, add `"acmeAccounts": { "my-ca": { "credentialsFile": "<absolute path>" } }` and restart the agent.
-3. Create the issue job through the API with `"eabRef": "my-ca"` in its payload. Renewals reuse the registered account.
+3. Create an **Issue** job for this agent and fill in the fields. Then switch **Payload** to **JSON** and add `"eabRef": "my-ca"`. For acme.sh, also add `"acmeKind": "acme.sh"`.
 
-After `ACME_ACCOUNT_REGISTRATION_FAILED` or `ACME_EAB_CREDENTIALS_INVALID`, correct the file and [recover the job](operations.md#recover-a-failed-job).
+Renewals reuse the registered account. With acme.sh, new values in the file register a new account.
 
-Certbot receives the HMAC key as an argument, visible in the process list while it runs. acme.sh reads it from a private file in the agent state directory. It passes the key only to a short `openssl` command, when it registers the account.
+After `ACME_ACCOUNT_REGISTRATION_FAILED` or `ACME_EAB_CREDENTIALS_INVALID`, correct the file and create the issue job again. TokenTimer [retries an automatic renewal](operations.md#recover-a-failed-job) by itself.
+
+Certbot receives the HMAC key as an argument, visible in the process list while it runs. acme.sh passes it only to a short `openssl` command, when it registers the account.
 
 ## Windows ACME store-only issuance
 
