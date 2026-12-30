@@ -722,6 +722,7 @@ docs/certops/agent/dns-and-acme.md#fix-a-failed-http-01-check
 docs/certops/agent/dns-and-acme.md#issue-a-certificate-with-dns-and-acme
 docs/certops/agent/dns-and-acme.md#related
 docs/certops/agent/dns-and-acme.md#request-your-first-certificate
+docs/certops/agent/dns-and-acme.md#use-external-account-binding
 docs/certops/agent/dns-and-acme.md#use-http-01-through-a-webroot
 docs/certops/agent/dns-and-acme.md#windows-acme-store-only-issuance
 docs/certops/agent/dns/configuration.md#check-the-directory-from-the-api

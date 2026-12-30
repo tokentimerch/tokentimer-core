@@ -513,25 +513,18 @@ test("acme.sh adapter appends --test when dryRun: true", async () => {
   ]);
 });
 
-test("acme.sh adapter maps preferredChain and EAB typed options", async () => {
+// EAB accounts are covered in acme-sh-account.test.js, with a client that runs.
+test("acme.sh adapter maps the preferredChain typed option", async () => {
   const execStub = makeExecStub();
   const adapter = acmeShAdapter(execStub);
 
-  const result = await adapter.runRenewal(
-    baseRenewalInputs({
-      preferredChain: "ISRG Root X1",
-      eabKid: "kid-1",
-      eabHmacKey: "hmac-1",
-    }),
-  );
+  const result = await adapter.runRenewal(baseRenewalInputs({ preferredChain: "ISRG Root X1" }));
 
   assert.ok(result.argvUsed.includes("--preferred-chain"));
   assert.equal(
     result.argvUsed[result.argvUsed.indexOf("--preferred-chain") + 1],
     "ISRG Root X1",
   );
-  assert.ok(result.argvUsed.includes("--eab-kid"));
-  assert.equal(result.argvUsed[result.argvUsed.indexOf("--eab-hmac-key") + 1], "[redacted]");
 });
 
 test("createAcmeAdapter defaults resolve shipped hook and dnsapi paths", () => {

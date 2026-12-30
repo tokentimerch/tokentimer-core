@@ -253,7 +253,9 @@ async function issueStoreCertificateOnce({ stateDir, jobId, agentId, containerNa
   assertLock();
   if (!issuance || issuance.outcome !== "issued" || typeof issuance.certificatePem !== "string" ||
       !certificateMatchesCsr(csrPem, issuance.certificatePem)) {
-    return { outcome: "uncertain", recovered: false };
+    // The order stays uncertain. The operator still needs the client's reason.
+    return { outcome: "uncertain", recovered: false,
+      ...(typeof issuance?.detail === "string" ? { errorMessage: issuance.detail } : {}) };
   }
   // Persist all public artifacts and the owned key association before any
   // result upload. A failed write leaves the submission uncertain on replay.

@@ -31,7 +31,9 @@
  * crash/order throttle proof. Issue exact apex+wildcard+additional SAN; CA directory
  * must advertise EAB mode. Required-EAB cells refuse missing local account/invalid HMAC
  * before valid issuance; opaque account reference only in public dispatch/profile, never
- * HMAC persistence. Use real SQL eligibility and two actual successive scheduler
+ * HMAC persistence. acme.sh reports the refused registration with its stable code and
+ * registers one account for the whole journey.
+ * Use real SQL eligibility and two actual successive scheduler
  * renewals with advancing CA expiry, distinct serial/SPKI, matching private keys,
  * trusted TLS, current-claim facts. Pause only owned agent while two sweeps race once;
  * exactly one job per expiry and finally resume. Do not edit clock/profile/journal
@@ -309,6 +311,9 @@ module.exports = async function qualifyAcme({ pool, baseUrl, workspaceId, create
           return current?.status === "failed";
         });
         assert.equal(fs.existsSync(refusedPath), false, "Failed EAB admission must never install a certificate");
+        if (acmeKind === "acme.sh" && accountRef === "qualification-invalid-account") {
+          await waitUntil(async () => (await pool.query("SELECT 1 FROM certificate_evidence WHERE workspace_id=$1 AND job_id=$2 AND evidence_type='validation.failed' AND metadata->>'code'='ACME_ACCOUNT_REGISTRATION_FAILED'", [workspaceId, rejectedJob.id])).rows.length === 1);
+        }
         await verifyDnsCleanup();
         assert.notEqual((await pool.query("SELECT status FROM managed_certificates WHERE workspace_id=$1 AND id=$2", [workspaceId, rejectedJob.subjectId])).rows[0].status, "active");
       }
@@ -662,6 +667,7 @@ module.exports = async function qualifyAcme({ pool, baseUrl, workspaceId, create
       const jobs = await pool.query("SELECT payload,result_metadata FROM certificate_jobs WHERE workspace_id=$1", [workspaceId]);
       const publicData = JSON.stringify([stored.rows, jobs.rows, profile.public_metadata]);
       assert.equal([eabSecret, invalidEabSecret].some((secret) => publicData.includes(secret)), false, "Actual EAB HMACs must remain agent-local and absent from persisted public data");
+      if (acmeKind === "acme.sh") assert.equal(gateway.snapshot().acceptedAccounts, 1, "Issuance and every renewal must share one registered account");
     }
   } catch(error) { primaryError=error; throw error; }
   finally {
