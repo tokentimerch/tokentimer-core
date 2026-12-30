@@ -238,7 +238,7 @@ function Find-Statement([string]$prefix) {
 }
 function Fail([string]$message) { throw $message }
 foreach ($name in @('Get-NativeProgramFiles', 'Test-FreshPathExists', 'Assert-FreshInstallDirectoryAccess',
-        'Assert-FreshInstallParents', 'Assert-FreshAgentServiceRegistry', 'Assert-BundledFreshMachine')) {
+        'Assert-FreshInstallParents', 'Assert-FreshAgentServiceRegistry', 'Assert-NoGenericInstallation', 'Assert-BundledFreshMachine')) {
     . (Find-Statement "function $name {")
 }
 . (Find-Statement '$LegacyInstallRoot =')
@@ -283,7 +283,7 @@ foreach ($occupied in @($LegacyInstallRoot, $BundledInstallRoot)) {
         Assert-BundledFreshMachine
         throw 'accepted an occupied installation root'
     } catch {
-        if ($_.Exception.Message -cne 'existing agent installation or state is present') { throw }
+        if (-not $_.Exception.Message.Contains($occupied)) { throw }
     }
 }
 $script:RequiresBundledRuntime = $false

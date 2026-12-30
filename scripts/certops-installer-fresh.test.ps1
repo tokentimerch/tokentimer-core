@@ -8,8 +8,28 @@ $installer = Join-Path $PSScriptRoot '..\packages\agent\scripts\install-agent.ps
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Installer syntax errors' }
+# Evaluate only the module-loading policy, with its import boundary mocked.
+& {
+    $script:modulePaths = @()
+    function Import-Module {
+        param([string]$Name, [switch]$NoClobber, $ErrorAction)
+        if (!$NoClobber -or $ErrorAction -ne 'Stop') { throw 'unexpected module load policy' }
+        $script:modulePaths += $Name
+    }
+    $PSModuleAutoLoadingPreference = 'All'
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($stmt.Extent.Text.StartsWith('$LegacyInstallRoot =')) { break }
+        if ($stmt.Extent.Text.StartsWith('$PSModuleAutoLoadingPreference =') -or $stmt.Extent.Text.StartsWith('foreach ($moduleName in ')) {
+            . ([scriptblock]::Create($stmt.Extent.Text))
+        }
+    }
+    if ($PSModuleAutoLoadingPreference -ne 'None' -or $script:modulePaths.Count -ne 4) { throw 'module discovery is not restricted' }
+    foreach ($name in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'CimCmdlets') {
+        if ($script:modulePaths -notcontains [IO.Path]::Combine($PSHOME, 'Modules', $name, "$name.psd1")) { throw "missing bundled module $name" }
+    }
+}
 $names = @('Assert-ProtectedIntentDirectory','Test-FreshPathExists','Assert-FreshInstallDirectoryAccess',
-    'Assert-FreshInstallParents','Assert-BundledFreshMachine','Assert-FreshAgentServiceRegistry','New-BundledFreshInstallRoot','Activate-StagedPackage')
+    'Assert-FreshInstallParents','Assert-NoGenericInstallation','Assert-BundledFreshMachine','Assert-FreshAgentServiceRegistry','New-BundledFreshInstallRoot','Activate-StagedPackage')
 foreach ($name in $names) {
     $definitions = @($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}, $true))
     if ($definitions.Count -ne 1) { throw "Missing unique product function: $name" }
@@ -169,7 +189,7 @@ if ($dispatch -le $source.IndexOf('if ($script:Uninstall) {') -or $dispatch -ge 
 $bundledNames = @('Get-CurrentUserSid','Get-InstalledPackageRecordPath','Wait-BoundedCondition','Get-BundledServiceRecord',
     'Test-ServiceRegistryAbsent','Get-AppDirProcesses','Invoke-ServiceDelete','Get-ServiceCommandNodeInfo','Test-BundledServiceOwnership',
     'Assert-NoLinkedTree','Assert-BundledUninstallLauncherState','Assert-BundledUninstallTarget','Remove-BundledInstallation',
-    'Invoke-BundledUninstall','Assert-InstalledPackageRecord','Assert-BundledRepairShape','Assert-RestoredOriginMatches',
+    'Invoke-BundledUninstall','Assert-BundledPackageIdentity','Assert-InstalledPackageRecord','Assert-BundledRepairShape','Assert-RestoredOriginMatches',
     'Assert-BundledRepairEnrollment','Assert-BundledInstallSlot','Resolve-BundledRepair','Test-BundledPackageVersion')
 foreach ($name in $bundledNames) {
     $definitions = @($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}, $true))
@@ -220,6 +240,19 @@ function Stop-Service { param($Name,[switch]$Force,[switch]$NoWait,$ErrorAction)
 function Stop-Process { param($Id,[switch]$Force,$ErrorAction) $script:log += "kill:$Id"; $script:procs = @() }
 function Invoke-ServiceDelete { $script:log += 'sc-delete'; if ($script:deleteCode -eq 0) { $script:svc = $null; $script:registryPresent = $false }; return $script:deleteCode }
 function Remove-Item { param($LiteralPath,[switch]$Recurse,[switch]$Force,$ErrorAction) $script:log += "remove:$LiteralPath"; if ($script:removeFails) { throw 'access denied' }; $script:present = @($script:present | Where-Object { $_ -ne $LiteralPath }) }
+$PackageDir = Join-Path $InstallParent 'synthetic-package'
+$arch = 'AMD64'
+function Assert-TrustedInstallAncestors { param($Path) if ($Path -ne $PackageDir) { throw 'unexpected source directory' } }
+function Get-ProtectedPackageFingerprint {
+    param($Directory,[switch]$SourceTree)
+    if ($Directory -ne $PackageDir -or !$SourceTree) { throw 'expected a protected source' }
+    return $sourceFingerprint
+}
+function Get-Content {
+    param($LiteralPath,[switch]$Raw,$ErrorAction)
+    if ($LiteralPath -ne (Join-Path $PackageDir 'package.json') -or !$Raw) { throw 'unexpected input file' }
+    return '{"version":"0.23.0","windowsBundledRuntime":true}'
+}
 function Read-InstalledPackageRecord { return $script:record }
 function Read-RestoredPreparationConfig { param([string[]]$AdditionalTrustedSids = @()) $script:trusted = @($AdditionalTrustedSids); $script:UncheckedStateEntries = @($script:privateEntries); if ($script:restoreError) { throw $script:restoreError }; return [pscustomobject]@{ serverUrl = $script:restoredUrl } }
 function Invoke-PackagedNode { param([string[]]$NodeArguments) $global:LASTEXITCODE = 0; return ([string]$NodeArguments[1]).TrimEnd('/') }
@@ -243,6 +276,25 @@ function Reset-BundledScenario {
     $script:BootstrapToken = ''; $script:CaBundle = ''; $script:AuthorizedLauncherTransaction = $null; $script:ObservationRunId = ''
     $script:record = [pscustomobject]@{ schemaVersion = 1; version = '0.23.0'; architecture = 'amd64'; packageFingerprint = ('a1' * 32); installedBy = 'S-1-5-21-1-2-3-1001' }
 }
+
+# A different package must not stop a working service, including when both
+# archives carry the same version but have different fingerprints.
+foreach ($field in @('version', 'architecture', 'packageFingerprint')) {
+    Reset-BundledScenario
+    $script:record.$field = @{ version = '0.22.0'; architecture = 'arm64'; packageFingerprint = ('b2' * 32) }[$field]
+    $script:rootEntries += [pscustomobject]@{ Name = 'app'; PSIsContainer = $true }
+    Expect-Refusal "different $field before repair" 'Do not uninstall to change versions' { Assert-BundledRepairShape }
+    Expect-Refusal "different $field before uninstall" 'Do not uninstall to change versions' { Invoke-BundledUninstall }
+    if ($script:log.Count -or $script:svc.State -ne 'Running') { throw 'a package mismatch changed the installation' }
+}
+Reset-BundledScenario
+$script:rootEntries += [pscustomobject]@{ Name = 'app.staging.123'; FullName = (Join-Path $InstallRoot 'app.staging.123'); PSIsContainer = $true }
+Expect-Refusal 'interrupted copy' 'unfinished package copy.*Preserve the folder' { Assert-BundledRepairShape }
+if ($script:log.Count) { throw 'interrupted staging was modified' }
+Reset-BundledScenario
+$script:present += $LegacyInstallRoot
+Expect-Refusal 'generic root, even if empty' ([regex]::Escape($LegacyInstallRoot)) { Assert-NoGenericInstallation }
+if ($script:log.Count) { throw 'generic installation was modified' }
 
 # Uninstall: accepted and refused conditions.
 Reset-BundledScenario
@@ -286,13 +338,13 @@ if (@($script:log | Where-Object { $_ -notlike 'log:*' }).Count) { throw 'dry-ru
 $script:DryRun = $false
 Reset-BundledScenario
 $script:deleteCode = 5
-Expect-Refusal 'partial deletion: service deletion failed' 'uninstall stopped after a partial removal' { Invoke-BundledUninstall }
+Expect-Refusal 'partial deletion: service deletion failed' 'uninstall did not finish' { Invoke-BundledUninstall }
 if ($script:log -contains "remove:$AppDir") { throw 'application removed after failed service deletion' }
 $script:deleteCode = 0; $script:svc = $null; $script:registryPresent = $false
 Expect-Accept 'partial deletion: rerun finishes the application removal' { Invoke-BundledUninstall }
 Reset-BundledScenario
 $script:removeFails = $true; $script:svc = $null
-Expect-Refusal 'partial deletion: application folder not removed' 'uninstall stopped after a partial removal' { Invoke-BundledUninstall }
+Expect-Refusal 'partial deletion: application folder not removed' 'uninstall did not finish' { Invoke-BundledUninstall }
 Reset-BundledScenario
 $script:procs = @([pscustomobject]@{ ProcessId = 4242; ExecutablePath = (Join-Path $AppDir 'runtime\amd64\node.exe') })
 Expect-Accept 'process under the application folder is stopped' { Invoke-BundledUninstall }
@@ -317,7 +369,7 @@ $script:present = @($InstallRoot, $recordPath); $script:rootEntries = @($script:
 Expect-Refusal 'repair: no state directory' 'no state directory' { Assert-BundledRepairShape }
 Reset-BundledScenario
 $script:present = @($InstallRoot, $StateDir, $recordPath, $LegacyInstallRoot)
-Expect-Refusal 'repair: legacy root present' 'legacy generic installation is present' { Assert-BundledRepairShape }
+Expect-Refusal 'repair: legacy root present' 'TokenTimerAgent already exists' { Assert-BundledRepairShape }
 Reset-BundledScenario
 $script:svcOccupied = @([pscustomobject]@{ Name = 'TokenTimerAgent' })
 Expect-Refusal 'repair: service present' 'existing agent service is present' { Assert-BundledRepairShape }
@@ -341,7 +393,7 @@ $script:record.packageFingerprint = ('b2' * 32)
 Expect-Refusal 'repair: wrong fingerprint' 'differs from this package' { Resolve-BundledRepair }
 Reset-BundledScenario
 $script:record.version = '0.22.0'
-Expect-Refusal 'repair: wrong version' 'does not support upgrades' { Resolve-BundledRepair }
+Expect-Refusal 'repair: wrong version' 'Do not uninstall to change versions' { Resolve-BundledRepair }
 Reset-BundledScenario
 $script:record.architecture = 'arm64'
 Expect-Refusal 'repair: wrong architecture' 'architecture differs' { Resolve-BundledRepair }

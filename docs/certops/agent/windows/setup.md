@@ -14,7 +14,9 @@ For discovery of non-SNI IIS sites with host headers, install IIS Management Scr
 
 ## Prepare config.json
 
-Write your policy first, then run the installer: it keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, pass `--allow-insecure-local-http` and also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For an already enrolled agent, follow [unattended Windows upgrades](../operations.md#unattended-windows-upgrades).
+These preparation steps apply only to the generic archive. The [package with bundled Node.js](#package-availability) requires a fresh host. Do not create `C:\ProgramData\TokenTimerAgent` for it. Install first, then configure `C:\Program Files\TokenTimerAgent\state\config.json` and restart the service before assigning jobs.
+
+For the generic archive, write your policy first, then run the installer. It keeps an existing `config.json` and only creates one when absent. Command profile names and target selectors are read when the agent starts, so prepare them before the first registration. With a loopback `http` API address, pass `--allow-insecure-local-http` and also add `"allowInsecureLocalHttp": true` to a hand-written `config.json`. For an already enrolled agent, follow [unattended Windows upgrades](../operations.md#unattended-windows-upgrades).
 
 For a new installation, use the setup guide's elevated PowerShell folder command before saving the policy. It creates `C:\ProgramData\TokenTimerAgent` and `state` with protected Administrators/SYSTEM access and refuses existing or linked paths. If either already exists, preserve its configuration and state; follow [Windows configuration maintenance](../../windows-maintenance.md) rather than recreating or replacing it.
 
