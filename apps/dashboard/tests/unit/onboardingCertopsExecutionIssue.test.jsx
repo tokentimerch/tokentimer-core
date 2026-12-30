@@ -254,6 +254,7 @@ describe('execution step', () => {
         expect(document.body.textContent).toMatch(
           /ended as (Failed|Rejected|Cancelled|Blocked)\. .* as Dry-run complete/
         );
+        expect(document.body.textContent).not.toContain('dry_run_complete');
         fireEvent.click(button);
         await waitFor(() =>
           expect(context.session.progress.certops.dryRunJobId).toBe('job-1')

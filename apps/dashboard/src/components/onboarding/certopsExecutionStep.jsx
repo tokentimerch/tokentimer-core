@@ -51,7 +51,7 @@ export const EXECUTION_STAGES = [
   {
     id: 'dryrun',
     label: 'Signed dry run completed',
-    hint: 'A signed test job ended as dry_run_complete.',
+    hint: `A signed test job ended as ${jobStatusLabel('dry_run_complete')}.`,
   },
 ];
 
