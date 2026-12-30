@@ -268,3 +268,23 @@ test("enrollment lock loss aborts the active order and continuation never create
   assert.equal(state.state, "submitting"); assert.equal(state.containerName, originalContainer);
   assert.deepEqual({ keygens, orders, installed }, { keygens: 1, orders: 1, installed: 0 });
 });
+
+test("a failed ACME client gives its reason while the order stays uncertain", async () => {
+  let state = null, orders = 0;
+  const receipts = [], detail = "ACME_ACCOUNT_REGISTRATION_FAILED: the CA refused to register the ACME account";
+  const storage = { read: () => state && structuredClone(state), write: value => { state = structuredClone(value); } };
+  const lock = { assertHeld() {}, async run(fn) { return fn(new AbortController().signal); }, release() {} };
+  const args = { stateDir: "unused", jobId: "refused-account", enrollmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", agentId: "agent-one",
+    domains: ["example.com"], requestSha256: "a".repeat(64), storage, acquireLock: () => lock,
+    recordContainer: async () => {}, generateCsr: async ({ containerName }) => ({ ok: true, containerName, csrPem }),
+    submit: async () => { orders++; return { outcome: "failed", detail, evidence: [] }; },
+    reportReceipt: async receipt => { receipts.push(receipt.state); },
+    reportIssuance: async () => { throw new Error("must not report"); }, install: async () => { throw new Error("must not install"); } };
+  const first = await runAcmeStoreOperationForJob(args);
+  assert.deepEqual(first, { status: "orphaned_unknown_effect", keyRotated: null,
+    errorMessage: `${detail} (needsOperatorReconciliation=true; reconciliationReason=acme_store_outcome_uncertain)` });
+  assert.equal(state.state, "submitting");
+  assert.deepEqual(receipts, ["prepared", "submitting", "uncertain"]);
+  assert.equal((await runAcmeStoreOperationForJob(args)).status, "orphaned_unknown_effect");
+  assert.equal(orders, 1);
+});

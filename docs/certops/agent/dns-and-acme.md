@@ -93,7 +93,7 @@ Some CAs register an ACME account only with a key ID and an HMAC key. With acme.
 
 Renewals reuse the registered account. With acme.sh, new values in the file register a new account.
 
-After `ACME_ACCOUNT_REGISTRATION_FAILED` or `ACME_EAB_CREDENTIALS_INVALID`, correct the file and create the issue job again. TokenTimer [retries an automatic renewal](operations.md#recover-a-failed-job) by itself.
+After `ACME_ACCOUNT_REGISTRATION_FAILED` or `ACME_EAB_CREDENTIALS_INVALID`, correct the file and create the issue job again. TokenTimer [retries an automatic renewal](operations.md#recover-a-failed-job) by itself, except for **Windows Certificate Store only** jobs, which need manual recovery.
 
 Certbot receives the HMAC key as an argument, visible in the process list while it runs. acme.sh passes it only to a short `openssl` command, when it registers the account.
 
