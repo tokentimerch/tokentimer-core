@@ -55,7 +55,7 @@ Total skips found: 235
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 788 | validated bundled runtime stays locked against replacement during bootstrap | test(..., { skip }) option-object | `platform` |
 | `packages/agent/scripts/windows-upgrade-recovery.test.js` | 793 | validated bundled runtime stays locked against replacement during bootstrap | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/acme.test.js` | 298 | POSIX hook executes non-executable archive bytes with spaces and quotes in the path | test(..., { skip }) option-object | `platform` |
-| `packages/agent/src/acme/acme.test.js` | 816 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
+| `packages/agent/src/acme/acme.test.js` | 809 | acme.sh wrapper uses the explicit runtime and never falls back to PATH | dynamic (this.skip() / t.skip()) | `prerequisite` |
 | `packages/agent/src/acme/command.test.js` | 61 | a POSIX client killed from outside explains itself, unlike one the agent stopped | test(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 76 | challenge file cleanup on a POSIX host | describe(..., { skip }) option-object | `platform` |
 | `packages/agent/src/acme/http01-challenge.test.js` | 112 | one HTTP-01 run on a POSIX host | describe(..., { skip }) option-object | `platform` |

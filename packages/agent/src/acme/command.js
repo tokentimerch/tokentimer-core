@@ -15,11 +15,16 @@ const KILLED_OUTSIDE = "the command was killed (SIGKILL) before it finished, usu
  * acme.sh 3.1.2 and 3.1.3 pass an unquoted home path to curl. Run in
  * that directory with "." as the home. From 3.1.4 the client checks
  * the absolute path itself and rejects spaces before making a request.
+ * An EAB account folder is below that home and needs the same treatment.
  */
 function withoutSpacesInAcmeHome(argv, env) {
   const home = env?.LE_CONFIG_HOME;
   if (!home || !/\s/.test(home) || !argv.includes(home)) return {argv, env};
-  return {argv: argv.map(value => value === home ? "." : value), env: {...env, LE_CONFIG_HOME: "."}, cwd: home};
+  const relativeEnv = {...env, LE_CONFIG_HOME: "."};
+  for (const name of ["CA_HOME", "CA_CONF"]) {
+    if (env[name]) relativeEnv[name] = `.${env[name].slice(home.length).replaceAll("\\", "/")}`;
+  }
+  return {argv: argv.map(value => value === home ? "." : value), env: relativeEnv, cwd: home};
 }
 
 // A missing cwd and a missing executable both yield ENOENT. A raw spawn

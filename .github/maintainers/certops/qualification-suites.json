@@ -6098,6 +6098,7 @@
       "apps/api/services/certops/jobs.js",
       "scripts/certops-stack-report.js",
       "packages/agent/src/acme/command.js",
+      "packages/agent/src/acme/acme-sh-account.js",
       "packages/agent/src/exec-env.js",
       "packages/agent/src/policy/index.js",
       "packages/agent/src/dns/index.js",

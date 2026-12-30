@@ -83,6 +83,18 @@ A renewal profile keeps the check it was created with. To switch in either direc
 
 [Check the directory from the API](dns/configuration.md#check-the-directory-from-the-api).
 
+## Use External Account Binding
+
+Some CAs register an ACME account only with a key ID and an HMAC key. With acme.sh 3.1.2 or 3.1.3, use an agent later than 0.24.0.
+
+1. Save both values in a [protected file](dns/configuration.md#protect-the-credentials-file) on the agent host: `{ "eabKid": "<key ID>", "eabHmacKey": "<HMAC key>" }`.
+2. In `config.json`, add `"acmeAccounts": { "my-ca": { "credentialsFile": "<absolute path>" } }` and restart the agent.
+3. Create the issue job through the API with `"eabRef": "my-ca"` in its payload. Renewals reuse the registered account.
+
+After `ACME_ACCOUNT_REGISTRATION_FAILED` or `ACME_EAB_CREDENTIALS_INVALID`, correct the file and [recover the job](operations.md#recover-a-failed-job).
+
+Certbot receives the HMAC key as an argument, visible in the process list while it runs. acme.sh reads it from a private file in the agent state directory. It passes the key only to a short `openssl` command, when it registers the account.
+
 ## Windows ACME store-only issuance
 
 [Check Windows Store prerequisites and job fields](dns/configuration.md#windows-certificate-store).

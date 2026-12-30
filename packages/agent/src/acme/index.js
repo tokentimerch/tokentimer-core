@@ -40,8 +40,11 @@
  *     the adapter wires certbot/acme.sh to `certops-dns-hook` (and the
  *     acme.sh `dns_certops` dnsapi hook name). The hook loads credentials
  *     from agent-local 0600 files referenced only by path in config.json.
- *     argvUsed in the result is therefore safe to include in evidence by
- *     construction (EAB hmac values are redacted from argvUsed).
+ *   - The External Account Binding (EAB) HMAC key is a command argument for
+ *     certbot, which other local users can read while it runs. acme.sh gets it
+ *     through its CA settings file instead (see ./acme-sh-account). It is
+ *     redacted from argvUsed, and output that shows it is hidden, so both are
+ *     safe to include in evidence.
  *
  * Adapter argv contract (documented here as the source of truth; the exact
  * flags may be tuned when real-world testing against live CAs happens, but
@@ -99,10 +102,11 @@
  *                "--ca-file", "<outCertPath sibling>.chain.pem",
  *                "--fullchain-file", "<outCertPath sibling>.fullchain.pem",
  *                "--preferred-chain", preferredChain   (optional),
- *                "--eab-kid", eabKid                   (optional, with hmac),
- *                "--eab-hmac-key", eabHmacKey           (optional, with kid),
  *                "--test"          (only when dryRun),
  *              ]
+ *              EAB changes no argument: acme.sh 3.1.2 and 3.1.3 ignore
+ *              --eab-kid and --eab-hmac-key with --signcsr. CA_HOME and CA_CONF
+ *              select the account folder "<acme.sh home>/accounts/<id>".
  *
  * Domain vs TXT record name (DNS-01):
  *   - `-d` domains passed to certbot/acme.sh are BASE domains (FQDNs from
@@ -114,7 +118,8 @@
  *
  * Account-key reuse: achieved by the stable stateDir paths above (certbot
  * config-dir / acme.sh --home). No separate CLI flag is required for
- * CSR-based issuance; both tools persist the ACME account under those dirs.
+ * CSR-based issuance; both tools persist the ACME account under those dirs and
+ * register it only once.
  *
  * This module is self-contained: it accepts plain data as function
  * parameters and does not import sibling agent modules (policy, config,
@@ -127,6 +132,12 @@
 const childProcess = require("node:child_process");
 const path = require("node:path");
 const { buildMinimalSubprocessEnv } = require("../exec-env");
+const {
+  explainRegistrationFailure,
+  findCredentialProblem,
+  hmacKeyForms,
+  prepareAccount,
+} = require("./acme-sh-account");
 const { classifyCertbotHttp01Failure } = require("./http01-webroot");
 
 /**
@@ -339,14 +350,16 @@ function isAbsolutePathLike(candidate) {
 
 /**
  * Bounds an output string to OUTPUT_EXCERPT_MAX_CHARS and redacts it
- * wholesale if it contains the PRIVATE KEY marker. Redaction is checked on
- * the FULL output (not just the excerpt window) so a key echoed past the
- * first 1024 chars still triggers redaction of what would be kept.
+ * wholesale if it contains the PRIVATE KEY marker or one of `secrets`.
+ * Redaction is checked on the FULL output (not just the excerpt window) so a
+ * key echoed past the first 1024 chars still triggers redaction of what would
+ * be kept.
  *
  * @param {unknown} output raw stdout/stderr (string or Buffer or undefined)
+ * @param {string[]} [secrets] values that must not leave the host, in any case
  * @returns {string}
  */
-function boundAndRedactExcerpt(output) {
+function boundAndRedactExcerpt(output, secrets = []) {
   const text =
     typeof output === "string"
       ? output
@@ -354,7 +367,8 @@ function boundAndRedactExcerpt(output) {
         ? output.toString("utf8")
         : "";
 
-  if (text.includes(PRIVATE_KEY_MARKER)) {
+  const shows = (secret) => text.toLowerCase().includes(secret.toLowerCase());
+  if (text.includes(PRIVATE_KEY_MARKER) || secrets.some(shows)) {
     return REDACTED_EXCERPT_PLACEHOLDER;
   }
 
@@ -379,8 +393,8 @@ function redactSensitiveArgv(argv) {
 }
 
 /**
- * Builds typed optional ACME CLI flags (preferred chain + EAB). Shared by
- * certbot and acme.sh (both accept the same flag names).
+ * Builds typed optional ACME CLI flags. certbot and acme.sh share the preferred
+ * chain flag; only certbot takes EAB values as arguments.
  *
  * @param {{ preferredChain?: string, eabKid?: string, eabHmacKey?: string }} opts
  * @returns {string[]}
@@ -439,8 +453,7 @@ function buildAdapterArgs(kind, {
   const domainFlags = domains.flatMap((domain) => ["-d", domain]);
   const typedArgs = buildTypedOptionArgs({
     preferredChain,
-    eabKid,
-    eabHmacKey,
+    ...(kind === "certbot" ? { eabKid, eabHmacKey } : {}),
   });
   const paths = resolveAcmeStatePaths(stateDir);
   const outputPaths = resolveCertificateOutputPaths(outCertPath);
@@ -684,9 +697,11 @@ function createAcmeAdapter({
    * @param {string} [options.preferredChain] CA preferred chain CN
    *   (e.g. "ISRG Root X1"). Maps to `--preferred-chain` for both tools.
    * @param {string} [options.eabKid] External Account Binding key id.
-   *   Requires `eabHmacKey`. Maps to `--eab-kid`.
+   *   Requires `eabHmacKey`. Maps to `--eab-kid` for certbot and to the CA
+   *   settings file for acme.sh.
    * @param {string} [options.eabHmacKey] External Account Binding HMAC key.
-   *   Requires `eabKid`. Maps to `--eab-hmac-key` (redacted in argvUsed).
+   *   Requires `eabKid`. Maps to `--eab-hmac-key` for certbot (redacted in
+   *   argvUsed) and to the CA settings file for acme.sh.
    * @param {(url: string) => { allowed: boolean, rejectionReason?: string, detail?: string }} options.checkCaEndpoint
    *   defense-in-depth policy re-check (policy engine's checkCaEndpoint).
    * @param {string} [options.certbotAccountId] explicit local Certbot account ID.
@@ -698,7 +713,8 @@ function createAcmeAdapter({
    * @returns {Promise<
    *   { renewed: boolean, exitCode: number|null, stdoutExcerpt: string, stderrExcerpt: string, argvUsed: string[],
    *     certificatePaths: { leafPath: string, chainPath: string, fullchainPath: string },
-   *     challengeFailure?: { code: string, detail: string } }
+   *     challengeFailure?: { code: string, detail: string },
+   *     accountFailure?: { code: string, detail: string }, clientStarted?: false }
    *   | { allowed: false, rejectionReason: string, detail: string }
    * >}
    */
@@ -819,9 +835,14 @@ function createAcmeAdapter({
     if (preferredChain !== undefined) {
       assertSafeArgvElements("preferredChain", [preferredChain]);
     }
-    if (hasEabKid) {
-      assertSafeArgvElements("eabKid", [eabKid]);
-      assertSafeArgvElements("eabHmacKey", [eabHmacKey]);
+    const usesAcmeShAccount = kind === "acme.sh" && hasEabKid;
+    if (hasEabKid && !usesAcmeShAccount) {
+      for (const [name, value] of Object.entries({ eabKid, eabHmacKey })) {
+        if (SHELL_METACHARACTER_PATTERN.test(value)) {
+          // Never quote the value: this message reaches the control plane.
+          throw new Error(`acme: ${name} contains a disallowed shell metacharacter`);
+        }
+      }
     }
 
     // (2) Defense-in-depth CA endpoint re-check. The caller has already
@@ -855,6 +876,21 @@ function createAcmeAdapter({
       }),
     ];
 
+    const certificatePaths = resolveCertificateOutputPaths(outCertPath);
+    const credentialProblem = usesAcmeShAccount ? findCredentialProblem({ eabKid, eabHmacKey }) : null;
+    if (credentialProblem) {
+      return {
+        renewed: false,
+        exitCode: null,
+        clientStarted: false,
+        stdoutExcerpt: "",
+        stderrExcerpt: "",
+        argvUsed,
+        certificatePaths,
+        accountFailure: credentialProblem,
+      };
+    }
+
     // (4) Exec without a shell, with timeout, capturing bounded excerpts.
     // CERTOPS_DNS_HOOK is a non-secret path so the acme.sh dnsapi wrapper
     // (and any nested children) can locate the Node hook without relying
@@ -866,6 +902,9 @@ function createAcmeAdapter({
     env.CERTOPS_NODE_EXEC_PATH = nodeExecPath;
     const { acmeShHome } = resolveAcmeStatePaths(stateDir);
     env.LE_CONFIG_HOME = acmeShHome;
+    if (usesAcmeShAccount) {
+      Object.assign(env, prepareAccount({ home: acmeShHome, caEndpoint, eabKid, eabHmacKey }));
+    }
 
     const { exitCode, stdout, stderr } = await execWithoutShell(
       execFileImpl,
@@ -880,6 +919,11 @@ function createAcmeAdapter({
       challengeArgs !== undefined && exitCode !== 0 && !`${stdout}${stderr}`.includes(PRIVATE_KEY_MARKER)
         ? classifyCertbotHttp01Failure({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })
         : null;
+    const secrets = hasEabKid ? hmacKeyForms(eabHmacKey) : [];
+    const accountFailure =
+      usesAcmeShAccount && exitCode !== 0
+        ? explainRegistrationFailure(`${stdout}\n${stderr}`, (text) => boundAndRedactExcerpt(text, secrets))
+        : null;
 
     // (5) Result. argvUsed is included for evidence: DNS credentials never
     // appear; EAB hmac is redacted. Account keys live under stateDir only.
@@ -888,11 +932,12 @@ function createAcmeAdapter({
     return {
       renewed: exitCode === 0,
       exitCode,
-      stdoutExcerpt: boundAndRedactExcerpt(stdout),
-      stderrExcerpt: boundAndRedactExcerpt(stderr),
+      stdoutExcerpt: boundAndRedactExcerpt(stdout, secrets),
+      stderrExcerpt: boundAndRedactExcerpt(stderr, secrets),
       argvUsed: redactSensitiveArgv(argvUsed),
-      certificatePaths: resolveCertificateOutputPaths(outCertPath),
+      certificatePaths,
       ...(challengeFailure ? { challengeFailure } : {}),
+      ...(accountFailure ? { accountFailure } : {}),
     };
   }
 

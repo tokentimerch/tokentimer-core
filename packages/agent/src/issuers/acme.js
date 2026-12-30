@@ -74,12 +74,11 @@ function readStagedCertificateChain(paths) {
 }
 
 /**
- * Maps an HTTP-01 problem found before Certbot ran onto an issuer outcome.
+ * Maps a problem found before the ACME client ran onto an issuer outcome.
  * `clientStarted: false` proves that no order exists, so the control plane may
  * retry an automatic renewal.
  */
-function webrootRefusal({ code, detail, rejectionReason }, jobId) {
-  if (rejectionReason) return { outcome: "refused", rejectionReason, detail };
+function refusalBeforeClient(check, { code, detail }, jobId) {
   return {
     outcome: "failed",
     detail,
@@ -87,7 +86,7 @@ function webrootRefusal({ code, detail, rejectionReason }, jobId) {
       buildEvidenceItem({
         eventType: "validation.failed",
         observedAt: new Date().toISOString(),
-        summary: `ACME HTTP-01 check failed for job ${jobId} before contacting the CA.`,
+        summary: `ACME ${check} check failed for job ${jobId} before contacting the CA.`,
         metadata: [
           { name: "step", value: "acme" },
           { name: "clientStarted", value: false },
@@ -96,6 +95,13 @@ function webrootRefusal({ code, detail, rejectionReason }, jobId) {
       }),
     ],
   };
+}
+
+/** An HTTP-01 problem can also be a policy refusal, which is never retried. */
+function webrootRefusal(problem, jobId) {
+  const { rejectionReason, detail } = problem;
+  if (rejectionReason) return { outcome: "refused", rejectionReason, detail };
+  return refusalBeforeClient("HTTP-01", problem, jobId);
 }
 
 /**
@@ -181,11 +187,15 @@ function createAcmeIssuer({
           detail: String(renewal.detail),
         };
       }
+      if (renewal.clientStarted === false) {
+        return refusalBeforeClient("account", renewal.accountFailure, jobId);
+      }
       if (renewal.renewed !== true) {
         const exit = renewal.exitCode === null ? "" : `exit code ${renewal.exitCode}`;
+        const explained = renewal.challengeFailure ?? renewal.accountFailure;
         return {
           outcome: "failed",
-          detail: renewal.challengeFailure?.detail ??
+          detail: explained?.detail ??
             `acme step failed${exit ? ` with ${exit}` : ""}: ${acmeFailureDetail(renewal)}`,
           evidence: [
             buildEvidenceItem({
@@ -195,7 +205,7 @@ function createAcmeIssuer({
               metadata: [
                 { name: "step", value: "acme" },
                 { name: "exitCode", value: renewal.exitCode },
-                ...(renewal.challengeFailure ? [{ name: "code", value: renewal.challengeFailure.code }] : []),
+                ...(explained ? [{ name: "code", value: explained.code }] : []),
                 { name: "stderrExcerpt", value: boundMetadataExcerpt(renewal.stderrExcerpt) },
                 { name: "stdoutExcerpt", value: boundMetadataExcerpt(renewal.stdoutExcerpt) },
               ],

@@ -141,8 +141,9 @@ For `renew` (`executeRenewJob`):
    DNS-01 is wired through the shipped
    `certops-dns-hook` (certbot `--manual-auth-hook` /
    `--manual-cleanup-hook`, acme.sh `--dns` pointing at `dns_certops.sh`).
-   No private key and no DNS/EAB credentials ever appear in argv; credentials
-   stay in agent-local 0600 files referenced by path in `config.json`.
+   No private key and no DNS credentials ever appear in argv; credentials
+   stay in agent-local 0600 files referenced by path in `config.json`. The
+   EAB HMAC key is an [argument for Certbot, but not for acme.sh](dns-and-acme.md#use-external-account-binding).
    Default exec timeout is 10 minutes. `--cert-path`, `--chain-path`, and
    `--fullchain-path` (the latter two derived as siblings of the resolved
    `--cert-path`, e.g. `<name>.chain.pem` / `<name>.fullchain.pem`) are all
