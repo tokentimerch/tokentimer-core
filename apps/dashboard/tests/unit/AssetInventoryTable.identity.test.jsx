@@ -50,6 +50,35 @@ describe('ambiguous certificate inventory actions', () => {
     __certificateLinkAmbiguous: true,
   };
 
+  it('protects automation reminder dates on desktop and mobile', () => {
+    const handlers = show({
+      id: 2,
+      name: 'CI reminder',
+      type: 'api_key',
+      category: 'key_secret',
+      expiresAt: '2027-03-27',
+      automation_token_expires_on: '2027-03-27',
+    });
+    const buttons = screen.getAllByRole('button', {
+      name: /Renew/,
+      hidden: true,
+    });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(handlers.onOpenRenew).not.toHaveBeenCalled();
+  });
+
+  it('names the page selection and both desktop and mobile asset checkboxes', () => {
+    show(token);
+    expect(
+      screen.getByLabelText('Select all assets on this page')
+    ).toBeDefined();
+    expect(screen.getAllByLabelText(`Select ${token.name}`)).toHaveLength(2);
+  });
+
   it('allows desktop and mobile retirement to choose a certificate while keeping renewal gated', () => {
     const handlers = show(token);
     for (const button of [

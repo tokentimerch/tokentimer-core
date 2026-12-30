@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "13fba828a2d9e639ff51a7057ba38073b32962f749a71c80fa4667180eb2cb35"
+          "sha256": "757ad7b78771aa26a8d49397459f05c2036bdb7c6d8141ab379c9c276b862148"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "13fba828a2d9e639ff51a7057ba38073b32962f749a71c80fa4667180eb2cb35"
+          "sha256": "757ad7b78771aa26a8d49397459f05c2036bdb7c6d8141ab379c9c276b862148"
         },
         {
           "id": "auth-route-compat-contract",
@@ -191,14 +191,14 @@
           "kind": "schema",
           "path": "packages/contracts/certops/job-payload.schema.json",
           "status": "existing",
-          "sha256": "f707cd88553445f4658df3b46f5459d4b57d33baa1dff0e1295a510a585240bc"
+          "sha256": "9c8b3d1b96e2758eb1260d54c8318d72f6df6fb15371ae7472e5e198028b8337"
         },
         {
           "id": "certops-renewal-profile-schema",
           "kind": "schema",
           "path": "packages/contracts/certops/renewal-profile.schema.json",
           "status": "existing",
-          "sha256": "256133095f184de899c68933b4d0cef378a75538facfcba363b1d5aae92a4b03"
+          "sha256": "a9f64174df034b6a37ea6a70bd9d2db54cc33ebbc18ff95a585985f088311b54"
         },
         {
           "id": "certops-signed-dispatch-payload-schema",
@@ -643,7 +643,7 @@
           "kind": "module",
           "path": "apps/api/services/operator/inventoryUpdates.js",
           "status": "existing",
-          "sha256": "18812466571208cbfbc7504fb483a3f887689a3e458cb9dcd70b9fcb0449434c"
+          "sha256": "b3ea4f400f69941b205f4713cde2f266b939fbefc72ee269252944f85cd39c07"
         },
         {
           "id": "mcp-inventory-update-validation",
@@ -692,7 +692,7 @@
           "kind": "test",
           "path": "tests/postgres/operator-inventory.test.js",
           "status": "existing",
-          "sha256": "b1d1708334ae19f9437cadb17da338ca2e02740a899674cb4cc6d5b86eec343a"
+          "sha256": "46fe20372ecb1fb83db53a5d2c432f1f6a3c9adf9f0c1e5de7045a8a1d56d98a"
         },
         {
           "id": "mcp-connection-lifetimes-migration",

@@ -184,6 +184,20 @@ describe('TrustAnchorsPanel', () => {
     expect(screen.getByText('Active')).toBeInTheDocument();
   });
 
+  it('keeps keyboard actions on Retire independent of row expansion', () => {
+    useCertOpsTrustAnchorsMock.mockReturnValue(
+      anchorsState({ anchors: [sampleAnchor()] })
+    );
+    renderPanel();
+    const row = screen.getByRole('button', { name: /Internal Root CA/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Retire' }), {
+      key: 'Enter',
+    });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+  });
+
   it('hides the Retire action for an already-revoked anchor', () => {
     useCertOpsTrustAnchorsMock.mockReturnValue(
       anchorsState({ anchors: [sampleAnchor({ status: 'revoked' })] })

@@ -288,6 +288,11 @@ describe('IssuerRevocationPanel: request dialog', () => {
     renderPanel();
     await screen.findByRole('button', { name: 'Request CA revocation' });
     const dialog = openRequestDialog();
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('heading', { name: 'Certificate identity' })
+      ).toBeVisible()
+    );
     expect(within(dialog).getByText(FP)).toBeInTheDocument();
     expect(within(dialog).getByText('shop.example')).toBeInTheDocument();
     expect(within(dialog).getByText('0F:01')).toBeInTheDocument();
@@ -453,7 +458,9 @@ describe('IssuerRevocationPanel: the four stages', () => {
     );
     renderPanel();
     expect(
-      await screen.findByText(/The request may have reached the CA/)
+      await screen.findByText(
+        /The CA outcome is unknown\. The request may have reached the CA/
+      )
     ).toBeInTheDocument();
     expect(
       screen.getByText(/TokenTimer never resends it automatically/)

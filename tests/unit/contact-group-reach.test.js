@@ -27,6 +27,8 @@ const ENV_KEYS = [
   "TWILIO_ACCOUNT_SID",
   "TWILIO_AUTH_TOKEN",
   "TWILIO_WHATSAPP_FROM",
+  "TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRES",
+  "TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRED",
   "SESSION_SECRET",
 ];
 
@@ -46,7 +48,7 @@ function clientWith({
       }
       if (sql.includes("FROM system_settings")) {
         assert.ok(systemSettings, "reads a table that does not exist");
-        return { rows: [{ auth: Boolean(twilio), sender: Boolean(twilio) }] };
+        return { rows: [{ auth: Boolean(twilio), sender: Boolean(twilio), expires: twilio?.expires }] };
       }
       if (sql.includes("phone_e164 AS whatsapp")) {
         assert.equal(params[0], WORKSPACE);
@@ -131,6 +133,10 @@ describe("contact groups that cannot alert anybody", () => {
     const off = { email: false };
     const client = clientWith();
     assert.equal(
+      await reach(client, { email_contact_ids: ["mail"], whatsapp_contact_ids: ["phone"] }, off),
+      "whatsapp_unavailable",
+    );
+    assert.equal(
       await reach(client, { email_contact_ids: ["mail"] }, off),
       "email_disabled",
     );
@@ -142,6 +148,19 @@ describe("contact groups that cannot alert anybody", () => {
       ),
       null,
     );
+  });
+
+  it("requires the WhatsApp template for the matching expiry window", async () => {
+    const group = { whatsapp_contact_ids: ["phone"] };
+    const before = { whatsappTemplate: "expires" };
+    const after = { whatsappTemplate: "expired" };
+    const client = clientWith({ twilio: { expires: true } });
+    assert.equal(await reach(client, group, before), null);
+    assert.equal(await reach(client, group, after), "whatsapp_unavailable");
+    process.env.TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRED = "HX-test";
+    assert.equal(await reach(client, group, after), null);
+    process.env.WHATSAPP_DRY_RUN = "true";
+    assert.equal(await reach(clientWith(), group, before), null);
   });
 
   it("needs one confirmed contact when verification is enforced", async () => {
@@ -193,7 +212,7 @@ describe("workspace default for groups that cannot alert anybody", () => {
   const contactGroups = ["a", "b", "default"].map((id) => ({ id }));
   const cases = [
     ["keeps the groups when all of them work", ["a", "b"], [], ["a", "b"]],
-    ["keeps every group while one of them works", ["a", "b"], ["a"], ["a", "b"]],
+    ["routes alerts through the reachable group only", ["a", "b"], ["a"], ["b"]],
     ["uses the default when none works", ["a", "b"], ["a", "b"], ["default"]],
     [
       "keeps the groups when the default does not work either",

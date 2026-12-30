@@ -43,6 +43,7 @@ import { SessionController } from './sessionController.js';
 import { reconcilePending } from './reconcile.js';
 import { docUrl } from './docLinks.js';
 import StepFrame, { INFO_NOTE_PROPS } from './StepFrame.jsx';
+import { showError } from '../../utils/toast.js';
 import PrimaryButton from './PrimaryButton.jsx';
 import NextStepsList from './nextStepsList.jsx';
 import { PLANNER_VERSION, planJourney } from './journeyPlanner.js';
@@ -51,7 +52,11 @@ import {
   editionNextSteps,
   editionStepComponents,
 } from './editionModules.js';
-import { clearGoal, skipStep } from './sessionTransitions.js';
+import {
+  clearGoal,
+  isJourneyFinished,
+  skipStep,
+} from './sessionTransitions.js';
 import { scopeCertops } from './certopsScope.js';
 import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
 import {
@@ -233,10 +238,15 @@ export function useOnboardingState({ api = onboardingAPI } = {}) {
       api,
       workspaceId,
       flow: FLOW,
-      onChange: session =>
+      onChange: (session, { resetConflict = false } = {}) =>
         setState(prev =>
           controllerRef.current === controller && prev.status === 'ready'
-            ? { ...prev, session }
+            ? {
+                ...prev,
+                session,
+                resetConflict,
+                summary: resetConflict ? null : prev.summary,
+              }
             : prev
         ),
     });
@@ -291,11 +301,16 @@ export function useOnboardingState({ api = onboardingAPI } = {}) {
     };
   }, [load]);
 
+  useEffect(() => {
+    if (state.resetConflict) refresh().catch(() => {});
+  }, [state.resetConflict, state.session, refresh]);
+
   // Close operations that succeeded on the server but were never recorded.
   const reconciledRevision = useRef(null);
   useEffect(() => {
-    if (state.status !== 'ready' || !controllerRef.current) return;
-    const key = `${state.session.revision}:${state.session.progress?.pending?.id}`;
+    if (state.status !== 'ready' || !state.summary || !controllerRef.current)
+      return;
+    const key = `${state.session.id}:${state.session.revision}:${state.session.progress?.pending?.id}`;
     if (reconciledRevision.current === key) return;
     reconciledRevision.current = key;
     const patch = reconcilePending({
@@ -485,7 +500,12 @@ function StepContinueBar({ onContinue }) {
   );
 }
 
-export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
+export function DoneCard({
+  ctx,
+  onRestart,
+  changing,
+  guidedImportSteps = GUIDED_IMPORT_STEPS,
+}) {
   const smtp = ctx.summary?.alerts?.smtpConfigured;
   const goal = allGoals()[ctx.session.intent?.goal];
   const modalImport = !guidedImportSteps && Boolean(goal?.doneTextModal);
@@ -530,14 +550,6 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
     !vaultVerified &&
     !vaultFilesInstalled &&
     !storeInstalled;
-  const restart = async () => {
-    await ctx.controller.update(session => ({
-      intent: { ...session.intent, goal: '' },
-      progress: { skipped: [], verified: false },
-      status: 'in_progress',
-    }));
-    await ctx.refresh();
-  };
   return (
     <StepFrame
       kind='info'
@@ -572,13 +584,18 @@ export function DoneCard({ ctx, guidedImportSteps = GUIDED_IMPORT_STEPS }) {
       docs={ctx.docs('alerts.thresholds', 'Alert thresholds')}
       actions={
         <>
-          <DashboardActionButton variant='outline' onClick={restart}>
+          <DashboardActionButton
+            variant='outline'
+            onClick={onRestart}
+            isDisabled={Boolean(changing)}
+            isLoading={changing === 'card'}
+          >
             Track something else
           </DashboardActionButton>
           {modalImport ? (
             <DashboardActionButton
               as={RouterLink}
-              to='/alert-preferences'
+              to='/workspace-preferences'
               variant='outline'
             >
               Alert Preferences
@@ -694,10 +711,31 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
     }
   }, [heldStepId, plan]);
 
-  const changeGoal = useCallback(async () => {
-    await onboarding.controller.update(clearGoal);
-    await onboarding.refresh();
-  }, [onboarding]);
+  const journeyFinished = isJourneyFinished(onboarding.session, plan);
+  const [changing, setChanging] = useState(null);
+  const changeGoal = useCallback(
+    async (source, closeSteps) => {
+      setChanging(source);
+      try {
+        if (journeyFinished) await onboarding.controller.restart();
+        else await onboarding.controller.update(clearGoal);
+        closeSteps?.();
+        await onboarding.refresh().catch(() => {});
+      } catch (error) {
+        const conflict = error?.name === 'RevisionConflictError';
+        if (journeyFinished && conflict && error.current) {
+          // Keep the resumed step and its notice in view on narrow screens.
+          closeSteps?.();
+        } else if (journeyFinished || conflict) {
+          // Ordinary save errors are already reported by the API client.
+          showError(error?.message || 'Could not change the setup goal.');
+        }
+      } finally {
+        setChanging(null);
+      }
+    },
+    [onboarding, journeyFinished]
+  );
 
   const skip = useCallback(
     async stepId => {
@@ -711,6 +749,12 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
   // A finished step can be reopened. It is only a view: the planner keeps
   // deciding what is done and what comes next from server state.
   const [viewStepId, setViewStepId] = useState(null);
+  useEffect(() => {
+    if (onboarding.resetConflict) {
+      setViewStepId(null);
+      releaseStep();
+    }
+  }, [onboarding.resetConflict, releaseStep]);
   const goToStep = useCallback(id => setViewStepId(id), []);
 
   const ctx = useMemo(
@@ -723,6 +767,7 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
             summary: onboarding.summary,
             capabilities: onboarding.capabilities,
             plannerVersion: PLANNER_VERSION,
+            journeyFinished,
             docs,
             refresh: onboarding.refresh,
             fetchSummary: onboarding.refresh,
@@ -742,7 +787,16 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
             userName: session?.name || session?.displayName || '',
           }
         : null,
-    [onboarding, docs, session, skip, navigate, releaseStep, goToStep]
+    [
+      onboarding,
+      journeyFinished,
+      docs,
+      session,
+      skip,
+      navigate,
+      releaseStep,
+      goToStep,
+    ]
   );
 
   const stepViewportRef = useRef(null);
@@ -786,8 +840,15 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
     const linkKey = `${onboarding.workspaceId}/${requestedGoal}`;
     if (handledGoalLink.current === linkKey) return;
     handledGoalLink.current = linkKey;
-    if (chosenGoal !== requestedGoal) setViewStepId('goal');
-  }, [ready, requestedGoal, chosenGoal, onboarding.workspaceId]);
+    // A finished journey for the same goal is not the setup asked for here.
+    if (chosenGoal !== requestedGoal || journeyFinished) setViewStepId('goal');
+  }, [
+    ready,
+    requestedGoal,
+    chosenGoal,
+    journeyFinished,
+    onboarding.workspaceId,
+  ]);
 
   const Current = nav.shownId
     ? STEP_COMPONENTS[nav.shownId] || editionStepComponents()[nav.shownId]
@@ -879,7 +940,9 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
                             colorScheme='blue'
                             variant='outline'
                             leftIcon={<FiRepeat />}
-                            onClick={changeGoal}
+                            onClick={() => changeGoal('rail', close)}
+                            isDisabled={Boolean(changing)}
+                            isLoading={changing === 'rail'}
                           >
                             Change what I am setting up
                           </DashboardActionButton>
@@ -903,8 +966,21 @@ export default function OnboardingPage({ session, onLogout, onAccountClick }) {
                   w='full'
                   sx={{ overflowAnchor: 'none' }}
                 >
+                  {onboarding.resetConflict && (
+                    <Alert {...INFO_NOTE_PROPS} mb={4}>
+                      <AlertIcon />
+                      <AlertDescription>
+                        Setup changed in another tab or device. Your latest
+                        progress is shown here.
+                      </AlertDescription>
+                    </Alert>
+                  )}
                   {plan.complete && !nav.viewing ? (
-                    <DoneCard ctx={ctx} />
+                    <DoneCard
+                      ctx={ctx}
+                      changing={changing}
+                      onRestart={() => changeGoal('card')}
+                    />
                   ) : Current ? (
                     <>
                       <Current

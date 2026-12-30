@@ -186,15 +186,24 @@ describe("PostgreSQL auto-sync ownership and fencing", { concurrency: false }, (
     assert.equal(legacy.status,201,JSON.stringify(legacy.body));assert.equal(legacy.body.deleted_count,0);assert.ok(await inventory(tokenId));
   });
 
-  it("Vault prefix scopes treat wildcard characters as literal path characters", async () => {
-    const {buildDimensionFilterSql} = require("../../apps/api/services/importCleanup");
-    for(const prefix of ["prod_", "prod%", "prod\\"]) {
-      const {sql,params} = buildDimensionFilterSql({pathPrefix:prefix},4);
+  it("Vault prefix scopes match exact paths and descendants with a literal underscore", async () => {
+    const { buildDimensionFilterSql } = require("../../apps/api/services/importCleanup");
+    const mount = "secret/";
+    const scopedPaths = ["prod_db", "prod_db/a", "prodXdb/a", "prod_db_extra/a", "prod%db/a", "prod\\db/a"];
+    const candidates = [...scopedPaths.map((path) => ({ mount, path })), { mount: "other/", path: "prod_db/b" }];
+    const pathsInScope = async (dimensions) => {
+      const { sql, params } = buildDimensionFilterSql(dimensions, 2);
       const result = await pool.query(`SELECT source_dimensions->>'path' AS path
-        FROM (VALUES($1::jsonb),($2::jsonb),($3::jsonb)) t(source_dimensions) WHERE TRUE ${sql}`,
-        [JSON.stringify({path:prefix+"db/a"}),JSON.stringify({path:"prodXdb/b"}),JSON.stringify({path:"prod/db/c"}),...params]);
-      assert.deepEqual(result.rows.map(row=>row.path),[prefix+"db/a"]);
+        FROM jsonb_array_elements($1::jsonb) t(source_dimensions) WHERE TRUE ${sql} ORDER BY path`,
+      [JSON.stringify(candidates), ...params]);
+      return result.rows.map((row) => row.path);
+    };
+
+    assert.deepEqual(await pathsInScope({ mount, pathPrefix: "prod_db" }), ["prod_db", "prod_db/a"]);
+    for (const pathPrefix of ["prod%db", "prod\\db"]) {
+      assert.deepEqual(await pathsInScope({ mount, pathPrefix }), []);
     }
+    assert.deepEqual(await pathsInScope({ pathPrefix: "prod_db" }), []);
   });
 
   it("migrates a legacy schema without changing IDs or inventing ownership", async () => {

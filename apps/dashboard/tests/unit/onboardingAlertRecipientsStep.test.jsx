@@ -989,6 +989,8 @@ describe('RecipientsStep confirmation for goals without ticks', () => {
       expect(patch.progress).toEqual({
         skipped: [],
         recipientsConfirmedFor: goal,
+        // Tied to the certificate setup, when the goal has one.
+        ...(goal === 'certops_observe' ? { recipientsConfirmedSetup: {} } : {}),
       });
       await waitFor(() => expect(ctx.refresh).toHaveBeenCalled());
     }
@@ -1359,7 +1361,10 @@ describe.each([
     fireEvent.click(next);
     await waitFor(() => expect(ctx.release).toHaveBeenCalledTimes(1));
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
-    expect(patch.progress).toEqual({ recipientsConfirmedFor: goal });
+    expect(patch.progress).toEqual({
+      recipientsConfirmedFor: goal,
+      recipientsConfirmedSetup: {},
+    });
     expect(ctx.skip).not.toHaveBeenCalled();
   });
 
@@ -1408,7 +1413,10 @@ describe.each([
     );
     await waitFor(() => expect(ctx.controller.update).toHaveBeenCalled());
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
-    expect(patch.progress).toEqual({ recipientsConfirmedFor: goal });
+    expect(patch.progress).toEqual({
+      recipientsConfirmedFor: goal,
+      recipientsConfirmedSetup: {},
+    });
   });
 
   it('says a certificate without a token yet cannot take a group', async () => {
@@ -1578,6 +1586,7 @@ describe.each([
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
     expect(patch.progress).toEqual({
       recipientsConfirmedFor: 'certops_observe',
+      recipientsConfirmedSetup: {},
     });
   });
 
@@ -1598,6 +1607,7 @@ describe.each([
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
     expect(patch.progress).toEqual({
       recipientsConfirmedFor: 'certops_observe',
+      recipientsConfirmedSetup: {},
     });
   });
 
@@ -1744,7 +1754,10 @@ describe('RecipientsStep AD CS renewal profile coverage', () => {
     fireEvent.click(next);
     await waitFor(() => expect(ctx.release).toHaveBeenCalledTimes(1));
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
-    expect(patch.progress).toEqual({ recipientsConfirmedFor: 'certops_adcs' });
+    expect(patch.progress).toEqual({
+      recipientsConfirmedFor: 'certops_adcs',
+      recipientsConfirmedSetup: {},
+    });
   });
 
   it('adds enrollment certificates to the profile ones, each token once', async () => {
@@ -1779,7 +1792,10 @@ describe('RecipientsStep AD CS renewal profile coverage', () => {
     expect(note).toHaveTextContent('checks again every 10 seconds');
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByTestId('default-only-note')).toBeNull();
-    fireEvent.click(screen.getByTestId('adcs-back-to-profile'));
+    const back = screen.getByTestId('adcs-back-to-profile');
+    // On a phone the label wraps instead of leaving its panel.
+    expect(back).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(back);
     expect(goToStep).toHaveBeenCalledWith('certops_adcs');
     // The step is still shown once, with the explicit default confirmation.
     fireEvent.click(
@@ -1787,7 +1803,10 @@ describe('RecipientsStep AD CS renewal profile coverage', () => {
     );
     await waitFor(() => expect(ctx.controller.update).toHaveBeenCalled());
     const patch = ctx.controller.update.mock.calls[0][0]({ progress: {} });
-    expect(patch.progress).toEqual({ recipientsConfirmedFor: 'certops_adcs' });
+    expect(patch.progress).toEqual({
+      recipientsConfirmedFor: 'certops_adcs',
+      recipientsConfirmedSetup: {},
+    });
   });
 
   it('says so when there is no renewal profile at all', async () => {

@@ -9,8 +9,8 @@
  * Job requirements are derived through renewalProfile.js/jobs.js semantics,
  * then evaluated with the same pure predicate used by real dispatch. Filesystem
  * discoveries pin through their legacy discovery-agent identity. Windows Store
- * renewals and IIS discoveries pin through deployed_agent_id because the store
- * and binding are host-local. Other paths remain open to eligible agents.
+ * renewals, IIS discoveries and HTTP-01 renewals pin through deployed_agent_id
+ * because the store, binding and webroot are host-local. Other paths remain open to eligible agents.
  * Unknown or malformed persisted eligibility facts fail closed to Unknown,
  * never Healthy.
  *
@@ -20,6 +20,7 @@
  */
 
 const { pool } = require("../../db/database");
+const { HTTP01_CAPABILITY_REASON } = require("./acmeChallenge");
 const { isAgentDeployableKeyMode } = require("./jobs");
 const {
   AUTO_RENEW_DISABLED_PROFILE_STATUSES,
@@ -298,6 +299,7 @@ function resolveRequiredExecutors({
   const matching = jobRequirements
     ? agentIndex.all.filter((agent) => {
         const evaluation = explainAgentJobEligibility({
+          offline: !isAgentOnline(agent, { offlineAfterMs, now }),
           agent,
           job: {
             ...jobRequirements,
@@ -389,6 +391,9 @@ function ineligiblePinSummary(reason, declaredOperations) {
   if (reason === "iis_explicit_ip_capability_unavailable") {
     return "The assigned agent needs a qualified Windows build with a fresh declaration for explicit-IP IIS bindings.";
   }
+  if (reason === HTTP01_CAPABILITY_REASON) {
+    return "The owning Linux agent needs a qualified build, execution.enabled set to true and an allowed webroot to renew with HTTP-01.";
+  }
   if (reason === "compatibility_blocked") {
     return TRUST_JOB_INELIGIBLE_MESSAGE_BY_REASON.compatibility_blocked;
   }
@@ -411,6 +416,7 @@ function classifyExecutors({
   agents,
   targetReference,
   hasResolvableTopology,
+  http01 = false,
   pinnedButRetired = false,
   pinnedAgentIneligibleReason = null,
   pinnedAgentDeclaredOperations = null,
@@ -421,8 +427,9 @@ function classifyExecutors({
     return {
       renewalPathState: RENEWAL_PATH_STATES.UNAVAILABLE,
       renewalPathReason: RENEWAL_PATH_REASONS.ASSIGNED_AGENT_RETIRED,
-      renewalPathSummary:
-        "The agent assigned to renew this certificate has been retired. Re-assign this certificate to an active agent.",
+      renewalPathSummary: http01
+        ? "The HTTP-01 agent has been retired. Discover the certificate file on the replacement host and set up renewal on the new record."
+        : "The agent assigned to renew this certificate has been retired. Re-assign this certificate to an active agent.",
     };
   }
   if (pinnedAgentIneligibleReason) {
@@ -667,14 +674,17 @@ function resolveRenewalPathForRow({
   const storeOnly = target?.type === "windows-cert-store";
   const bindingAddress = target?.type === "windows-iis" ? target.binding?.address : null;
   const explicitIisAddress = bindingAddress != null && !["*", "0.0.0.0"].includes(bindingAddress);
-  const requiresOwningAgent = storeOnly || explicitIisAddress;
+  const http01 = renewalProfile?.challenge !== undefined;
+  const requiresOwningAgent = storeOnly || explicitIisAddress || http01;
   if (requiresOwningAgent && !certificateRow.deployed_agent_id) {
     return {
       renewalPathState: RENEWAL_PATH_STATES.UNAVAILABLE,
       renewalPathReason: RENEWAL_PATH_REASONS.TOPOLOGY_UNKNOWN,
       renewalPathSummary: storeOnly
         ? "A Windows Store certificate needs an owning agent before it can renew."
-        : "An explicit-IP IIS binding needs an owning agent before it can renew.",
+        : http01
+          ? "An HTTP-01 certificate needs an owning agent before it can renew."
+          : "An explicit-IP IIS binding needs an owning agent before it can renew.",
       dependencies: [],
     };
   }
@@ -752,6 +762,7 @@ function resolveRenewalPathForRow({
     pinnedButRetired,
     pinnedAgentIneligibleReason,
     pinnedAgentDeclaredOperations,
+    http01,
     adcsEnrollBlocked,
     awaitingFreshPreflight,
   });

@@ -19,6 +19,7 @@ import PagerDutyIncidentActions from './PagerDutyIncidentActions.jsx';
 export default function AlertingDetails({
   token,
   enabled = true,
+  showDiagnostics = false,
   ...boxProps
 }) {
   const [searchParams] = useSearchParams();
@@ -135,12 +136,14 @@ export default function AlertingDetails({
                 </Text>
                 <AlertLifecycleTimeline
                   tokenId={token?.id}
+                  workspaceId={token?.workspace_id}
                   alertState={token?.alert_state}
                   enabled={enabled && expanded}
                   compact
                   showHeading={false}
                   showUpcoming={false}
                   focusEventId={focusEventId}
+                  showDiagnostics={showDiagnostics}
                 />
               </Box>
             </Box>

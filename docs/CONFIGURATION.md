@@ -297,7 +297,7 @@ Use `OUTBOUND_ALLOWLIST` (Helm `config.outboundAllowlist`) to restrict app-initi
 
 By default the API rejects private, loopback, link-local or other reserved addresses for Vault, GitLab, GitHub and Azure Key Vault inventory scans and ACME directory checks. This includes hostnames that resolve to these addresses. Look for `INTEGRATION_PRIVATE_ADDRESS_BLOCKED` (HTTP 400 for inventory scans or 403 for directory checks). To permit a private service you operate, set `INTEGRATION_ALLOW_PRIVATE_IPS=true` (Helm `config.integrationAllowPrivateIps`) on the API. The general `OUTBOUND_ALLOWLIST` and any integration-specific `*_ADDRESS_ALLOWLIST` still apply. Webhooks use their own `WEBHOOK_ALLOW_PRIVATE_IPS` setting.
 
-For each integration's `*_ADDRESS_ALLOWLIST`, enter comma-separated exact hostnames without schemes, ports or wildcards. An empty list removes that host restriction. For GitHub.com, use `api.github.com` for the default URL and add `github.com` if users enter that host directly. If a manual scan reports “address not allowed” or a scheduled scan returns HTTP 400, check the API's effective list and private address settings. TokenTimer may have refused the host before contacting the provider.
+For each integration's `*_ADDRESS_ALLOWLIST`, enter comma-separated exact hostnames without schemes, ports or wildcards. An empty list removes that host restriction. For GitHub.com, use `api.github.com` for the default URL and add `github.com` if users enter that host directly. For Azure Key Vault, list each vault hostname, such as `example-vault.vault.azure.net`. If a scan reports that its host is not listed in a named setting, compare the saved hostname with that setting on the API. For scheduled scans, look for the message in the run history. Other HTTP 400 responses can have different causes.
 
 ## Proxy
 
@@ -427,8 +427,13 @@ is no longer valid.
 
 With **Job approval** on, another manager or admin must approve a renewal
 requested with an automation token. The token creator cannot approve it.
-With the setting off, new token renewals queue immediately. A token renewal
-already waiting for approval still requires independent review.
+Turning approval off keeps pending reviews in place. A new renewal can
+queue immediately. If one is already active, check its job ID when shown.
+You can cancel a renewal queued without approval only before an agent takes it.
+
+A preview blocks known conflicts, including an unresolved publication. If no
+eligible agent is available, you can still submit and the job may wait in
+the queue. TokenTimer checks the conditions again when you submit.
 
 **Solo confirmation (self-hosted, off by default).** Set
 `CERTOPS_DISABLE_JOB_APPROVALS=true` for the Compose API and CertOps worker, or

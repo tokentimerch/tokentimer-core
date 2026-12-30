@@ -14,6 +14,7 @@ import {
   Tr,
   useColorModeValue,
 } from '@chakra-ui/react';
+import { useIsSystemAdmin } from '../../utils/SessionContext.js';
 const states = {
   success: ['Succeeded', 'green'],
   partial: ['Partial', 'orange'],
@@ -51,6 +52,7 @@ export default function AutoSyncRecentRuns({
   onLoadEarlier,
 }) {
   const muted = useColorModeValue('gray.600', 'gray.400');
+  const isSystemAdmin = useIsSystemAdmin();
   const [expandedRun, setExpandedRun] = useState(null);
   const [page, setPage] = useState(0);
   const [pageError, setPageError] = useState('');
@@ -159,6 +161,7 @@ export default function AutoSyncRecentRuns({
                           display='block'
                           size='xs'
                           variant='link'
+                          color='dashboard.accent.navActive'
                           fontSize='xs'
                           aria-label={`Details for ${started(run.started_at)}`}
                           aria-expanded={expandedRun === run.run_id}
@@ -216,9 +219,10 @@ export default function AutoSyncRecentRuns({
                           </Text>
                           {recoveryActions[run.status] ? (
                             <Text fontSize='sm' mt={2}>
-                              {recoveryActions[run.status]} Share the Run ID
-                              with your administrator to find this run in the
-                              worker logs.
+                              {recoveryActions[run.status]}{' '}
+                              {isSystemAdmin
+                                ? 'Search the worker logs for the Run ID.'
+                                : 'Share the Run ID with your administrator to find this run in the worker logs.'}
                             </Text>
                           ) : null}
                           <Text fontSize='sm'>
@@ -290,7 +294,7 @@ export default function AutoSyncRecentRuns({
         </TableContainer>
       )}
       {!loading && runs.length > 0 ? (
-        <HStack mt={3} justify='space-between'>
+        <HStack mt={3} justify='space-between' flexWrap='wrap'>
           <Button
             size='sm'
             variant='outline'
@@ -303,7 +307,12 @@ export default function AutoSyncRecentRuns({
           >
             Newer runs
           </Button>
-          <Text fontSize='xs' color={muted}>
+          <Text
+            fontSize='xs'
+            color={muted}
+            order={{ base: -1, sm: 0 }}
+            w={{ base: 'full', sm: 'auto' }}
+          >
             Page {page + 1} · Up to 5 runs
           </Text>
           <Button

@@ -29,6 +29,6 @@ For multiple hosts, see [fleet deployment](agent/operations.md#deploy-and-update
 
 ## Start again
 
-**Preferences → Setup guide → Start over** resets progress, not inventory or job history. For a new distribution, leave existing-distribution reuse off. Reusing an earlier verified distribution is a separate explicit choice; an idempotent replay can return an older job rather than create fresh work.
+**Preferences → Setup guide → Start over** resets progress, not inventory or job history. After a finished setup, **Track something else** and **Change what I am setting up** do the same. An unfinished setup resumes where it stopped. If you choose another agent, platform, certificate name or CA, confirm again the steps that follow. For a new distribution, leave existing-distribution reuse off. Reusing an earlier verified distribution is a separate explicit choice; an idempotent replay can return an older job rather than create fresh work.
 
 To distribute public CA trust to domain clients, see [Distribute AD CS trust with Group Policy](./adcs-gpo-trust.md).

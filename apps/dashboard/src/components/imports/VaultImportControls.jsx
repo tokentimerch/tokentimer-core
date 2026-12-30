@@ -349,13 +349,22 @@ export function VaultRotationRules({
         <SimpleGrid
           key={index}
           templateColumns={{
-            base: '1fr',
+            base: 'minmax(0, 1fr) auto',
             md: 'minmax(0, 1fr) 80px minmax(0, 1.25fr) auto',
           }}
           alignItems='end'
+          borderTop={index ? '1px solid' : undefined}
+          borderColor={borderColor}
+          pt={index ? 2 : 0}
           gap={2}
         >
-          <Box as='label' fontSize='xs'>
+          <Box
+            as='label'
+            fontSize='xs'
+            fontWeight='semibold'
+            minW={0}
+            gridColumn={{ base: '1 / -1', md: 'auto' }}
+          >
             Path prefix
             <Input
               size='sm'
@@ -365,7 +374,7 @@ export function VaultRotationRules({
               onChange={e => change(index, { prefix: e.target.value })}
             />
           </Box>
-          <Box as='label' fontSize='xs'>
+          <Box as='label' fontSize='xs' fontWeight='semibold' minW={0}>
             Months
             <Input
               size='sm'
@@ -377,7 +386,13 @@ export function VaultRotationRules({
               onChange={e => change(index, { months: e.target.value })}
             />
           </Box>
-          <Box as='label' fontSize='xs'>
+          <Box
+            as='label'
+            fontSize='xs'
+            fontWeight='semibold'
+            minW={0}
+            gridColumn={{ base: '1 / -1', md: 'auto' }}
+          >
             Date source
             <Select
               size='sm'
@@ -395,6 +410,8 @@ export function VaultRotationRules({
           <IconButton
             size='sm'
             variant='ghost'
+            gridRow={{ base: 2, md: 'auto' }}
+            gridColumn={{ base: 2, md: 'auto' }}
             aria-label={'Remove rotation rule ' + (index + 1)}
             icon={<FiTrash2 />}
             onClick={() =>
@@ -406,7 +423,13 @@ export function VaultRotationRules({
           />
         </SimpleGrid>
       ))}
-      <Box fontSize='xs' color={helpTextColor} overflowWrap='anywhere'>
+      <VStack
+        align='stretch'
+        spacing={1}
+        fontSize='xs'
+        color={helpTextColor}
+        overflowWrap='anywhere'
+      >
         <Text>
           The first matching prefix wins. Add specific prefixes first.
         </Text>
@@ -422,7 +445,7 @@ export function VaultRotationRules({
           timestamp with seconds and a time zone. Future dates are invalid.
           TokenTimer uses the UTC date.
         </Text>
-      </Box>
+      </VStack>
     </VStack>
   );
 }

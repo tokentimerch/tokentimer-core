@@ -346,7 +346,7 @@
     {
       "id": "70718b4d2cd8f4d45bf1",
       "file": "packages/agent/scripts/install-agent-sh.test.js",
-      "line": 244,
+      "line": 380,
       "name": "packaged service memory limit",
       "kind": "describe(..., { skip }) option-object",
       "environment": "linux-filesystem",
@@ -563,7 +563,7 @@
     {
       "id": "b166f90b3ddb3472a9ec",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 563,
+      "line": 577,
       "name": "runtime package marker selects bundled Node and rejects incomplete bundles",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -572,7 +572,7 @@
     {
       "id": "e206633c7ffba2503490",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 652,
+      "line": 666,
       "name": "service health requires the expected child to survive a second observation",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -581,7 +581,7 @@
     {
       "id": "8a6e5fa21999c27b909a",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 681,
+      "line": 695,
       "name": "bundled bootstrap rejects ancestor permissions that can alter a reparse point",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -590,7 +590,7 @@
     {
       "id": "6f5c2bc6d58a2f302b18",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 722,
+      "line": 736,
       "name": "bundled bootstrap rejects a user-owned extraction directory",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -599,7 +599,7 @@
     {
       "id": "97a7e8b69c71ba14dbcd",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 753,
+      "line": 767,
       "name": "recovery refuses a journal with inherited, unprotected ACL",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -608,7 +608,7 @@
     {
       "id": "78715685e64f31f1566b",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 788,
+      "line": 802,
       "name": "validated bundled runtime stays locked against replacement during bootstrap",
       "kind": "test(..., { skip }) option-object",
       "environment": "windows-elevated",
@@ -617,7 +617,7 @@
     {
       "id": "b622704734dee294a540",
       "file": "packages/agent/scripts/windows-upgrade-recovery.test.js",
-      "line": 793,
+      "line": 807,
       "name": "validated bundled runtime stays locked against replacement during bootstrap",
       "reason": "prerequisite",
       "environment": "windows-elevated",
@@ -647,6 +647,51 @@
       "line": 61,
       "name": "a POSIX client killed from outside explains itself, unlike one the agent stopped",
       "kind": "test(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "e189257fd0db14dec1dd",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 76,
+      "name": "challenge file cleanup on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "ee2a89fdaed8518a1646",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 112,
+      "name": "one HTTP-01 run on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "d379f6dc49aa26caf21f",
+      "file": "packages/agent/src/acme/http01-challenge.test.js",
+      "line": 156,
+      "name": "reports an unwritable lock before Certbot starts under POSIX permissions",
+      "kind": "it(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "6b4ff606fe2a061ae987",
+      "file": "packages/agent/src/acme/http01-job.test.js",
+      "line": 130,
+      "name": "HTTP-01 renewal on a Linux host",
+      "kind": "describe(..., { skip }) option-object",
+      "environment": "linux-filesystem",
+      "workflowJob": "backend_quality"
+    },
+    {
+      "id": "aab5c156bc0b6844a353",
+      "file": "packages/agent/src/acme/http01-webroot.test.js",
+      "line": 183,
+      "name": "webroot inspection on a POSIX host",
+      "kind": "describe(..., { skip }) option-object",
       "environment": "linux-filesystem",
       "workflowJob": "backend_quality"
     },
@@ -931,7 +976,7 @@
     {
       "id": "b45f65881e8f3ba572b1",
       "file": "packages/agent/src/index.test.js",
-      "line": 4545,
+      "line": 4591,
       "name": "refuses signed publication and deploy-from-store on hosts that cannot declare material capabilities",
       "kind": "it(..., { skip }) option-object",
       "environment": "windows-elevated",

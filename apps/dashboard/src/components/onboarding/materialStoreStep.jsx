@@ -35,8 +35,10 @@ import {
   materialSetup,
   materialStoreSatisfied,
   materialProvider,
+  installedBefore,
   materialSetupPatch,
   materialCertificateInput,
+  publishedCertificateInput,
   setupErrors,
 } from './materialSetupModel.js';
 
@@ -149,8 +151,7 @@ function MaterialStoreForm({ ctx }) {
   const { required } = useJobApprovalPolicy(ctx.workspaceId);
   useSummaryPolling(ctx.refresh, manager);
   const groups = ctx.summary?.certops?.distribution?.items || [];
-  const certificate = materialCertificateInput(saved);
-  const { names } = certificate;
+  const { names } = materialCertificateInput(saved);
   const local = materialConfigs({
     setup,
     address,
@@ -158,7 +159,10 @@ function MaterialStoreForm({ ctx }) {
     caFile: setup.provider === 'azure-key-vault' ? '' : caFile,
     workspaceId: ctx.workspaceId,
     groupId: setup.groupId,
-    ...certificate,
+    ...publishedCertificateInput(
+      saved,
+      groups.find(g => g.id === setup.groupId)
+    ),
     issuerAgentId: issuer?.wireAgentId,
     consumerDeliveryMode: 'files',
   });
@@ -207,7 +211,23 @@ function MaterialStoreForm({ ctx }) {
         setError(setupErrors(setup).join(' '));
         return;
       }
-      await saveCertops(ctx, materialSetupPatch(saved, setup));
+      // Servers that already use this publication do not finish the next step.
+      const another = setup.groupId !== materialSetup(saved).groupId;
+      await saveCertops(
+        ctx,
+        {
+          ...materialSetupPatch(saved, setup),
+          ...(another
+            ? {
+                materialInstalledBefore: installedBefore(
+                  ctx.summary,
+                  setup.groupId
+                ),
+              }
+            : {}),
+        },
+        { startsOver: () => another }
+      );
     });
   const publish = () =>
     run(async () => {

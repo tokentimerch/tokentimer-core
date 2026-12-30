@@ -96,7 +96,7 @@ function scanSettingsEqual(left, right) {
 function sanitizePublicAutoSyncError(value) {
   if (value == null) return null;
   const text = String(value);
-  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.)$/;
+  const safe = /^(?:Provider request failed \(HTTP \d{3}\)\.|Provider request timed out\.|Auto-sync failed; review provider access and scan settings\.|Scan or import was incomplete; associations were retained\.|Scan found \d+ item\(s\) but none were imported \(all failed validation or were rejected\)\.|\d+ of \d+ scanned item\(s\) failed to import\.|Integration host is not listed in (?:VAULT|AZURE_VAULT|GITHUB|GITLAB)_ADDRESS_ALLOWLIST\.)$/;
   return safe.test(text) ? text : "Auto-sync failed; review provider access and scan settings.";
 }
 
@@ -199,7 +199,7 @@ async function withFencedImport(context, work) {
 
 async function upsertImportedToken({ context, payload, workspaceId, userId, manual, assignMembership, legacyLocation = null }) {
   const Token = require("../db/models/Token");
-  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible, isVaultKvMetadataDeadline } = require("./vaultKvMetadata");
+  const { applyVaultKvImportDeadline, assertVaultKvImportCompatible, isVaultKvMetadataDeadline, vaultKvMetadataLocation } = require("./vaultKvMetadata");
   return withFencedImport(context, async (client, config) => {
     if (context && !payload.source_object_id) throw new Error("Auto-sync item is not part of its persisted scan");
     // Only a signed-in user or an authenticated worker can adopt an unlinked row.
@@ -207,7 +207,7 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
     const canAdopt = userId != null || manual === false;
     if (!canAdopt && !payload.source_object_id) throw new Error("Automation imports require a source identity");
     const metadataOnly = payload.source_provider === "vault" && isVaultKvMetadataDeadline(payload.source_dimensions?.kvDeadline);
-    if (metadataOnly) payload.location = `vault:${payload.source_object_id}`;
+    if (metadataOnly) payload.location = vaultKvMetadataLocation(payload);
     const keys = [JSON.stringify([workspaceId, "name", payload.name, payload.location])];
     if (legacyLocation) {
       keys.push(JSON.stringify([workspaceId, "entra-location", legacyLocation]));
@@ -224,7 +224,9 @@ async function upsertImportedToken({ context, payload, workspaceId, userId, manu
       sourceOwnerKey: payload.source_owner_key, sourceKind: payload.source_kind,
       sourceObjectId: payload.source_object_id,
     }, { client }) : await Token.findByNameLocationAndWorkspace(payload.name, payload.location, workspaceId, { client });
-    if (canAdopt && !existing && payload.source_object_id) {
+    // A manual row cannot identify which side of a Vault path/field alias owns its notes.
+    const ambiguousVault = payload.source_kind === "vault-kv" && /#|%23/.test(payload.source_object_id);
+    if (canAdopt && !ambiguousVault && !existing && payload.source_object_id) {
       existing = await Token.findUnattributedByNameLocation(payload.name, payload.location, workspaceId, { client });
     }
     if (canAdopt && !existing && legacyLocation) {

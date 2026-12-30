@@ -45,6 +45,7 @@ test("Windows Store, IIS and observed revocation use their shared canonical rese
       { version: 141, name: "workspace_automation_tokens" },
       { version: 142, name: "automation_renewal_requests" },
       { version: 148, name: "system_admin_membership_origin" },
+      { version: 150, name: "workspace_automatic_owner_contact" },
     ]);
   }
 });

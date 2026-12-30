@@ -123,12 +123,14 @@ worker:
 ```
 
 These values render the matching worker environment variables. A matching
-`worker.env` key is ignored in the delivery or auto-sync CronJob in favor of
-the first-class value; `worker.env` remains available for other worker settings.
+`worker.env` key is ignored in the delivery and auto-sync workers in favor of
+the first-class value. The API also receives the auto-sync threshold, email cap
+and `worker.env.AUTO_SYNC_MAX_ITEMS` for **Sync now**. The `auto-sync` CronJob
+can pick up any saved request the API could not start.
 
 Any env var not exposed as a dedicated values key can be passed through:
 - `api.env` / `api.envFrom` for the API deployment (`envFrom` ref names support Helm `tpl`)
-- `worker.env` / `worker.envFrom` for all CronJob workers (same `tpl` behavior)
+- `worker.env` / `worker.envFrom` for all worker CronJobs (same `tpl` behavior)
 - `api.extraVolumes` / `api.extraVolumeMounts` for the API
 - `worker.extraVolumes` / `worker.extraVolumeMounts` for all workers
 
@@ -219,6 +221,19 @@ twilio:
 
 When `existingSecret` is set for a group, the chart renders **no credential keys** for that group in the ConfigMap or generated Secret, so the existing secret becomes the single source of truth with no empty-value conflicts. Twilio inbound limiter knobs (`twilio.webhookRateLimitWindowMs` / `twilio.webhookRateLimitMax`) still render into the ConfigMap when set, even if `twilio.existingSecret` is set.
 
+#### Rotate an existing Secret
+
+Changing the data inside an existing Secret does not restart any pod. Restart the API after updating a Secret it reads. This example uses the `tokentimer` release and namespace.
+
+```bash
+kubectl rollout restart deployment/tokentimer-api -n tokentimer
+```
+
+- **Other release names.** A release called `acme` uses `acme-tokentimer-api`.
+- **Worker CronJobs** need no restart. Each scheduled run starts a new pod, which reads the current data.
+
+A `helm upgrade` also rolls the API Deployment. A Secret reloader can restart it when a watched Secret changes.
+
 ### Corporate Proxy
 
 Self-hosted deployments behind a corporate proxy can make the API's
@@ -251,23 +266,11 @@ enabling `useEnvProxy`) triggers a rolling restart via `checksum/secret`,
 like any other Helm value change, since that's a change to the rendered
 manifest. Updating the data inside an existing, externally-managed Secret
 (e.g. rotating the proxy password) does not: `checksum/secret` only hashes
-the Secret's name, not its contents. Pick up rotated credentials for the API
-Deployment with:
+the Secret's name, not its contents. To pick up rotated credentials,
+[restart the API](#rotate-an-existing-secret).
 
-```bash
-kubectl rollout restart deployment/<release>-tokentimer-api -n <namespace>
-```
-
-The worker CronJobs need no equivalent restart: each scheduled run
-starts a fresh Pod that reads the Secret's current data, so a rotated value
-takes effect on the next trigger automatically. Also sufficient: a
-`helm upgrade` (bumps `.Release.Revision`, which restarts the API via
-`checksum/helm-release-revision` regardless of whether any value changed),
-or an external Secret-reloader controller (e.g. Stakater Reloader) watching
-the Secret named in `proxyExistingSecret`.
-
-Proxy env vars are injected into the API Deployment and all worker
-CronJobs. The optional CertOps controller and the dashboard are deliberately
+Proxy env vars are injected into the API Deployment and all worker CronJobs.
+The optional CertOps controller and the dashboard are deliberately
 excluded: the dashboard serves static assets with no outbound calls, and the
 controller talks only to the Kubernetes API and the TokenTimer API
 (`certops.controller.api.url`), which are normally in-cluster. If you point
@@ -659,7 +662,7 @@ helm upgrade tokentimer oci://ghcr.io/tokentimerch/charts/tokentimer -f my-value
 
 CronJob spec changes apply on the next scheduled run (job pod template carries the same checksum annotations).
 
-API and dashboard Deployments roll automatically when you `helm upgrade`:
+The API and dashboard Deployments roll automatically when you `helm upgrade`:
 - `checksum/config` and `checksum/secret` change when `tokentimer.config`, SMTP, Twilio, or DB-related values change
 - `checksum/helm-release-revision` changes on every upgrade (picks up parent-chart-only ConfigMaps in umbrella charts such as enterprise SSO env)
 

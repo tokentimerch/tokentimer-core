@@ -349,7 +349,7 @@ const invalidateCache = urlPrefix => {
   }
 };
 
-function getRequestReference(headers) {
+export function getRequestReference(headers) {
   const requestId =
     typeof headers?.get === 'function'
       ? headers.get('x-request-id')
@@ -580,11 +580,12 @@ export const handleApiError = (error, customMessage = null) => {
     !isIntegrationScan &&
     !isWebhookTest
   ) {
-    const shortMessage = `${
-      message.split(
+    const sentence = message
+      .split(
         /\. (Clear cache|Generate|If this persists|Reference:|Verify|Ensure|Wait)/
       )[0]
-    }.`;
+      .trimEnd();
+    const shortMessage = /[.!?…]$/.test(sentence) ? sentence : `${sentence}.`;
     showErrorToastOnce(
       reference ? `${shortMessage} Reference: ${reference}` : shortMessage,
       shortMessage

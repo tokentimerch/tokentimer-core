@@ -1,6 +1,6 @@
 # Configure Twilio WhatsApp alerts
 
-As a system administrator, open **System Settings → WhatsApp (Twilio)**. Enter the Account SID, Auth Token and WhatsApp From Number. Optional fields include **Alert (Expires) Template SID**, **Alert (Expired) Template SID**, **Test Message Template SID** and **Weekly Digest Template SID**. Select **Save WhatsApp**. For locked fields, check the [deployment settings](../CONFIGURATION.md#whatsapp-twilio).
+As a system administrator, open **System Settings → WhatsApp (Twilio)**. Enter the Account SID, Auth Token and WhatsApp From Number. For expiry alerts, set **Alert (Expires) Template SID** for dates before expiry and **Alert (Expired) Template SID** for the expiry day and later. Without the matching template, a WhatsApp-only group cannot receive that alert. Select **Save WhatsApp**. For locked fields, check the [deployment settings](../CONFIGURATION.md#whatsapp-twilio).
 
 To check the sender alone, go to [verification](#verification-checklist). Endpoint outage and recovery messages need two additional templates.
 

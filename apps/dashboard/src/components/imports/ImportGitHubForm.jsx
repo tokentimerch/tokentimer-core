@@ -408,7 +408,7 @@ const ImportGitHubForm = React.forwardRef(function ImportGitHubForm(
         </Box>
       ) : null}
       <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-        <Box minW='280px'>
+        <Box minW={{ base: 'full', sm: '280px' }}>
           <Text fontSize='sm' mb={1}>
             GitHub URL (leave default for GitHub.com)
           </Text>
@@ -418,7 +418,7 @@ const ImportGitHubForm = React.forwardRef(function ImportGitHubForm(
             onChange={e => setGithubBaseUrl(e.target.value)}
           />
         </Box>
-        <Box minW='320px'>
+        <Box minW={{ base: 'full', sm: '320px' }}>
           <Text fontSize='sm' mb={1}>
             Personal Access Token (repo scope)
           </Text>

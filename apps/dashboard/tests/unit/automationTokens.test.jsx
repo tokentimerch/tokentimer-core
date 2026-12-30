@@ -37,6 +37,21 @@ describe('workspace automation token creation', () => {
     apiClient.get.mockResolvedValue({ data: { tokens: [] } });
   });
 
+  it('keeps loading and retry in one named panel until the list is ready', async () => {
+    apiClient.get.mockRejectedValueOnce(new Error('Unavailable'));
+    render(page());
+    const panel = screen.getByRole('region', {
+      name: 'Automation token status',
+    });
+    expect(panel).toContainElement(screen.getByRole('status'));
+    expect(panel).toContainElement(await screen.findByRole('alert'));
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(panel).toContainElement(retry);
+    fireEvent.click(retry);
+    expect(await screen.findByText('No automation tokens yet.')).toBeVisible();
+    expect(panel).not.toBeInTheDocument();
+  });
+
   it('counts token names in Unicode characters', async () => {
     render(page());
     const input = await screen.findByRole('textbox', { name: /token name/i });

@@ -82,6 +82,9 @@ Store credentials in a secrets manager or Helm [`existingSecret`](install/helm-o
 
 - [First startup](authentication/administration.md#first-startup) · [Password recovery](authentication/administration.md#password-recovery) · [Cancel an invitation](authentication/administration.md#invitations)
 - [Session settings and authentication defaults](authentication/administration.md#auth-tuning)
+- [Delete your account](authentication/administration.md#account-deletion)
+
+If TokenTimer asks you to sign in again after saving a change to your password or two-factor authentication, use your updated sign-in details.
 
 For API clients, see the [authentication and membership API](authentication/api.md) for request examples and CSRF requirements.
 

@@ -120,13 +120,11 @@ export function CopyBlock({
       ) : null}
       {/* Always-dark shell panel so a command reads the same in both themes. */}
       <Box
-        position='relative'
+        display='flex'
         bg={SHELL_BG}
         borderWidth='1px'
         borderColor={SHELL_BORDER}
         borderRadius='md'
-        p={3}
-        pr={10}
         overflowX='auto'
         tabIndex={0}
         role='group'
@@ -134,6 +132,8 @@ export function CopyBlock({
         _focusVisible={{ boxShadow: 'outline', outline: 'none' }}
       >
         <Code
+          flex='1 0 auto'
+          p={3}
           as='pre'
           display='block'
           bg='transparent'
@@ -154,20 +154,19 @@ export function CopyBlock({
           ) : null}
           {text}
         </Code>
-        <Tooltip label={copied ? 'Copied' : 'Copy'}>
-          <IconButton
-            aria-label={`Copy ${label || 'text'}`}
-            size='xs'
-            variant='ghost'
-            position='absolute'
-            top={1}
-            right={1}
-            color={SHELL_TEXT}
-            _hover={{ bg: 'whiteAlpha.200' }}
-            icon={copied ? <FiCheck /> : <FiCopy />}
-            onClick={copy}
-          />
-        </Tooltip>
+        <Box position='sticky' right={0} flexShrink={0} bg={SHELL_BG} p={1}>
+          <Tooltip label={copied ? 'Copied' : 'Copy'}>
+            <IconButton
+              aria-label={`Copy ${label || 'text'}`}
+              size='xs'
+              variant='ghost'
+              color={SHELL_TEXT}
+              _hover={{ bg: 'whiteAlpha.200' }}
+              icon={copied ? <FiCheck /> : <FiCopy />}
+              onClick={copy}
+            />
+          </Tooltip>
+        </Box>
       </Box>
     </VStack>
   );

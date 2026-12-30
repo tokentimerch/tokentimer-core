@@ -311,7 +311,7 @@ function getAuthenticationLabels({ action, metadata = {} }) {
 
 /** Keep full action names readable within fixed-width cells and mobile cards. */
 function AuditActionBadge({ event }) {
-  const label = event.action || '';
+  const label = String(event.action || '');
   const { method, transport } = getAuthenticationLabels(event);
   return (
     <Box minW={0}>
@@ -327,7 +327,11 @@ function AuditActionBadge({ event }) {
           textAlign='left'
           title={label}
         >
-          {label}
+          {label
+            .split('_')
+            .flatMap((part, index) =>
+              index ? ['_', <wbr key={index} />, part] : [part]
+            )}
         </Badge>
       </Tooltip>
       {method && (
@@ -1081,6 +1085,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       parts.push(...formatWindowsTargetParts(md));
       if (md.dnsProvider) parts.push(`DNS: ${md.dnsProvider}`);
       if (md.dnsZone) parts.push(`Zone: ${md.dnsZone}`);
+      if (md.webrootRef) parts.push(`HTTP-01 webroot: ${md.webrootRef}`);
       if (md.renewBeforeDays != null)
         parts.push(`Renew before: ${md.renewBeforeDays} days`);
       if (md.changes && typeof md.changes === 'object') {
@@ -1537,36 +1542,48 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     }
   }
 
-  function formatMemberMetadata(ev) {
+  function getMemberMetadataEntries(ev) {
     try {
       const md = ev?.metadata || {};
-      const parts = [];
+      const entries = [];
       if (
         ev.action === 'WORKSPACE_ADMIN_RECOVERED' &&
         ev.subject_user_id != null
       ) {
-        parts.push(`New owner ID: ${ev.subject_user_id}`);
+        entries.push({ label: 'New owner ID', value: ev.subject_user_id });
       }
-      if (md.email) parts.push(`Email: ${md.email}`);
+      if (md.email) entries.push({ label: 'Email', value: md.email });
       const previousRole = md.previous_role ?? md.old_role;
       const role = md.role ?? md.new_role;
       if (previousRole && role) {
-        parts.push(`Role: ${previousRole} -> ${role}`);
+        entries.push({ label: 'Role', value: `${previousRole} -> ${role}` });
       } else if (role) {
-        parts.push(`Role: ${role}`);
+        entries.push({ label: 'Role', value: role });
       }
-      if (md.removed_role) parts.push(`Removed role: ${md.removed_role}`);
-      if (md.workspace_name) parts.push(`Workspace: ${md.workspace_name}`);
-      if (md.recipient_type)
-        parts.push(
-          `Recipient: ${md.recipient_type === 'existing_user' ? 'existing user' : 'new user'}`
-        );
-      if (md.invitation_id) parts.push(`Invitation ID: ${md.invitation_id}`);
-      if (md.invited_by) parts.push(`Invited by: ${md.invited_by}`);
-      if (md.reason) parts.push(`Reason: ${md.reason}`);
-      return parts.length > 0 ? parts.join(' | ') : '';
+      if (md.removed_role)
+        entries.push({ label: 'Removed role', value: md.removed_role });
+      if (md.workspace_name)
+        entries.push({ label: 'Workspace', value: md.workspace_name });
+      if (md.recipient_type) {
+        entries.push({
+          label: 'Recipient',
+          value:
+            md.recipient_type === 'existing_user'
+              ? 'existing user'
+              : 'new user',
+        });
+      }
+      if (md.invitation_id)
+        entries.push({ label: 'Invitation ID', value: md.invitation_id });
+      if (md.invited_by)
+        entries.push({ label: 'Invited by', value: md.invited_by });
+      if (md.reason) entries.push({ label: 'Reason', value: md.reason });
+      return entries.map(({ label, value }) => ({
+        label,
+        value: String(value),
+      }));
     } catch (_) {
-      return '';
+      return [];
     }
   }
 
@@ -2116,7 +2133,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
       action === 'INVITE_EMAIL_SENT' ||
       action === 'INVITATION_CANCELLED'
     ) {
-      const formatted = formatMemberMetadata(ev);
+      const formatted = getMemberMetadataEntries(ev)
+        .map(({ label, value }) => `${label}: ${value}`)
+        .join(' | ');
       if (formatted) return formatted;
     }
 
@@ -2254,6 +2273,10 @@ export default function Audit({ session, onLogout, onAccountClick }) {
   function getEventMetadataEntries(ev) {
     const certOpsEntries = getRecentCertOpsMetadataEntries(ev);
     if (certOpsEntries?.length) return certOpsEntries;
+    if (ev.action === 'WORKSPACE_ADMIN_RECOVERED') {
+      const entries = getMemberMetadataEntries(ev);
+      if (entries.length) return entries;
+    }
     const formatted = formatEventMetadata(ev);
     if (!formatted) return [];
 
@@ -2431,6 +2454,13 @@ export default function Audit({ session, onLogout, onAccountClick }) {
     },
   };
 
+  const renderHiddenDetailsNotice = ev =>
+    ev.metadata?.topologyRedacted === true ? (
+      <Text color={secondaryText} fontSize='sm' mt={2}>
+        Some details are hidden for this event.
+      </Text>
+    ) : null;
+
   const renderMobileAuditCard = ev => {
     const eventId = getAuditEventKey(ev);
     const isExpanded = expandedEventIds.has(eventId);
@@ -2470,6 +2500,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 {metadataPreview}
               </Text>
             )}
+            {renderHiddenDetailsNotice(ev)}
           </Box>
 
           <IconButton
@@ -2728,6 +2759,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                     size='sm'
                     h={AUDIT_CONTROL_HEIGHT}
                     pl='36px'
+                    aria-label='Search action or metadata'
                     placeholder='Search action or metadata...'
                     value={query}
                     onChange={e => {
@@ -2771,6 +2803,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 </datalist>
                 {canViewOrganizationAudit ? (
                   <Select
+                    aria-label='Audit scope'
                     value={scope}
                     onChange={e => {
                       const v = e.target.value;
@@ -2791,6 +2824,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   </Select>
                 ) : (
                   <Select
+                    aria-label='Audit scope'
                     value={scopeUI}
                     onChange={e => {
                       const v = e.target.value;
@@ -2812,6 +2846,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                 )}
                 {isManagerOrAdminAny && (
                   <Select
+                    aria-label='Audit workspace'
                     value={auditWorkspaceId || workspaceId || ''}
                     onChange={e => {
                       const nextId = e.target.value;
@@ -2932,6 +2967,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                       <Select
                         size='sm'
                         w='84px'
+                        aria-label='Show audit events per page'
                         value={auditPageSize}
                         onChange={event => {
                           setAuditPageSize(Number(event.target.value));
@@ -3007,7 +3043,11 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                   <DashboardState
                     py={6}
                     title='No audit events found.'
-                    description='Try adjusting the filters or date range.'
+                    description={
+                      scope === 'user' && query.trim()
+                        ? 'For events with hidden details, search by action.'
+                        : 'Try adjusting the filters or date range.'
+                    }
                   />
                 ) : (
                   <>
@@ -3067,9 +3107,9 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                             <Tr key={ev.id} _hover={{ bg: panelHoverBg }}>
                               <Td
                                 w={AUDIT_TABLE_COLUMN_WIDTHS.time}
-                                whiteSpace='nowrap'
-                                textOverflow='ellipsis'
-                                overflow='hidden'
+                                whiteSpace='normal'
+                                overflowWrap='anywhere'
+                                sx={{ textWrap: 'balance' }}
                                 py={3}
                               >
                                 {formatDateTime(ev.occurred_at)}
@@ -3110,6 +3150,7 @@ export default function Audit({ session, onLogout, onAccountClick }) {
                                   text={formatMetadata(ev)}
                                   maxLines={3}
                                 />
+                                {renderHiddenDetailsNotice(ev)}
                                 <Box as='details' mt={2}>
                                   <Box
                                     as='summary'

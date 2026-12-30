@@ -6,6 +6,7 @@ import {
   ModalHeader,
   ModalBody,
   ModalCloseButton,
+  Box,
   Text,
   Grid,
   GridItem,
@@ -413,8 +414,15 @@ function TokenDetailModal({
         {
           label: 'Expires',
           value: formatDate(token.expiresAt),
-          help: expiryStatus.label,
-          accent: expiryStatus.color,
+          help: (
+            <Box
+              as='span'
+              color={expiryStatus.summaryColor}
+              fontWeight='semibold'
+            >
+              {expiryStatus.label}
+            </Box>
+          ),
         },
       ]
     : [];
@@ -489,7 +497,7 @@ function TokenDetailModal({
                   : null}
                 {renderContactGroupsField()}
 
-                {isEditing
+                {isEditing && !token.automation_token_expires_on
                   ? renderEditable(
                       'Asset expiration',
                       'expiresAt',
@@ -505,6 +513,14 @@ function TokenDetailModal({
                           : 'Asset expiration',
                         token.expiresAt
                       )}
+                {token.automation_token_expires_on
+                  ? renderField(
+                      'Expiration source',
+                      token.expiresAt === token.automation_token_expires_on
+                        ? 'Automation token. Create a replacement in Workspaces to change the expiry.'
+                        : `Reminder date differs from the automation token expiry (${token.automation_token_expires_on} UTC). Check the token in Workspaces.`
+                    )
+                  : null}
                 {token.source_dimensions?.kvDeadline === 'manual'
                   ? renderField('Expiration source', 'Set in TokenTimer')
                   : token.source_dimensions?.kvDeadline === 'secret_field'
@@ -870,6 +886,7 @@ function TokenDetailModal({
               </DashboardModalDataSection>
             )}
             <AlertingDetails
+              showDiagnostics={isViewer === false}
               token={token}
               enabled={isOpen}
               gridColumn='1 / -1'

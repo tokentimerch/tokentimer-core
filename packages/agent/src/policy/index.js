@@ -169,6 +169,7 @@ function normalizeAllowedPath(rawPath) {
  *   allowedCaEndpoints: string[],
  *   allowedDnsZones: string[],
  *   allowedDnsProviders: string[],
+ *   allowedWebroots: string[],
  * }}
  */
 function loadPolicyConfig(rawConfigObject) {
@@ -224,6 +225,11 @@ function loadPolicyConfig(rawConfigObject) {
     rawConfigObject.allowedVerifyHosts,
   );
 
+  const allowedWebroots = validateStringList(
+    "allowedWebroots",
+    rawConfigObject.allowedWebroots,
+  );
+
   return {
     allowedCommands,
     allowedPaths,
@@ -231,6 +237,7 @@ function loadPolicyConfig(rawConfigObject) {
     allowedDnsZones,
     allowedDnsProviders,
     allowedVerifyHosts,
+    allowedWebroots,
   };
 }
 
@@ -455,7 +462,7 @@ function createPolicyEngine(policyConfig, { declaredTargetSelectors = [] } = {})
    * @returns {{ allowed: true } | ReturnType<typeof reject>}
    */
   function checkDnsZone(zone) {
-    const isAllowed = policyConfig.allowedDnsZones.some((allowedZone) =>
+    const isAllowed = typeof zone === "string" && policyConfig.allowedDnsZones.some((allowedZone) =>
       isZoneCoveredBy(zone, allowedZone),
     );
 
@@ -704,6 +711,10 @@ function createPolicyEngine(policyConfig, { declaredTargetSelectors = [] } = {})
     checkTargetScope,
     checkNoKeyExport,
     evaluateJob,
+    // ACME HTTP-01 reads both lists to keep a public webroot apart from every
+    // directory that can receive a private key (acme/http01-job.js).
+    allowedPaths: Object.freeze([...policyConfig.allowedPaths]),
+    allowedWebroots: Object.freeze([...(policyConfig.allowedWebroots ?? [])]),
   };
 }
 

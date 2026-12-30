@@ -33,7 +33,7 @@ const {
 } = require("../src/shared/contactGroups");
 const { assertContactGroupIds } = require("../src/shared/assertContactGroupIds");
 
-const { scanVault } = require("../services/vaultIntegration");
+const { scanVault, VAULT_ASSET_CATEGORIES } = require("../services/vaultIntegration");
 const {
   isVaultAuthError,
   parseVaultAuthFromBody,
@@ -74,8 +74,16 @@ const {
 const {
   persistScan,
 } = require("../services/integrationScans");
-const { bindImportItemsToScan } = require("../services/scanBinding");
-const { vaultImportBindingsAreValid, vaultKvDeadlineDimensions, isVaultKvMetadataDeadline, annotateVaultRotationPreview } = require("../services/vaultKvMetadata");
+const { bindImportItemsToScan, hasNonStringImportIdentity } = require("../services/scanBinding");
+const {
+  vaultKvNeedsIdentity,
+  vaultImportBindingsAreValid,
+  vaultKvDeadlineDimensions,
+  isVaultKvMetadataDeadline,
+  annotateVaultRotationPreview,
+} = require("../services/vaultKvMetadata");
+
+const vaultIdentityRequired = "Vault KV paths and fields require a matching scan. Scan again before importing.";
 
 const router = require("express").Router();
 
@@ -87,6 +95,15 @@ function writeIntegrationAudit(req, { metadata, ...event }) {
     subjectUserId: req.user?.id ?? null,
     metadata: { ...metadata, ...integrationAuthAuditMetadata(req) },
   });
+}
+
+// Name the setting, so an administrator knows which host list to review.
+function integrationHostAllowlistError(setting) {
+  return {
+    error: `Integration host is not listed in ${setting}.`,
+    code: "INTEGRATION_HOST_ALLOWLIST_DENIED",
+    setting,
+  };
 }
 
 function publicScanResult(result) {
@@ -207,6 +224,18 @@ function applyScanFilterRulesToResult(filterRules, result) {
   return result;
 }
 
+function validateImportSourceIdentities(req, res, items) {
+  if (!items.some(hasNonStringImportIdentity)) return true;
+  if (req.automationToken) {
+    return enforceAutomationImportProvenance(req, res, {
+      itemCount: items.length,
+      isBound: (index) => !hasNonStringImportIdentity(items[index]),
+    });
+  }
+  res.status(400).json({ error: "source, sourceKind and sourceObjectId must be strings when provided" });
+  return false;
+}
+
 // Compact per-item error sample for audit metadata so validation failures
 // during import/sync are diagnosable from the audit log (bounded to avoid
 // oversized audit rows).
@@ -284,7 +313,6 @@ router.post(
       const filterRulesError = validateFilterRules(filterRules);
       if (filterRulesError)
         return res.status(400).json(withQuota({ error: filterRulesError }));
-      const VAULT_ASSET_CATEGORIES = ["cert", "key_secret"];
       if (
         categories !== undefined &&
         categories !== null &&
@@ -315,7 +343,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "Vault address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("VAULT_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "fetch" });
@@ -346,6 +374,7 @@ router.post(
         categories: Array.isArray(categories) ? categories : null,
       });
       applyScanFilterRulesToResult(filterRules, result);
+      const hasObjectFilter = Array.isArray(filterRules) && filterRules.length > 0;
 
       // Persist this scan as the backend-authoritative record of what was
       // covered, so a later import's cleanup request can be driven by
@@ -379,22 +408,35 @@ router.post(
               dimensions: s.dimensions || { mount: s.mount },
               complete: s.complete === true,
               ...(s.kvMetadataOnly ? { kvMetadataOnly: true } : {}),
+              ...(s.vaultCleanupVerified === true ? { vaultCleanupVerified: true } : {}),
+              ...(hasObjectFilter || s.vaultCleanupExcludedByFilter === true
+                ? { vaultCleanupExcludedByFilter: true }
+                : {}),
               reason: s.error ? "error" : s.truncated ? "truncated" : s.hasErrors ? "read_errors" : s.hasExcludedPaths ? "protected_material_paths" : null,
             })),
           });
           result.scan_id = scan.scanId;
-          if (result.kvMetadata && !req.isWorkerCall) {
-            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items).catch((error) => {
-              logger.warn("Vault rotation preview could not load existing dates", { error: error.message });
+          if (!req.isWorkerCall && (result.kvMetadata || result.items.some(vaultKvNeedsIdentity))) {
+            await annotateVaultRotationPreview(pool, workspaceId, scan, result.items, {
+              allowUnattributedMatch: !req.automationToken,
+            }).catch((error) => {
+              logger.warn("Vault preview could not load existing inventory", { error: error.message });
             });
           }
         }
       } catch (scanPersistErr) {
+        if (result.items.some(vaultKvNeedsIdentity)) {
+          return res.status(409).json({ error: "Could not distinguish Vault KV paths and fields. Check for duplicate records and scan again." });
+        }
         logger.warn("Vault scan persistence failed (cleanup will be unavailable for this scan)", {
           error: scanPersistErr.message,
         });
       }
 
+      for (const scope of result.summary || []) {
+        delete scope.vaultCleanupVerified;
+        delete scope.vaultCleanupExcludedByFilter;
+      }
       res.json(withQuota(publicScanResult(result)));
       try {
         if (req.user || req.automationToken) {
@@ -534,7 +576,7 @@ router.post(
             .filter(Boolean);
           const hostLc = String(u.hostname || "").toLowerCase();
           if (!allowedHosts.includes(hostLc)) {
-            return res.status(400).json({ error: "Vault address not allowed" });
+            return res.status(400).json(integrationHostAllowlistError("VAULT_ADDRESS_ALLOWLIST"));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "fetch" });
@@ -675,6 +717,7 @@ router.post(
 
       const { items: itemsToImport, excludedCount: filteredOutCount } =
         applyFilterRules(filterRules, items);
+      if (!validateImportSourceIdentities(req, res, itemsToImport)) return;
 
       // Bind each submitted item to the scan that actually discovered it
       // (metadata-only integration_scan_items rows), so provenance comes
@@ -701,8 +744,10 @@ router.post(
         provider: "vault",
         pairs: bindingPairs,
       });
-      if (!vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
-        return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+      if (scan?.vault_kv_rescan_required || !vaultImportBindingsAreValid(scan, itemsToImport, resolveForItem)) {
+        const error = scan?.vault_kv_rescan_required || itemsToImport.some(vaultKvNeedsIdentity)
+          ? vaultIdentityRequired : "Vault metadata items require a matching completed scan";
+        return res.status(409).json({ error });
       }
       if (!enforceAutomationImportProvenance(req, res, {
         itemCount: itemsToImport.length,
@@ -1069,7 +1114,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "GitLab address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("GITLAB_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(u, { proxyMode: "axios" });
@@ -1291,7 +1336,7 @@ router.post(
           if (!allowedHosts.includes(hostLc)) {
             return res
               .status(400)
-              .json(withQuota({ error: "GitHub address not allowed" }));
+              .json(withQuota(integrationHostAllowlistError("GITHUB_ADDRESS_ALLOWLIST")));
           }
         }
         const guard = await checkIntegrationAddress(new URL(resolveGitHubApiBase(baseUrl)), { proxyMode: "axios" });
@@ -1822,7 +1867,7 @@ router.post(
             return res
               .status(400)
               .json(
-                withQuota({ error: "Azure Key Vault address not allowed" }),
+                withQuota(integrationHostAllowlistError("AZURE_VAULT_ADDRESS_ALLOWLIST")),
               );
           }
         }
@@ -2407,15 +2452,17 @@ router.post(
       // auto-sync (which posts scan items here) honors the same rules.
       const { items: itemsToImport, excludedCount: filteredOutCount } =
         applyFilterRules(filterRules, items);
+      if (!validateImportSourceIdentities(req, res, itemsToImport)) return;
 
-      // Derive which of the 7 known providers each item's `source` belongs
-      // to (azure-ad must be checked before the plainer "azure" prefix),
+      // Derive which provider each item belongs to (azure-ad must be checked
+      // before the plainer "azure" prefix),
       // then bind each item to the scan that actually discovered it -- see
       // scanBinding.js. Grouped per-provider since a single import batch is
       // expected to come from one provider's scan, but nothing here assumes
       // that beyond grouping the lookup calls.
-      const deriveProvider = (source) => {
-        const s = String(source || "");
+      const deriveProvider = (item) => {
+        const s = String(item?.source || "");
+        if (s.startsWith("vault") || String(item?.sourceKind || "").startsWith("vault-")) return "vault";
         if (s.startsWith("gitlab")) return "gitlab";
         if (s.startsWith("github")) return "github";
         if (s.startsWith("aws")) return "aws";
@@ -2424,7 +2471,11 @@ router.post(
         if (s.startsWith("gcp")) return "gcp";
         return null;
       };
-      const itemProviders = itemsToImport.map((it) => deriveProvider(it?.source));
+      const itemProviders = itemsToImport.map(deriveProvider);
+      if (itemsToImport.some((item, i) => !itemProviders[i] &&
+          String(item?.location || "").trim().startsWith("vault:") && vaultKvNeedsIdentity(item))) {
+        return res.status(409).json({ error: vaultIdentityRequired });
+      }
       const resolvers = new Array(itemsToImport.length).fill(null);
       const providersPresent = [...new Set(itemProviders.filter(Boolean))];
       for (const provider of providersPresent) {
@@ -2433,10 +2484,12 @@ router.post(
         itemsToImport.forEach((it, idx) => {
           if (itemProviders[idx] !== provider) return;
           indices.push(idx);
+          const location = String(it?.location || "").trim();
+          const sourceKind = it?.sourceKind || it?.source || provider;
           pairs.push({
-            sourceKind: it?.sourceKind || it?.source || provider,
+            sourceKind: sourceKind === "vault" ? "vault-kv" : sourceKind,
             sourceObjectId:
-              it?.sourceObjectId || String(it?.location || "").trim(),
+              it?.sourceObjectId || (provider === "vault" ? location.replace(/^vault:/, "") : location),
           });
         });
         try {
@@ -2452,14 +2505,21 @@ router.post(
             provider,
             pairs,
           });
-          if (provider === "vault" &&
-              !vaultImportBindingsAreValid(scan, indices.map((i) => itemsToImport[i]), resolveForItem)) {
-            return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
+          if (provider === "vault") {
+            const vaultItems = indices.map((i) => itemsToImport[i]);
+            if (scan?.vault_kv_rescan_required || !vaultImportBindingsAreValid(scan, vaultItems, resolveForItem)) {
+              const error = scan?.vault_kv_rescan_required || vaultItems.some(vaultKvNeedsIdentity)
+                ? vaultIdentityRequired : "Vault metadata items require a matching completed scan";
+              return res.status(409).json({ error });
+            }
           }
           indices.forEach((originalIdx, i) => {
             resolvers[originalIdx] = resolveForItem(i);
           });
         } catch (bindErr) {
+          if (provider === "vault" && indices.some((i) => vaultKvNeedsIdentity(itemsToImport[i]))) {
+            return res.status(409).json({ error: vaultIdentityRequired });
+          }
           if (provider === "vault" && indices.some((i) => isVaultKvMetadataDeadline(itemsToImport[i]?.kvDeadline))) {
             return res.status(409).json({ error: "Vault metadata items require a matching completed scan" });
           }

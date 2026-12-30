@@ -484,7 +484,7 @@ const ImportAWSForm = React.forwardRef(function ImportAWSForm(
         )}
       </Box>
       <HStack spacing={3} align='flex-end' flexWrap='wrap'>
-        <Box minW='220px'>
+        <Box minW={{ base: 'full', sm: '220px' }}>
           <Text fontSize='sm' mb={1}>
             Access Key ID
           </Text>
@@ -494,7 +494,7 @@ const ImportAWSForm = React.forwardRef(function ImportAWSForm(
             onChange={e => setAwsAccessKeyId(e.target.value)}
           />
         </Box>
-        <Box minW='280px'>
+        <Box minW={{ base: 'full', sm: '280px' }}>
           <Text fontSize='sm' mb={1}>
             Secret Access Key
           </Text>

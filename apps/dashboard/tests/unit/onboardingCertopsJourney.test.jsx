@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { vaultOutcome } from '../../src/components/onboarding/certopsFinalSteps.jsx';
 import { executionStage } from '../../src/components/onboarding/certopsExecutionStep.jsx';
 import { describeAgent } from '../../src/components/onboarding/certopsAgentStep.jsx';
-import { planJourney } from '../../src/components/onboarding/journeyPlanner.js';
+import {
+  isStepSatisfied,
+  planJourney,
+} from '../../src/components/onboarding/journeyPlanner.js';
 import {
   installerOptionsFor,
   installerOptionsKey,
@@ -350,15 +353,15 @@ describe('CertOps journey', () => {
       },
     });
     const run = status =>
-      planJourney({
-        intent: { goal: 'certops_automate' },
+      isStepSatisfied('certops_execution', {
+        goal: 'certops_automate',
+        objective: 'automate',
         progress,
-        capabilities: caps,
         reality: reality(status),
-      }).steps.find(s => s.id === 'certops_execution').status;
-    expect(run('dry_run_complete')).toBe('done');
-    expect(run('succeeded')).not.toBe('done');
-    expect(run(null)).not.toBe('done');
+      });
+    expect(run('dry_run_complete')).toBe(true);
+    expect(run('succeeded')).toBe(false);
+    expect(run(null)).toBe(false);
   });
 
   it('labels the Vault goal a candidate but still plannable', () => {

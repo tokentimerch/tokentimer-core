@@ -1,6 +1,6 @@
 "use strict";
 
-const { getWebhookNames } = require("../alert-eligibility");
+const { computeDaysLeft, getWebhookNames } = require("../alert-eligibility");
 const { canDeliverToRecipient, normalizeDestination } = require("./index");
 
 const TEMPORARY_VERIFICATION_CODE = "RECIPIENT_VERIFICATION_UNAVAILABLE";
@@ -10,10 +10,12 @@ const TEMPORARY_VERIFICATION_CODE = "RECIPIENT_VERIFICATION_UNAVAILABLE";
  * the environment or in System Settings. Mirrors sendWhatsApp in the worker,
  * which does not contact Twilio in tests and in dry-run mode.
  */
-async function whatsAppConfigured(client, env = process.env) {
+async function whatsAppConfigured(client, env = process.env, template = null) {
   if (env.NODE_ENV === "test" || env.WHATSAPP_DRY_RUN === "true") return true;
   const envAuth = Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN);
-  if (envAuth && env.TWILIO_WHATSAPP_FROM) return true;
+  const hasTemplate = !template ||
+    Boolean(env[`TWILIO_WHATSAPP_ALERT_CONTENT_SID_${template.toUpperCase()}`]?.trim());
+  if (envAuth && env.TWILIO_WHATSAPP_FROM && hasTemplate) return true;
   // A deployment without System Settings only uses the environment. Checked
   // first, because a failed query would abort the caller's transaction.
   const table = await client.query(
@@ -23,13 +25,22 @@ async function whatsAppConfigured(client, env = process.env) {
   const { rows } = await client.query(
     `SELECT COALESCE(twilio_account_sid, '') <> ''
               AND COALESCE(twilio_auth_token_encrypted, '') <> '' AS auth,
-            COALESCE(twilio_whatsapp_from, '') <> '' AS sender
+            COALESCE(twilio_whatsapp_from, '') <> '' AS sender,
+            COALESCE(TRIM(twilio_whatsapp_alert_content_sid_expires), '') <> '' AS expires,
+            COALESCE(TRIM(twilio_whatsapp_alert_content_sid_expired), '') <> '' AS expired
        FROM system_settings WHERE id = 1`,
   );
   return (
     (envAuth || rows[0]?.auth === true) &&
-    (Boolean(env.TWILIO_WHATSAPP_FROM) || rows[0]?.sender === true)
+    (Boolean(env.TWILIO_WHATSAPP_FROM) || rows[0]?.sender === true) &&
+    (hasTemplate || rows[0]?.[template] === true)
   );
+}
+
+// Match the template selected at delivery, including the day of expiry.
+function expiryTemplate(expiration, referenceDate) {
+  const days = computeDaysLeft(expiration, referenceDate);
+  return typeof days === "number" && days <= 0 ? "expired" : "expires";
 }
 
 /**
@@ -54,6 +65,7 @@ async function unreachableContactGroups(
     groupIds,
     email: emailUsable = true,
     whatsapp = true,
+    whatsappTemplate = null,
   },
 ) {
   const wanted = Array.isArray(groupIds) ? new Set(groupIds.map(String)) : null;
@@ -123,7 +135,7 @@ async function unreachableContactGroups(
     const emails = withAddress(group.email_contact_ids, "email");
     const phones = withAddress(group.whatsapp_contact_ids, "whatsapp");
     if (phones.length > 0 && whatsappUsable === null) {
-      whatsappUsable = whatsapp && (await whatsAppConfigured(client));
+      whatsappUsable = whatsapp && (await whatsAppConfigured(client, process.env, whatsappTemplate));
     }
     const destinations = [
       ...(emailUsable ? emails.map((id) => [id, "email"]) : []),
@@ -139,6 +151,7 @@ async function unreachableContactGroups(
     if (reachable) continue;
     let reason = "no_recipient";
     if (destinations.length > 0) reason = "recipients_not_confirmed";
+    else if (whatsapp && phones.length > 0) reason = "whatsapp_unavailable";
     else if (emails.length > 0) reason = "email_disabled";
     else if (phones.length > 0) reason = "whatsapp_unavailable";
     unreachable.set(String(group.id), reason);
@@ -152,7 +165,7 @@ async function unreachableContactGroups(
  */
 async function unreachableGroupsForAsset(
   client,
-  { workspaceId, settings, assignedIds, whatsapp },
+  { workspaceId, settings, assignedIds, whatsapp, whatsappTemplate },
 ) {
   if (!Array.isArray(assignedIds) || assignedIds.length === 0) return new Map();
   return unreachableContactGroups(client, {
@@ -162,10 +175,12 @@ async function unreachableGroupsForAsset(
     groupIds: [...assignedIds, settings?.default_contact_group_id],
     email: settings?.email_alerts_enabled !== false,
     whatsapp,
+    whatsappTemplate,
   });
 }
 
 module.exports = {
+  expiryTemplate,
   unreachableContactGroups,
   unreachableGroupsForAsset,
   whatsAppConfigured,

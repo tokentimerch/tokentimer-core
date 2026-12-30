@@ -21,12 +21,12 @@ For a token-based scan, send these JSON fields. Use provider credentials with re
 
 | Provider | Fields |
 | --- | --- |
-| `aws` | `accessKeyId`, `secretAccessKey` and `sessionToken` for temporary credentials |
+| `aws` | `accessKeyId`, `secretAccessKey` and, for temporary credentials, `sessionToken`. Set `region` (default `us-east-1`) or use `"scanMode":"all-regions"`. |
 | `azure` | `vaultUrl` and `token` |
 | `azure-ad` | `token` |
-| `gcp` | `projectId` and `accessToken` |
+| `gcp` | `projectId` and `accessToken`. Set `include.certificates` to `true` to scan certificates. |
 | `github` or `gitlab` | `baseUrl` and `token` |
-| `vault` | `address`, `token` and an optional `mounts` array |
+| `vault` | `address`, `token` and optional `mounts`. Match the case and trailing slash, as in `["Ops/"]`. Before importing, check that `summary` lists exactly the requested mounts. Older servers can also return names that differ only in case. |
 
 For GitHub, add `"include":{"tokens":false}` to the scan body before applying the completeness check below. GitHub cannot list personal access tokens, so its default summary includes an informational entry.
 
@@ -60,7 +60,7 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
     printf '%s\n' 'GitLab scan incomplete or missing scan ID. Nothing imported. Check permissions and item limits.' >&2
     jq -r '.summary[]? | select(.complete != true) |
       (if (.sourceKind | IN("gitlab-project-token","gitlab-group-token","gitlab-pat","gitlab-deploy-token","gitlab-trigger-token","gitlab-ssh-key"))
-       then .sourceKind else "unknown scope" end) + (if .truncated == true then " (truncated)" else " (incomplete)" end)' "$work/scan.json" >&2
+       then .sourceKind else "unknown scope" end) + (if .truncated == true and (.error | not) then " (truncated)" else " (incomplete)" end)' "$work/scan.json" >&2
     exit 1
   fi
   jq '.items[] | {name, location}' "$work/scan.json"
@@ -76,10 +76,12 @@ In Bash, load `TOKENTIMER_AUTOMATION_TOKEN` and a separate `GITLAB_SCAN_TOKEN` f
 
 ## If the run fails
 
-- HTTP `401`: Check that the automation token is valid and sent without cookies. For scan failures also verify the provider credential.
-- HTTP `403`: Check the token scope, workspace and scan provenance. A provider permission failure also requires checking the provider credential. Do not retry cleanup by changing the selected items.
+- For `400 INTEGRATION_HOST_ALLOWLIST_DENIED`, ask your administrator to compare the host in the scan URL with the list named in `setting`.
+- For `400 INTEGRATION_PRIVATE_ADDRESS_BLOCKED`, review [integration base URLs](CONFIGURATION.md#integration-base-urls) with your administrator.
+- For `401`, check the automation token and the provider credential.
+- For `403 EBADCSRFTOKEN`, send the `ttauto_` token without cookies. For other `403` responses, check scope, workspace, scan provenance and provider permissions. Keep the cleanup selection unchanged.
 - HTTP `429`: Check both TokenTimer and provider rate limits. Honor `Retry-After` when present.
-- Import item errors: Some records may already be saved. Review the failed items in the private preview and check **Tokens** before retrying.
+- Import item errors: Some records may already be saved. Review the failed items in the private preview or find the import summary (`TOKENS_IMPORTED`) in **Audit**. Check **Tokens** before retrying.
 
 Cleanup is optional, destructive, and not needed to import inventory. It requires `import` and `cleanup`, `cleanup.enabled: true` and `cleanup.provider` in the import body, and the top-level `scan_id` from a fresh, eligible persisted scan. See [Cleanup and removal](AUTO_SYNC.md#cleanup-and-removal) before enabling it.
 

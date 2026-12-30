@@ -883,6 +883,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               />
               <HStack spacing={3} align='center' flexWrap='wrap'>
                 <Input
+                  aria-label='Workspace name'
                   placeholder='Workspace name'
                   value={newWorkspaceName}
                   onChange={e => setNewWorkspaceName(e.target.value)}
@@ -1183,7 +1184,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       </DashboardActionButton>
                     )}
                   {isAdmin && (
-                    <Button
+                    <DashboardActionButton
                       colorScheme='red'
                       variant='outline'
                       isLoading={deleting}
@@ -1193,11 +1194,11 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       }}
                     >
                       Delete workspace
-                    </Button>
+                    </DashboardActionButton>
                   )}
                   {/* Transfer Tokens button: admin only */}
                   {currentWorkspace.role === 'admin' && (
-                    <Button
+                    <DashboardActionButton
                       colorScheme='blue'
                       onClick={async () => {
                         // Load tokens for current "from" workspace
@@ -1228,18 +1229,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       }}
                     >
                       Transfer tokens
-                    </Button>
+                    </DashboardActionButton>
                   )}
                 </HStack>
               )}
-
-              <Text fontSize='sm' color={muted} mb={3}>
-                Workspace roles are viewer or manager. System admins manage the
-                whole installation (System Settings) and automatically become
-                Manager of every workspace. When you remove that role below, the
-                person loses the automatic access given since version 0.24.0.
-                Older access may stay. People they invited keep theirs.
-              </Text>
 
               {remainingAccess.map((access, index) => (
                 <RemainingAccessAlert
@@ -1268,6 +1261,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               {!manualInvitesDisabled && (
                 <HStack spacing={3} mb={4} flexWrap='wrap' w='full'>
                   <Input
+                    aria-label='Invite by email'
                     placeholder='Invite by email'
                     value={inviteEmail}
                     onChange={e => setInviteEmail(e.target.value)}
@@ -1276,6 +1270,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     minW='200px'
                   />
                   <Select
+                    aria-label='Invitation role'
                     value={inviteRole}
                     onChange={e => setInviteRole(e.target.value)}
                     maxW={{ base: '100%', sm: '220px' }}
@@ -1626,8 +1621,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               Move selected assets from one workspace to another.
             </DashboardModalDescription>
           </AlertDialogHeader>
-          <AlertDialogBody {...bodyProps} flex='1' minH={0} overflow='hidden'>
-            <VStack align='stretch' spacing={4} h='100%' minH={0}>
+          <AlertDialogBody {...bodyProps} flex='1' minH={0} overflowY='auto'>
+            <VStack align='stretch' spacing={4} minH='100%'>
               <HStack
                 align='flex-end'
                 flexWrap={{ base: 'wrap', md: 'nowrap' }}
@@ -1638,6 +1633,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     From workspace
                   </Text>
                   <Select
+                    aria-label='From workspace'
                     value={transferState.fromId}
                     onChange={async e => {
                       const fromId = e.target.value;
@@ -1675,6 +1671,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     To workspace
                   </Text>
                   <Select
+                    aria-label='To workspace'
                     value={transferState.toId}
                     onChange={e =>
                       setTransferState(prev => ({
@@ -1700,6 +1697,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 spacing={3}
               >
                 <Input
+                  aria-label='Search by name'
                   placeholder='Search by name'
                   value={transferState.search}
                   onChange={e =>
@@ -1712,6 +1710,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   minW={{ base: '100%', lg: '260px' }}
                 />
                 <Select
+                  aria-label='Filter by category'
                   placeholder='Filter by category'
                   onChange={e =>
                     setTransferState(prev => ({
@@ -1733,6 +1732,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   ))}
                 </Select>
                 <Select
+                  aria-label='Filter by section'
                   placeholder='Filter by section'
                   onChange={e =>
                     setTransferState(prev => ({
@@ -1757,7 +1757,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
 
               <Box
                 {...fieldProps}
-                borderRadius='0'
+                borderRadius='md'
+                role='region'
+                aria-label='Transferable assets'
+                tabIndex={0}
                 maxH={{ base: '320px', md: '420px' }}
                 overflowX='auto'
                 overflowY='auto'
@@ -1768,6 +1771,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       <Th width='40px'>
                         <Checkbox
                           colorScheme='blue'
+                          aria-label='Select all filtered assets'
                           isChecked={(() => {
                             const filtered = (
                               transferState.tokens || []
@@ -1886,6 +1890,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                           <Td>
                             <Checkbox
                               colorScheme='blue'
+                              aria-label={'Select ' + t.name}
                               isChecked={transferState.selected.has(t.id)}
                               onChange={e => {
                                 const { checked } = e.target;
@@ -1898,7 +1903,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               }}
                             />
                           </Td>
-                          <Td>
+                          <Td overflowWrap='anywhere' minW='10rem'>
                             {t.name}
                             {transferState.expiryIds?.has(Number(t.id)) && (
                               <Text fontSize='sm' fontWeight='semibold'>

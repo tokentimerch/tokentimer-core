@@ -140,7 +140,7 @@ describe('closing card after an import', () => {
       ).toBeInTheDocument();
       expect(
         screen.getByRole('link', { name: 'Alert Preferences' })
-      ).toHaveAttribute('href', '/alert-preferences');
+      ).toHaveAttribute('href', '/workspace-preferences');
       expect(
         screen.getByRole('link', { name: 'Open the asset inventory' })
       ).toHaveAttribute('href', '/dashboard');

@@ -72,6 +72,7 @@ services:
       - API_URL=http://localhost:4000
       # CertOps rollout flag (env > DB > default). Enabled by default.
       - CERTOPS_ENABLED=${CERTOPS_ENABLED:-true}
+      - CERTOPS_RENEWAL_PER_CA_CAP=${CERTOPS_RENEWAL_PER_CA_CAP:-5}
       - CERTOPS_MATERIAL_CLEANUP_ENABLED=${CERTOPS_MATERIAL_CLEANUP_ENABLED:-false}
       - CERTOPS_DISABLE_JOB_APPROVALS=${CERTOPS_DISABLE_JOB_APPROVALS:-false}
       # AES-256-GCM wrap keys required by CertOps job-signing and agent
@@ -162,6 +163,9 @@ services:
       - TWILIO_WEBHOOK_RATE_LIMIT_WINDOW_MS=${TWILIO_WEBHOOK_RATE_LIMIT_WINDOW_MS:-}
       - TWILIO_WEBHOOK_RATE_LIMIT_MAX=${TWILIO_WEBHOOK_RATE_LIMIT_MAX:-}
       - WHATSAPP_DRY_RUN=${WHATSAPP_DRY_RUN:-}
+      - AUTO_SYNC_MAX_ITEMS=${AUTO_SYNC_MAX_ITEMS:-}
+      - AUTO_SYNC_CRITICAL_THRESHOLD=${AUTO_SYNC_CRITICAL_THRESHOLD:-}
+      - OP_NOTIFICATION_EMAIL_DAILY_CAP=${OP_NOTIFICATION_EMAIL_DAILY_CAP:-}
       # Metrics / diagnostics
       - ENABLE_METRICS=${ENABLE_METRICS:-false}
       # Optional System Settings override; leave empty to use saved settings.
@@ -183,6 +187,7 @@ services:
       - tokentimer-network
     volumes:
       - ../../apps/api:/app/apps/api
+      - ../../apps/worker/src:/app/apps/worker/src:ro
       - ../../packages/contracts/openapi:/contracts/openapi:ro
       # Everything apps/api requires by relative path from packages/contracts
       # (CertOps agent-protocol schema, canonical-json signing module, etc)
@@ -270,6 +275,7 @@ services:
       - TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN=${TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN:-}
       - TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED=${TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED:-}
       - TWILIO_WHATSAPP_WEEKLY_DIGEST_CONTENT_SID=${TWILIO_WHATSAPP_WEEKLY_DIGEST_CONTENT_SID:-}
+      - WHATSAPP_DRY_RUN=${WHATSAPP_DRY_RUN:-}
       - "WORKER_DISCOVERY_CRON=${WORKER_DISCOVERY_CRON:-*/5 * * * *}"
       - WORKER_DISCOVERY_INTERVAL_MS=${WORKER_DISCOVERY_INTERVAL_MS:-}
       - WORKER_RUN_ON_START=${WORKER_RUN_ON_START:-false}
@@ -581,6 +587,7 @@ services:
       # CertOps rollout flag (env > DB > default). Enabled by default; must
       # match api service.
       - CERTOPS_ENABLED=${CERTOPS_ENABLED:-true}
+      - CERTOPS_RENEWAL_PER_CA_CAP=${CERTOPS_RENEWAL_PER_CA_CAP:-5}
       - CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED=${CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_ENABLED:-true}
       - CERTOPS_DISABLE_JOB_APPROVALS=${CERTOPS_DISABLE_JOB_APPROVALS:-false}
       - CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_TIMEOUT_MS=${CERTOPS_SWEEP_DISTRIBUTION_SCHEDULER_TIMEOUT_MS:-120000}

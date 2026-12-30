@@ -23,8 +23,10 @@ const {
   countActiveManagedCertificatesWithClient,
   countQuotaConsumingNewFingerprints,
   upsertManagedCertificateByMonitorSource,
+  ensureManagedCertificateToken,
   listManagedCertificates,
 } = require("../../apps/api/services/certops/inventory");
+const { _test: discovery } = require("../../apps/api/services/certops/agentObservations");
 
 const A = "a".repeat(64),
   B = "b".repeat(64),
@@ -2081,10 +2083,11 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       source: "agent_issuance", sourceRef: ref, status: "active",
       tokenId: tid, notAfter: "2026-10-20",
     });
-    await upsertManagedCertificateByMonitorSource(db,
+    const scanned = await upsertManagedCertificateByMonitorSource(db,
       { fingerprintSha256: A, commonName: "app.example", notAfter: "2026-10-20" },
       { workspaceId: ws, source: "agent_issuance", sourceRef: ref,
         reuseCertificateId: mc.id, tokenId: tid, status: "discovered", observedAt: new Date() }, 0);
+    assert.equal(scanned.status, "active", "a scan keeps an issued certificate active");
     const refresh = require("./helpers/authenticated-agent-dispatch")._test.refreshRenewedCertificateEvidence;
     for (const [fingerprint, expiry] of [[B, "2027-01-12"], [C, "2027-04-12"]]) {
       const renewed = await job(ws, mc, "claimed");
@@ -2516,6 +2519,26 @@ describe("CertOps identity invariants on PostgreSQL", function () {
       [ws],
     );
     await assert.rejects(job(ws, mc, "claimed"), { code: "55000" });
+  });
+  it("rejects a result if PostgreSQL rolls back a transaction after a handled statement error", async () => {
+    const ws = await workspace();
+    const dm = await endpoint(ws);
+    const claim = randomUUID();
+    await db.query("UPDATE domain_monitors SET check_claim_id=$2 WHERE id=$1", [
+      dm.id,
+      claim,
+    ]);
+    await clients(async (client) => {
+      await assert.rejects(
+        worker.withOwnedEndpointResult(client, dm, claim, async () => {
+          // An inner helper may handle the exception but the transaction is still aborted.
+          await assert.rejects(client.query("SELECT 1 / 0"), { code: "22012" });
+          return "saved";
+        }),
+        /Endpoint result transaction rolled back/,
+      );
+      assert.equal((await client.query("SELECT 1 AS ok")).rows[0].ok, 1);
+    });
   });
   it("unchanged endpoint captures remain independent of a held quota lock", async () => {
     const ws = await workspace(),
@@ -3761,6 +3784,55 @@ describe("CertOps identity invariants on PostgreSQL", function () {
     await matches("BB-BB-BB", [B], { unmanaged: false, limit: 1 });
     await matches("01:23:AB:CD", [A], { unmanaged: false });
     await matches(B, [], { workspaceId: await workspace() });
+  });
+
+  it("tracks separately issued certificates while keeping their common organization label", async () => {
+    const ws = await workspace();
+    const observed = [[A, "01"], [B, "02"]].map(([fingerprintSha256, serialNumber]) =>
+      discovery.certificateFor({
+        fingerprintSha256,
+        publicCertificate: {
+          subject: "O=Example Devices",
+          issuer: "CN=Fixture Issuer",
+          serialNumber,
+          notAfter: "2030-06-20T00:00:00Z",
+          subjectAltNames: [],
+        },
+      }),
+    );
+    const tokenIds = [];
+    for (const certificate of observed) {
+      const options = { workspaceId: ws, source: "agent_filesystem", sourceRef: randomUUID() };
+      const tokenId = await ensureManagedCertificateToken(db, certificate, options);
+      await upsertManagedCertificateByMonitorSource(db, certificate, { ...options, tokenId }, 0);
+      tokenIds.push(tokenId);
+    }
+    assert.notEqual(tokenIds[0], tokenIds[1]);
+    assert.equal(await ensureManagedCertificateToken(db, observed[0], { workspaceId: ws }), tokenIds[0]);
+    const { rows } = await db.query(
+      "SELECT name, domains, serial_number FROM tokens WHERE workspace_id=$1 ORDER BY serial_number",
+      [ws],
+    );
+    assert.deepEqual(rows, [
+      { name: "Example Devices", domains: [], serial_number: "01" },
+      { name: "Example Devices", domains: [], serial_number: "02" },
+    ]);
+  });
+
+  it("uses the current public name for viewer search and keeps the past label searchable by managers", async () => {
+    const ws = await workspace();
+    await source(ws, A, { name: "Current certificate name" });
+    const current = await identity(ws, A);
+    await db.query(
+      "UPDATE certops_identity_detail_history SET certificate_details = certificate_details || $3::jsonb WHERE workspace_id=$1 AND identity_id=$2",
+      [ws, current.id, JSON.stringify({ commonName: "Earlier inventory label", subjectAltNames: ["archive.example.test"] })],
+    );
+    const matches = (q, canReadTopology = false) =>
+      listCertificateIdentities({ workspaceId: ws, q, canReadTopology, client: db });
+    assert.equal((await matches("current certificate")).items[0].identityId, current.id);
+    assert.equal((await matches("archive.example.test")).items[0].identityId, current.id);
+    assert.equal((await matches("earlier inventory")).pagination.total, 0);
+    assert.equal((await matches("earlier inventory", true)).items[0].identityId, current.id);
   });
 
   it("searches every associated managed certificate's public properties", async () => {

@@ -337,8 +337,11 @@ async function listCertificateIdentities({
       ) OR EXISTS (
         SELECT 1 FROM certops_identity_detail_history history
         WHERE kind = 'identity' AND history.workspace_id = $1 AND history.identity_id = candidates.id
-          AND EXISTS (SELECT 1 FROM jsonb_each_text(history.certificate_details) property
-            WHERE ${propertyMatch})
+          AND EXISTS (
+            SELECT 1 FROM jsonb_each_text(history.certificate_details) property
+            WHERE (${propertyMatch})
+              AND (${canReadTopology === true ? "TRUE" : "property.key <> 'commonName'"})
+          )
       )
     )`;
     const textMatch = restrictedSearch === true ? restrictedTextMatch : fullTextMatch;

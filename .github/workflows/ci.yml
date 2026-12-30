@@ -634,6 +634,7 @@ jobs:
               await client.query('CREATE DATABASE pr329_workspace_delete_ci_test');
               await client.query('CREATE DATABASE issuer_revocation_ci_test');
               await client.query('CREATE DATABASE recipient_delivery_worker_ci_test');
+              await client.query('CREATE DATABASE weekly_digest_claim_ci_test');
               await client.query('CREATE DATABASE pagerduty_ci_issue364_test');
               for (const history of ['78','80','81','82','92','94','legacy79','legacy81']) {
                 await client.query(`CREATE DATABASE pd_${history}_migration_issue364_test`);
@@ -704,13 +705,21 @@ jobs:
           DELIVERY_WORKER_DB_USER: ${{ env.DB_USER }}
           DELIVERY_WORKER_DB_PASSWORD: ${{ env.DB_PASSWORD }}
         run: node --test --test-force-exit tests/postgres/delivery-worker-ledger.test.js
+      - name: Verify weekly digest recipient claims and retries
+        env:
+          RV_TEST_DB_HOST: ${{ env.DB_HOST }}
+          RV_TEST_DB_PORT: ${{ env.DB_PORT }}
+          RV_TEST_DB_NAME: weekly_digest_claim_ci_test
+          RV_TEST_DB_USER: ${{ env.DB_USER }}
+          RV_TEST_DB_PASSWORD: ${{ env.DB_PASSWORD }}
+        run: node --test --test-force-exit tests/postgres/weekly-digest-claim.test.js
       - name: Prove lifecycle policy, concurrent verification, incident and retention fences
         env:
           DB_NAME: distribution_lifecycle_c1_test
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js tests/postgres/store-only-distribution.test.cjs
+          node --test --test-force-exit --test-concurrency=1 tests/postgres/distribution-lifecycle.test.js tests/postgres/distribution-cleanup.test.js tests/postgres/distribution-staging.test.js tests/postgres/material-reconciliation.test.js tests/postgres/store-only-distribution.test.cjs tests/postgres/distribution-pagerduty.test.js tests/postgres/distribution-pagerduty-settlement.test.cjs
       - name: Prove real Vault cleanup completion and receipt retry through HTTP
         run: node scripts/run-cleanup-completion-acceptance.cjs
       - name: Prove separate OpenBao cleanup identity and real provider completion
@@ -1735,6 +1744,45 @@ jobs:
             grype-results-worker.sarif
             grype-results-k8s-controller.sarif
           if-no-files-found: ignore
+
+  acme_http01:
+    name: ACME HTTP-01 on an installed Linux agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.28.8"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check issuance, renewal and failures against a test CA
+        run: node tests/e2e/http01-webroot/run.js
+      - name: Install Certbot
+        run: |
+          sudo python3 -m venv /opt/certbot
+          sudo /opt/certbot/bin/pip install certbot==4.2.0
+      - name: Start the application
+        run: docker compose -f deploy/compose/docker-compose.test.yml up --detach --build --wait api
+      - name: Check the installed service through the API
+        env:
+          NODE_ENV: test
+          CERTOPS_ENABLED: "true"
+          CERTOPS_CSR_DISPOSABLE_STACK: "1"
+          CERTOPS_SIGNING_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          CERTOPS_REGISTRATION_ENCRYPTION_KEY: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+        run: sudo --preserve-env env "PATH=$PATH" node --test tests/e2e/http01-webroot/installed-agent.js
+      - name: Show service logs
+        if: failure()
+        run: |
+          sudo journalctl --unit tokentimer-agent.service --no-pager --lines 200
+          docker compose -f deploy/compose/docker-compose.test.yml logs --no-color --tail 60 api
+      - name: Stop the application
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.test.yml down --volumes --remove-orphans
 
   # The package built here is unsigned. These jobs test it and never qualify a release.
   windows_bundle_build:

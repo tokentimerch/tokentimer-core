@@ -10,7 +10,7 @@ Prepare a Vault or OpenBao KV v2 mount or an Azure Key Vault Secrets vault reach
 
 Open the [setup guide](setup-guide.md) and choose **Share one certificate across servers**, then **Linux server** or **Windows Server** for the destination. Select existing agents where appropriate. Preserve their identity, allowlists and local custody state.
 
-Complete **Turn on execution safely → Send a test job** for the issuing agent before **Configure material store**. Use the inline **Send a test job** control for each consumer as well, with `execution.enabled: true` and `execution.dryRun: true`. The guide shows the returned status, evidence and read-only Agent output. This checks dispatch/reporting, not later publication or deployment permissions. Do it before queuing real work: enabling polling with local dry-run protection can claim and block a queued real publication.
+Complete **Turn on execution safely → Send a test job** for the issuing agent before **Configure material store**. Use the inline **Send a test job** control for each Linux consumer as well, with `execution.enabled: true` and `execution.dryRun: true`. The guide shows the returned status, evidence and read-only Agent output. This checks dispatch/reporting, not later publication or deployment permissions. Do it before queuing real work: enabling polling with local dry-run protection can claim and block a queued real publication.
 
 ## Allocate the group and configure hosts
 
@@ -27,6 +27,8 @@ Keep store credentials, private bundles and filesystem destinations on the hosts
 Choose before assigning consumers. Existing assignments retain their policy; changing that policy requires a new reviewed assignment and matching local configuration. The provider step proves publication; the consumer step proves installation or listener verification. Service-specific instructions appear only when needed.
 
 Use version metadata for status checks. Vault and OpenBao expose numeric KV v2 revisions. Azure Key Vault Secrets uses an opaque secret version. The raw certificate bundle contains private key material.
+
+If an RSA installation fails with `material_bundle_invalid`, compare the allowed names and key type in the agent settings with the published certificate. If they differ, copy the settings again from the guide and keep your local paths and credentials.
 
 ## Publish, assign and roll out
 

@@ -97,10 +97,35 @@ function encodeVaultMetadataPath(path) {
   }).join("/");
 }
 
+// A location such as vault:secret/app#edge can be a literal key or a
+// certificate field. Never fall back to name and location in this case.
+function vaultKvNeedsIdentity(item) {
+  if (item?.sourceKind === "vault-pki" || item?.source === "vault-pki") return false;
+  return /#|%23/.test(item?.sourceObjectId) || /#|%23/.test(item?.location) ||
+    /#/.test(item?.mount) || /#/.test(item?.path);
+}
+
+function vaultKvMetadataLocation(payload) {
+  // Metadata IDs never have a field suffix. Use the scan's raw path for
+  // operator filters and matching unlinked entries, never a submitted URL.
+  const { mount, path } = payload.source_dimensions || {};
+  return "vault:" + (mount && path ? mount + path : payload.source_object_id);
+}
+
 function vaultImportBindingsAreValid(scan, items, bindings) {
   const metadataScan = scan?.cleanup_scope?.subScopes?.some((scope) => scope.kvMetadataOnly === true);
   return items.every((item, index) => {
     const binding = bindings(index);
+    if (vaultKvNeedsIdentity(item)) {
+      const dimensions = binding?.source_dimensions;
+      if (!scan?.completed_at || !item?.sourceObjectId || binding?.source_kind !== "vault-kv" ||
+          binding.source_object_id !== item.sourceObjectId ||
+          (item.mount != null && item.mount !== dimensions?.mount) ||
+          (item.path != null && item.path !== dimensions?.path) ||
+          (dimensions?.kvField != null && item.secret_key != null && item.secret_key !== dimensions.kvField)) {
+        return false;
+      }
+    }
     if (isVaultKvMetadataDeadline(item?.kvDeadline) || isVaultKvMetadataDeadline(binding?.source_dimensions?.kvDeadline)) {
       return !!scan?.completed_at && isVaultKvMetadataDeadline(binding?.source_dimensions?.kvDeadline);
     }
@@ -119,9 +144,9 @@ function vaultRetainedDeadline(rotationDeadline, existing) {
   };
 }
 
-async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
+async function annotateVaultRotationPreview(client, workspaceId, scan, items, { allowUnattributedMatch = true } = {}) {
   const candidates = items.filter(item => item.sourceKind === "vault-kv" &&
-    (item.kvRotation || item.kvDeadline === "needed"));
+    (item.kvRotation || item.kvDeadline === "needed" || vaultKvNeedsIdentity(item)));
   if (!candidates.length) return;
 
   // Use the same identity and legacy fallback as a scan-bound import.
@@ -135,15 +160,19 @@ async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
           AND t.source_kind = 'vault-kv' AND t.source_object_id = i.object_id
         LEFT JOIN LATERAL (
           SELECT category, expiration, source_dimensions FROM tokens
-           WHERE workspace_id = $1 AND source_object_id IS NULL
-             AND name = i.name AND location = i.location LIMIT 1
+           WHERE $7::boolean AND workspace_id = $1 AND source_object_id IS NULL
+             AND name = i.name AND location = i.location ORDER BY id LIMIT 1
         ) legacy ON t.id IS NULL
        WHERE t.id IS NOT NULL OR legacy.category IS NOT NULL`,
     [workspaceId, scan.instance, scan.ownerKey, candidates.map(item => item.sourceObjectId),
-      candidates.map(item => item.name), candidates.map(item => item.location)],
+      candidates.map(item => item.name), candidates.map(item => vaultKvNeedsIdentity(item) ? null : item.location), allowUnattributedMatch],
   );
   const existingByObject = new Map(rows.map(row => [row.object_id, row]));
   for (const item of candidates) {
+    // The duplicate hint cannot be inferred from the display location when
+    // both a literal key and a certificate field share that location.
+    if (vaultKvNeedsIdentity(item)) item.alreadyTracked = existingByObject.has(item.sourceObjectId);
+    if (!item.kvRotation && item.kvDeadline !== "needed") continue;
     const retained = vaultRetainedDeadline(item.kvRotation?.deadline, existingByObject.get(item.sourceObjectId));
     if (retained) item.kvRetainedDeadline = retained;
   }
@@ -152,6 +181,11 @@ async function annotateVaultRotationPreview(client, workspaceId, scan, items) {
 function vaultManualDateOverridesContent(existing) {
   return existing?.category !== "cert" && existing?.source_dimensions?.kvDeadline === "manual" &&
     existing.source_dimensions.kvManualFromContent !== true;
+}
+
+function isOlderObservation(payload, existing) {
+  return existing?.source_observed_at && payload.source_observed_at &&
+    new Date(payload.source_observed_at) < new Date(existing.source_observed_at);
 }
 
 function applyVaultKvImportDeadline(payload, existing) {
@@ -169,7 +203,7 @@ function applyVaultKvImportDeadline(payload, existing) {
     else delete dimensions.kvRotation;
   };
   if (metadataOnly) {
-    payload.location = "vault:" + payload.source_object_id;
+    payload.location = vaultKvMetadataLocation(payload);
     payload.category = existing?.category || "key_secret";
     payload.type = existing?.type || "secret";
     payload.notes = existing?.notes ?? null;
@@ -177,11 +211,7 @@ function applyVaultKvImportDeadline(payload, existing) {
 
   // The existing inventory row is locked by the import. Keep its deadline and
   // provenance when an older scan is submitted after a newer observation.
-  if (existing?.source_observed_at &&
-      payload.source_observed_at &&
-      existing.category !== "cert" &&
-      payload.category !== "cert" &&
-      new Date(payload.source_observed_at) < new Date(existing.source_observed_at)) {
+  if (isOlderObservation(payload, existing)) {
     delete payload.expiration;
     payload.source_dimensions = existing.source_dimensions;
     return;
@@ -220,6 +250,11 @@ async function assertVaultKvImportCompatible(client, workspaceId, payload, exist
   if (payload.category === "cert" && vaultManualDateOverridesContent(existing)) {
     throw new Error("A manually dated secret already tracks this Vault KV path");
   }
+  // Reject the entire item under the inventory lock. Keeping only the date
+  // would still mix an old subject or serial number with the new certificate.
+  if ((existing?.category === "cert" || payload.category === "cert") && isOlderObservation(payload, existing)) {
+    throw new Error("A newer scan has observed this Vault KV certificate. Scan again before importing.");
+  }
   if (!metadataOnly) return;
   // Multi-certificate paths use one source identity per field.
   const certificate = await client.query(
@@ -241,6 +276,8 @@ module.exports = {
   vaultKvDeadlineDimensions,
   vaultRetainedDeadline,
   annotateVaultRotationPreview,
+  vaultKvNeedsIdentity,
+  vaultKvMetadataLocation,
   vaultImportBindingsAreValid,
   applyVaultKvImportDeadline,
   assertVaultKvImportCompatible,

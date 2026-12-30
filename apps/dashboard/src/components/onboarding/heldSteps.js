@@ -87,7 +87,9 @@ export function observedDoneStep(shown, { key, plan, session }) {
   if (!shown?.id || shown.key !== key || !plan) return null;
   if (plan.currentStepId === shown.id) return null;
   const step = plan.steps.find(s => s.id === shown.id);
-  if (step?.status !== 'done') return null;
+  // Satisfied also counts: an agent that drops out for a moment reopens an
+  // earlier step, and the result on screen must still be readable.
+  if (step?.status !== 'done' && !step?.satisfied) return null;
   return finishesByItself(shown.id, {
     goal: session?.intent?.goal,
     progress: session?.progress,

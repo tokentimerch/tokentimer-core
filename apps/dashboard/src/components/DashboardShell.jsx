@@ -118,7 +118,7 @@ function notificationActionHint(notification) {
     notification.id === 'alerts-disabled' ||
     notification.id === 'no-contacts-defined'
   ) {
-    return 'Go to Preferences to update alert settings.';
+    return 'Open Workspace preferences to update alert settings.';
   }
   return 'Open related page';
 }
@@ -599,7 +599,12 @@ export default function DashboardShell({
   };
 
   const renderNotifications = isMobile => (
-    <Menu placement='bottom-end' autoSelect={false} isLazy>
+    <Menu
+      placement='bottom-end'
+      autoSelect={false}
+      isLazy
+      modifiers={[{ name: 'preventOverflow', options: { padding: 8 } }]}
+    >
       <Box position='relative'>
         {showNotificationIndicator && (
           <Box
@@ -630,7 +635,14 @@ export default function DashboardShell({
         />
       </Box>
       <Portal>
-        <MenuList {...menuListProps} minW='280px' maxW='min(420px, 100vw)'>
+        <MenuList
+          {...menuListProps}
+          minW='min(280px, calc(100dvw - 16px))'
+          maxW='min(420px, calc(100dvw - 16px))'
+          maxH='min(480px, calc(100dvh - 80px))'
+          overflowY='auto'
+          overscrollBehaviorY='contain'
+        >
           {dashboardNotifications.length === 0 ? (
             <Box px={3} py={2}>
               <Text fontSize='sm' color={mutedTextColor}>
@@ -641,23 +653,22 @@ export default function DashboardShell({
             <>
               {typeof onMarkAllNotificationsRead === 'function' &&
                 hasUnreadPersistedNotifications && (
-                  <Box
+                  <MenuItem
+                    {...userMenuItemStyles}
                     px={3}
                     py={1.5}
                     borderBottom='1px solid'
                     borderColor={borderColor}
+                    onClick={onMarkAllNotificationsRead}
                   >
                     <Text
-                      as='button'
                       fontSize='xs'
                       fontWeight='medium'
                       color={mutedTextColor}
-                      onClick={onMarkAllNotificationsRead}
-                      _hover={{ textDecoration: 'underline' }}
                     >
                       Mark all as read
                     </Text>
-                  </Box>
+                  </MenuItem>
                 )}
               {dashboardNotifications.map(notification => {
                 const isClickable = Boolean(notification?.href);
@@ -686,11 +697,12 @@ export default function DashboardShell({
                           flexShrink={0}
                         />
                       )}
-                      <VStack align='start' spacing={0} flex='1'>
+                      <VStack align='start' spacing={0} flex='1' minW={0}>
                         <Text
                           color={textColor}
                           fontSize='sm'
                           fontWeight={isUnread ? 'semibold' : 'medium'}
+                          overflowWrap='anywhere'
                         >
                           {notification.text}
                         </Text>
@@ -701,6 +713,7 @@ export default function DashboardShell({
                               color={mutedTextColor}
                               fontSize='xs'
                               noOfLines={2}
+                              overflowWrap='anywhere'
                             >
                               {notification.message}
                             </Text>
@@ -1121,7 +1134,7 @@ export default function DashboardShell({
           display={{ base: 'flex', lg: 'none' }}
           align='center'
           justify='space-between'
-          gap={3}
+          gap={{ base: 2, sm: 3 }}
           h={DASHBOARD_SHELL_HEADER_HEIGHT}
           px={DASHBOARD_PAGE_GUTTER_X}
           py={2}
@@ -1130,7 +1143,7 @@ export default function DashboardShell({
           borderColor={borderColor}
           backdropFilter='blur(16px)'
         >
-          <Box flex='1' minW={0} pr={2}>
+          <Box flex='1' minW={0} pr={{ base: 0, sm: 2 }}>
             {pageTitle ? (
               <Heading
                 as='h1'
@@ -1139,8 +1152,10 @@ export default function DashboardShell({
                 fontFamily='Archivo, system-ui, sans-serif'
                 fontWeight='bold'
                 letterSpacing='-0.01em'
+                fontSize={{ base: 'sm', sm: 'xl' }}
                 lineHeight='short'
-                noOfLines={1}
+                noOfLines={{ base: 2, sm: 1 }}
+                title={pageTitle}
               >
                 {pageTitle}
               </Heading>
@@ -1156,7 +1171,7 @@ export default function DashboardShell({
                 rightIcon={<ChevronDown size={14} />}
                 h='34px'
                 minW='0'
-                maxW='148px'
+                maxW={{ base: '32vw', sm: '148px' }}
                 px={2}
                 bg={workspaceButtonBg}
                 border='1px solid'

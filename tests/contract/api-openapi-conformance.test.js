@@ -52,6 +52,7 @@ describe("API OpenAPI conformance contract", () => {
     const event = yaml.match(/\n    AuditEvent:\n([\s\S]*?)(?=\n    \w+:|$)/);
     assert.ok(event);
     assert.match(event[1], /actor_user_id:\s+type: integer\s+nullable: true/);
+    assert.match(event[1], /actor_display_name:\s+type: string\s+nullable: true/);
     // Only one branch can accept null, otherwise oneOf rejects it.
     assert.match(
       event[1],
@@ -107,6 +108,35 @@ describe("API OpenAPI conformance contract", () => {
       const job = yaml.slice(start).split(/\n    \w/)[0];
       assert.match(job, /requestedViaAutomationToken:\s+type: boolean/);
       assert.match(job, /isAutomationTokenCreator:\s+type: boolean/);
+    }
+  });
+
+  it("documents the linked automation expiry and the conflicts for each inventory write", () => {
+    const yaml = fs.readFileSync(openApiPath, "utf8");
+    const token = yaml.split("\n    Token:\n")[1]?.split(/\n    \w/)[0];
+    assert.ok(token, "Token schema");
+    assert.match(
+      token,
+      /automation_token_expires_on:\s+type: string\s+format: date\s+readOnly: true/,
+    );
+    for (const operation of ["createToken", "updateTokenById"]) {
+      const block = yaml.split(`operationId: ${operation}\n`)[1]?.split(/\n    \w/)[0];
+      assert.ok(block, operation);
+      const conflict = block.split('        "409":')[1]?.split(/\n        "/)[0];
+      assert.ok(conflict, `${operation} conflict`);
+      assert.match(conflict, /AUTOMATION_TOKEN_EXPIRY_MANAGED/);
+      assert.match(conflict, /VERIFIED_CERTIFICATE_EXPIRY_REQUIRED/);
+      assert.match(
+        conflict,
+        /example:\s+error: This reminder follows the automation token's expiration\. Create a replacement token in Workspaces to change it\.\s+code: AUTOMATION_TOKEN_EXPIRY_MANAGED/,
+      );
+      if (operation === "createToken") {
+        assert.match(conflict, /DUPLICATE_TOKEN/);
+        assert.doesNotMatch(conflict, /CERTOPS_MANAGED_CERTIFICATE_RETIRE_REQUIRED/);
+      } else {
+        assert.match(conflict, /CERTOPS_MANAGED_CERTIFICATE_RETIRE_REQUIRED/);
+        assert.doesNotMatch(conflict, /DUPLICATE_TOKEN/);
+      }
     }
   });
 

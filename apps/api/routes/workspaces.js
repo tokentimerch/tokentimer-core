@@ -105,8 +105,8 @@ router.post(
             const firstName = parts[0] || "Owner";
             const lastName = parts.slice(1).join(" ");
             const ins = await pool.query(
-              `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by)
-               VALUES ($1,$2,$3,NULL,$4,$5) RETURNING id`,
+              `INSERT INTO workspace_contacts (workspace_id, first_name, last_name, phone_e164, details, created_by, automatic_owner_user_id)
+               VALUES ($1,$2,$3,NULL,$4,$5,$5) RETURNING id`,
               [
                 id,
                 String(firstName).trim(),

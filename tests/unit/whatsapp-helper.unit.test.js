@@ -20,6 +20,7 @@ describe("WhatsApp helper unit coverage", () => {
   let axios;
   let loggerModule;
   let sendWhatsApp;
+  let setWhatsAppHttpPostOverride;
   let originalEnv;
   let originalPost;
   let originalInfo;
@@ -50,7 +51,7 @@ describe("WhatsApp helper unit coverage", () => {
     originalDbQuery = dbPool.query;
     dbPool.query = async () => ({ rows: [] });
     // Isolate the module's credential cache from other notifier suites.
-    ({ sendWhatsApp } = await import(
+    ({ sendWhatsApp, setWhatsAppHttpPostOverride } = await import(
       `${pathToFileURL(workerModulePath).href}?test=${require("node:crypto").randomUUID()}`
     ));
     axios.post = async () => {
@@ -103,6 +104,34 @@ describe("WhatsApp helper unit coverage", () => {
       success: false,
       code: "INVALID_RECIPIENT",
     });
+  });
+
+  it("logs the cause of a failed request without its message or recipient", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.TWILIO_ACCOUNT_SID = "sid";
+    process.env.TWILIO_AUTH_TOKEN = "token";
+    process.env.TWILIO_WHATSAPP_FROM = "+14155559999";
+    const lines = [];
+    loggerModule.logger.error = (...args) => lines.push(args);
+    setWhatsAppHttpPostOverride(async () => {
+      throw Object.assign(new Error("timeout for +14155550100"), {
+        code: "ECONNABORTED",
+      });
+    });
+    const result = await sendWhatsApp({ to: "+14155550100", body: "hello" });
+    expect(result).to.include({ success: false, code: "SEND_ERROR" });
+    expect(lines).to.have.length(1);
+    const [message, { location, ...details }] = lines[0];
+    expect(message).to.equal("whatsapp-send-failed");
+    expect(details).to.deep.equal({
+      provider: "twilio",
+      errorType: "Error",
+      errorCode: "ECONNABORTED",
+    });
+    if (location !== undefined) {
+      expect(location).to.match(/^apps\/worker\/src\/notify\/whatsapp\.js:\d+$/);
+    }
+    expect(JSON.stringify(lines)).not.to.match(/timeout for|14155550100|\*{3}0100/);
   });
 
   it("requires a body when contentSid is not provided", async () => {

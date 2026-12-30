@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Box,
   Checkbox,
   FormControl,
   FormLabel,
   Input,
   Select,
   Text,
+  useBreakpointValue,
   VStack,
 } from '@chakra-ui/react';
 import StepFrame from './StepFrame.jsx';
@@ -43,12 +45,15 @@ import {
   featureReady,
   materialAgents,
   materialConfigs,
+  destinationPatch,
   materialSetup,
+  onlyInstalledBefore,
   materialStoreSatisfied,
   selectedMaterialGroup,
   materialProvider,
   materialProviderReady,
   materialCertificateInput,
+  publishedCertificateInput,
 } from './materialSetupModel.js';
 
 function VerificationRequest({
@@ -215,6 +220,7 @@ function VerificationRequest({
         />
       ) : (
         <PrimaryButton
+          wrapLabel
           onClick={request}
           isLoading={busy}
           isDisabled={requestBlocked}
@@ -597,6 +603,7 @@ export function MaterialConsumerStep({ ctx }) {
   return <MaterialConsumerForm key={ctx.workspaceId} ctx={ctx} />;
 }
 function MaterialConsumerForm({ ctx }) {
+  const compact = useBreakpointValue({ base: true, sm: false });
   const saved = certopsProgress(ctx),
     setup = materialSetup(saved);
   const [destination, setDestination] = useState(() =>
@@ -657,12 +664,7 @@ function MaterialConsumerForm({ ctx }) {
     vaultAddress: address,
     mount,
     caFile: setup.provider === 'azure-key-vault' ? '' : caFile,
-    ...materialCertificateInput(saved),
-    // An existing publication can cover other names than the ones entered
-    // earlier in this guide. The agent accepts only the published ones.
-    ...(group?.publication?.names?.length
-      ? { names: group.publication.names }
-      : {}),
+    ...publishedCertificateInput(saved, group),
     consumerDeliveryMode: assurance === 'installed' ? 'files' : 'service',
     consumerReloadService: service,
     deployPath: path,
@@ -726,7 +728,14 @@ function MaterialConsumerForm({ ctx }) {
               // IIS is not a destination the setup can keep: it is gated.
               if (value === 'win32') return;
               try {
-                await saveCertops(ctx, { materialDestination: value });
+                await saveCertops(
+                  ctx,
+                  current => destinationPatch(ctx.summary, current, value),
+                  {
+                    startsOver: current =>
+                      sharedDestinationFor(current) !== value,
+                  }
+                );
               } catch (err) {
                 setError(materialActionError(err));
               }
@@ -734,13 +743,48 @@ function MaterialConsumerForm({ ctx }) {
           >
             <option value='linux'>Linux endpoint</option>
             <option value='win32'>
-              Windows / IIS (qualification required)
+              {compact
+                ? 'IIS (needs qualification)'
+                : 'Windows / IIS (qualification required)'}
             </option>
             <option value='windows-store'>
-              Windows / machine certificate store
+              {compact
+                ? 'Windows machine store'
+                : 'Windows / machine certificate store'}
             </option>
           </Select>
         </FormControl>
+        {ready && onlyInstalledBefore(ctx.summary, saved) && (
+          <StatusPanel
+            status='info'
+            title='Already installed on earlier servers'
+          >
+            Authorize and install on a new server below. If you do not need
+            another server, use the ones already installed.
+            <Box mt={2}>
+              <DashboardActionButton
+                wrapLabel
+                size='sm'
+                variant='outline'
+                onClick={async () => {
+                  try {
+                    // The final card describes the servers that were kept.
+                    const kept = saved.materialInstalledBefore.destination;
+                    await saveCertops(ctx, {
+                      materialInstalledBefore: null,
+                      ...(kept ? { materialDestination: kept } : {}),
+                    });
+                    if (kept) setDestination(kept);
+                  } catch (err) {
+                    setError(materialActionError(err));
+                  }
+                }}
+              >
+                Use the servers already installed
+              </DashboardActionButton>
+            </Box>
+          </StatusPanel>
+        )}
         {!consumers.length && (
           <StatusPanel status='warning'>
             No {platform === 'linux' ? 'Linux' : 'Windows'} consumer agents are
@@ -939,6 +983,7 @@ function MaterialConsumerForm({ ctx }) {
             enabled={storeEnabled}
             group={group}
             names={config.names}
+            keyAlgorithm={config.keyAlgorithm}
             store={{ address, setAddress, mount, setMount, caFile, setCaFile }}
           />
         ) : (

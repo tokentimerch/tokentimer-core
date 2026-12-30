@@ -8,6 +8,33 @@ const { scanVault } = require(
     path.resolve(__dirname, "../../apps/api/services/vaultIntegration.js"),
 );
 
+test("Vault scans only the exact case-sensitive mounts selected for this run", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/v1/sys/mounts") {
+      const kv = { type: "kv", options: { version: "2" } };
+      return Response.json({ data: { "Ops/": kv, "ops/": kv } });
+    }
+    requests.push(path);
+    return Response.json({ data: { keys: [] } });
+  });
+  const scan = (mounts) => scanVault({
+    address: "https://vault.fixture.invalid",
+    token: "fixture-scanner",
+    include: { kv: true, pki: false },
+    mounts,
+  });
+  const single = await scan(["Ops/"]);
+  assert.deepEqual(single.summary.map((entry) => entry.mount), ["Ops/"]);
+  assert.deepEqual(requests, ["/v1/Ops/metadata/"]);
+  const absent = await scan(["OPS/"]);
+  assert.deepEqual(absent.summary, []);
+  assert.equal(requests.length, 1);
+  const both = await scan(["Ops/", "ops/"]);
+  assert.deepEqual(both.summary.map((entry) => entry.mount).sort(), ["Ops/", "ops/"]);
+});
+
 test("Vault scanner never requests material bundle bytes, including an exact prefix", async (t) => {
   const version = "22222222-2222-4222-8222-222222222222";
   const hits = [];
@@ -117,7 +144,7 @@ function fixture(t, respond, mounts = ["secret/"]) {
             },
           }
         : respond(pathname, options.method);
-    return new Response(JSON.stringify(response?.body || {}), {
+    return new Response(JSON.stringify(response?.body ?? { errors: [] }), {
       status: response?.status || (response ? 200 : 404),
       headers: { "Content-Type": "application/json" },
     });
@@ -230,11 +257,12 @@ test("malformed successful Vault inventory responses cannot prove cleanup covera
     { type: "kv", mount: "secret/", listPath: "/v1/secret/metadata/", itemPath: "/v1/secret/data/fixture" },
     { type: "pki", mount: "pki/", listPath: "/v1/pki/certs", itemPath: "/v1/pki/cert/fixture" },
   ]) {
-    for (const { name, list, read, complete } of [
+    for (const { name, list, read, complete, confirmedEmpty } of [
       { name: "malformed listing", list: { data: { keys: null } }, complete: false },
       { name: "malformed listed asset", list: { data: { keys: ["fixture"] } }, read: { data: {} }, complete: false },
       { name: "empty listing", list: { data: { keys: [] } }, complete: true },
-      { name: "empty LIST 404", list: null, complete: true },
+      { name: "confirmed empty LIST 404", list: null, confirmedEmpty: true, complete: true },
+      { name: "unconfirmed LIST 404", list: null, complete: false },
     ]) {
       await t.test(`${type}: ${name}`, async (subtest) => {
         const hits = [];
@@ -253,7 +281,7 @@ test("malformed successful Vault inventory responses cannot prove cleanup covera
           } else {
             assert.fail("Unexpected request: " + pathname);
           }
-          return new Response(JSON.stringify(body ?? {}), {
+          return new Response(JSON.stringify(body ?? (confirmedEmpty ? { errors: [] } : {})), {
             status: body ? 200 : 404,
             headers: { "Content-Type": "application/json" },
           });
@@ -270,4 +298,62 @@ test("malformed successful Vault inventory responses cannot prove cleanup covera
       });
     }
   }
+});
+
+test("Vault KV distinguishes a literal hash in a path from a certificate field", async (t) => {
+  const [first, second] = require("node:tls").rootCertificates;
+  const { options } = fixture(t, (pathname) => {
+    if (pathname === "/v1/secret/metadata/") return { body: { data: { keys: ["app", "app#edge"] } } };
+    if (pathname === "/v1/secret/data/app%23edge") return publicSecret;
+    if (pathname === "/v1/secret/data/app") {
+      return { body: { data: { data: { edge: first, "root#extra": second }, metadata: { version: 1 } } } };
+    }
+  });
+  const { items } = await scanVault(options);
+  assert.equal(items.length, 3);
+  assert.deepEqual(items.map(item => item.sourceObjectId).sort(), [
+    "secret/app#edge", "secret/app#root#extra", "secret/app%23edge",
+  ]);
+  const literal = items.find(item => item.path === "app#edge");
+  assert.equal(literal.location, "vault:secret/app#edge");
+  assert.equal(literal.expiration, "2027-01-01");
+  assert.equal(items.find(item => item.secret_key === "edge").path, "app");
+});
+
+test("Vault metadata and value scans use the same ID for a literal hash", async (t) => {
+  const { options } = fixture(t, (pathname) => {
+    if (pathname === "/v1/secret/metadata/") return { body: { data: { keys: ["app#edge"] } } };
+    if (pathname === "/v1/secret/data/app%23edge") return publicSecret;
+    if (pathname === "/v1/secret/metadata/app%23edge") {
+      return { body: { data: { current_version: 1, versions: { 1: { destroyed: false, deletion_time: "" } } } } };
+    }
+  });
+  const content = await scanVault(options);
+  const metadata = await scanVault({ ...options, include: { ...options.include, kv: false, kvMetadata: { mode: "manual" } } });
+  for (const result of [content, metadata]) {
+    assert.equal(result.items.length, 1, JSON.stringify(result.summary));
+    assert.equal(result.items[0].sourceObjectId, "secret/app%23edge");
+    assert.equal(result.items[0].path, "app#edge");
+    assert.equal(result.items[0].location, "vault:secret/app#edge");
+  }
+});
+
+test("a literal hash does not expand a valid Vault location past the inventory limit", async (t) => {
+  const key = "a#".repeat(240);
+  const { options } = fixture(t, (pathname) => {
+    if (pathname === "/v1/secret/metadata/") return { body: { data: { keys: [key] } } };
+    if (pathname === "/v1/secret/data/" + encodeURIComponent(key)) return publicSecret;
+  });
+  const { items } = await scanVault(options);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].location, "vault:secret/" + key);
+  assert.equal(items[0].sourceObjectId, "secret/" + encodeURIComponent(key));
+});
+
+test("a provider listing with duplicate KV identities cannot produce an import preview", async (t) => {
+  const { options } = fixture(t, (pathname) => {
+    if (pathname === "/v1/secret/metadata/") return { body: { data: { keys: ["app", "app"] } } };
+    if (pathname === "/v1/secret/data/app") return publicSecret;
+  });
+  await assert.rejects(scanVault(options), /duplicate item identities/);
 });

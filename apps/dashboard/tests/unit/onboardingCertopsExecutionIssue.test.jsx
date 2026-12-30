@@ -255,6 +255,40 @@ describe('issue step', () => {
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
   });
 
+  it('sends a request of its own for each Linux agent', async () => {
+    const keyFor = async id => {
+      createJob.mockClear();
+      const { unmount } = mount(
+        IssueStep,
+        makeCtx(
+          'certops_automate',
+          { ...automate, chosenAgentId: id },
+          {
+            certops: {
+              ...ready.certops,
+              agents: {
+                live: 1,
+                executionEnabled: true,
+                items: [{ ...agent, id }],
+              },
+            },
+          }
+        )
+      );
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Request a staging certificate' })
+      );
+      await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
+      unmount();
+      const [, body] = createJob.mock.calls[0];
+      expect(body.assignedAgentId).toBe(id);
+      return body.idempotencyKey;
+    };
+    // The same key would return the first agent's finished job.
+    expect(await keyFor('web-01')).not.toBe(await keyFor('web-02'));
+  });
+
   it('puts the warning before the button and still needs the other prerequisites', () => {
     mount(
       IssueStep,
@@ -321,6 +355,31 @@ describe('issue step', () => {
       /can stay reserved by an earlier request/
     );
     expect(document.body.textContent).not.toMatch(/provisioning/);
+  });
+
+  it('wraps the button of an order with an unknown result on a phone', () => {
+    mount(
+      IssueStep,
+      makeCtx(
+        'certops_automate',
+        { ...automate, issueJobId: 'job-1' },
+        {
+          certops: {
+            ...ready.certops,
+            issueJob: {
+              id: 'job-1',
+              status: 'orphaned_unknown_effect',
+              mode: 'real',
+            },
+          },
+        }
+      )
+    );
+    expect(
+      screen.getByRole('button', {
+        name: 'I reviewed the job log, request again',
+      })
+    ).toHaveStyle({ whiteSpace: 'normal' });
   });
 
   it('says in plain words that the path stays locked while a request waits', () => {

@@ -33,12 +33,13 @@ API returns them as null or leaves them out. Certificate, identity, location,
 target, job and audit records that lost a value carry `topologyRedacted: true`.
 Job search and certificate ordering use only fields the caller can read.
 
-When discovery finds no common name or DNS name, it uses the certificate's
-organization or a short fingerprint. **Operator action:** Run discovery
-again for older certificates with neither name. A matching observation
-refreshes unchanged, generated labels. Check the linked asset's name,
-domains, location and notes on edited or shared assets. Historical records
-and assets that discovery no longer reaches may still carry an older label.
+When a certificate has no common name or alternative name, discovery uses
+the organization in the certificate or a short fingerprint. **Operator action:**
+For an older certificate that still shows a host name, wait for the next
+automatic scan or restart the discovery agent to run a scan. A matching
+observation refreshes generated fields on an asset linked to that source alone.
+Review any edited or shared asset separately. Historical records keep their
+original values.
 
 ## Observed locations
 
@@ -163,7 +164,7 @@ not offer it yet. Once available, **CA revocation** will appear for file certifi
 
 | Status | What to do |
 |--------|------------|
-| No reply was recorded | The CA may have received the request. TokenTimer does not send it again; wait for the checks or select **Check status now**. |
+| The CA outcome is unknown | A missing reply or HTTP 429 leaves the result uncertain. TokenTimer does not resend the request. Wait for the checks or select **Check status now**. |
 | The checking period ended | Ask the CA for the status. If the certificate is not revoked, revoke it directly with the CA: TokenTimer cannot send another request for it. Then select **Check status now**. |
 | The CA rejected it, or it was not sent | Correct the cause, then make a new request. |
 | Cleared | A policy or permission changed. The requester selects **Confirm again**. |

@@ -10,6 +10,7 @@
  * trustAnchors.js (jobs <-> trustAnchors would cycle).
  */
 
+const { HTTP01_CAPABILITY_REASON } = require("./acmeChallenge");
 const { getAgentsByIds } = require("./agentRegistry");
 const { IIS_STORE_OWNERSHIP_CHANGED } = require("./windowsRenewalOwnership");
 const {
@@ -78,6 +79,13 @@ function messageForEligibility({ job, agent, reason }) {
       "assigned Linux agent runs a qualified build and has heartbeated recently."
     );
   }
+  if (reason === HTTP01_CAPABILITY_REASON) {
+    return (
+      "This agent has not declared (or recently re-declared) support for ACME " +
+      "HTTP-01. Confirm that the assigned Linux agent runs a qualified build with execution.enabled set to true, has a " +
+      "webroot in acmeWebroots and policy.allowedWebroots, and has heartbeated recently."
+    );
+  }
   if (reason === "trust_anchor_deploy_capability_unavailable") {
     return (
       "This agent has not declared (or recently re-declared) support for " +
@@ -128,6 +136,7 @@ function pendingReasonForJob(job, agent) {
   }
 
   const evaluation = explainAgentJobEligibility({
+    offline: isAgentOffline(agent),
     agent,
     job: {
       operation: job.operation,

@@ -48,8 +48,9 @@ import {
   certopsObjectiveFor,
   certopsProgress,
   saveCertops,
+  saveSetup,
 } from './certopsSetupSteps.jsx';
-import { chooseInfrastructure } from './certopsScope.js';
+import { chooseSetup } from './certopsScope.js';
 import { createBootstrapToken } from '../certops/certopsAgentsApi.js';
 import { createApiToken } from '../certops/certopsTokensApi.js';
 import { isValidControllerClusterId } from '../certops/certopsTokenScopeMeta.js';
@@ -60,6 +61,7 @@ import { AGENT_PACKAGE_VERSION } from './agentRelease.js';
 import {
   WINDOWS_DOWNLOAD_NOTE,
   WindowsPackageDownloads,
+  WindowsPackageCheck,
   windowsPackageChecks,
 } from './WindowsPackagePreparation.jsx';
 
@@ -205,15 +207,15 @@ export function AgentStep({ ctx }) {
   const [deferred, setDeferred] = useState(false);
   const timer = useRef(null);
 
-  // A token belongs to the setup it was made for. Switching goals in the same
-  // page must not keep showing a used token or a disabled button.
+  // A token belongs to the setup it was made for. Switching goals or agents in
+  // the same page must not keep showing a used token or a disabled button.
   useEffect(() => {
     setToken(null);
     setMachineToken(null);
     setMachineError('');
     setTokenError('');
     setDeferred(false);
-  }, [saved.objective, infra]);
+  }, [saved.objective, infra, saved.chosenAgentId]);
 
   const agents = ctx.summary?.certops?.agents;
   const items = agents?.items || [];
@@ -389,7 +391,17 @@ export function AgentStep({ ctx }) {
         actions={
           <PrimaryButton
             isDisabled={!values}
-            onClick={() => saveCertops(ctx, { clusterId })}
+            onClick={() =>
+              saveCertops(
+                ctx,
+                { clusterId },
+                {
+                  startsOver: current =>
+                    Boolean(current.clusterId) &&
+                    current.clusterId !== clusterId,
+                }
+              )
+            }
           >
             I installed it
           </PrimaryButton>
@@ -515,7 +527,7 @@ export function AgentStep({ ctx }) {
             </>
           ) : null}
           <VStack align='stretch' spacing={2} data-testid='controller-status'>
-            <HStack>
+            <HStack flexWrap='wrap'>
               <Text as='h3' fontSize='sm' fontWeight='semibold'>
                 Controller status
               </Text>
@@ -606,17 +618,17 @@ export function AgentStep({ ctx }) {
   const installNewInstead = async () => {
     setError('');
     try {
-      await ctx.controller.update(session => ({
-        progress: {
-          ...session.progress,
-          certops: chooseInfrastructure(
-            session.progress?.certops,
+      await saveSetup(
+        ctx,
+        session =>
+          chooseSetup(
+            session,
             saved.objective,
             saved.infrastructure || infra,
             null
           ),
-        },
-      }));
+        true
+      );
       await ctx.refresh();
     } catch (e) {
       setError(e.message || 'Could not save your progress.');
@@ -708,10 +720,9 @@ export function AgentStep({ ctx }) {
                 This goal needs different installer options. Run the command
                 below again on the server. The installer asks for a bootstrap
                 token again: create another one with the token button in step{' '}
-                {os === 'windows' ? 5 : 3}
-                of this card.
+                {os === 'windows' ? 5 : 3} of this card.
               </Text>
-              <DashboardActionButton size='sm' onClick={confirmRerun}>
+              <DashboardActionButton wrapLabel size='sm' onClick={confirmRerun}>
                 I ran the command again
               </DashboardActionButton>
             </VStack>
@@ -765,7 +776,12 @@ export function AgentStep({ ctx }) {
               )}
               <HStack data-testid='package-doc-links'>
                 {ctx
-                  .docs('certops.agentPackage', 'Where to get the package')
+                  .docs(
+                    os === 'windows'
+                      ? 'certops.agentPackageWindows'
+                      : 'certops.agentPackage',
+                    'Where to get the package'
+                  )
                   .map(link => (
                     <DocsLink key={link.url} href={link.url}>
                       {link.label}
@@ -777,7 +793,7 @@ export function AgentStep({ ctx }) {
               <>
                 {windowsPackageChecks(windowsPackages).map((check, i) => (
                   <InstallStep key={check.label} n={i + 2} text={check.text}>
-                    <CopyBlock label={check.label} text={check.command} />
+                    <WindowsPackageCheck check={check} />
                   </InstallStep>
                 ))}
                 <InstallStep

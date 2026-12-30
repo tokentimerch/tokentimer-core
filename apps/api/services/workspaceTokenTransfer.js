@@ -354,8 +354,22 @@ async function transferTokenAssociations(
     };
   }
 
+  // Account deletion locks its user before locking workspaces. Take the same
+  // order before changing foreign keys on the destination owner's alerts.
+  const destinationOwner = await client.query(
+    `SELECT id FROM users WHERE id = (SELECT created_by FROM workspaces WHERE id = $1) FOR KEY SHARE`,
+    [toWorkspaceId],
+  );
   // Serialize authority changes with CertOps admission/dispatch in both tenants.
-  await client.query("SELECT id FROM workspaces WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [[fromWorkspaceId, toWorkspaceId]]);
+  const workspaces = await client.query(
+    `SELECT id, created_by, id = $2 AS destination FROM workspaces
+      WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+    [[fromWorkspaceId, toWorkspaceId], toWorkspaceId],
+  );
+  const destination = workspaces.rows.find(workspace => workspace.destination);
+  if (!destination || destination.created_by !== (destinationOwner.rows[0]?.id ?? null)) {
+    throw new TransferAssociationConflictError("The destination workspace owner changed. Refresh and try again.");
+  }
 
   // The credential and its expiry reminder belong to the same workspace.
   // Refuse the whole selection before changing any associations.
@@ -717,24 +731,18 @@ async function transferTokenAssociations(
   }
 
   if (movedIds.length > 0 && targetOwnerId) {
-    // The transfer holds both workspace locks. Read the current owner under
-    // those locks, preserving the original workspace and previous billing periods.
+    // Settle the queue owner before taking a fresh snapshot of its delivery
+    // history, so a worker that just recorded a delivery is included.
     await client.query(
-      `WITH recipient AS (
-         SELECT created_by FROM workspaces WHERE id = $1
-       ), moved_queue AS (
-         UPDATE alert_queue q
-            SET user_id = r.created_by
-           FROM recipient r
-          WHERE q.token_id = ANY($2::int[]) AND q.user_id <> r.created_by
-       )
-       UPDATE alert_delivery_log d
-          SET user_id = r.created_by
-         FROM recipient r
-        WHERE d.token_id = ANY($2::int[]) AND d.user_id <> r.created_by
-          AND date_trunc('month', (d.sent_at AT TIME ZONE 'UTC')) =
+      `UPDATE alert_queue SET user_id = $1 WHERE token_id = ANY($2::int[]) AND user_id <> $1`,
+      [destination.created_by, movedIds],
+    );
+    await client.query(
+      `UPDATE alert_delivery_log SET user_id = $1
+        WHERE token_id = ANY($2::int[]) AND user_id <> $1
+          AND date_trunc('month', (sent_at AT TIME ZONE 'UTC')) =
               date_trunc('month', (NOW() AT TIME ZONE 'UTC'))`,
-      [toWorkspaceId, movedIds],
+      [destination.created_by, movedIds],
     );
   }
 

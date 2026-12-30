@@ -249,13 +249,12 @@ function certopsDone(stepId, { reality, progress, objective }) {
         ? agentsFor(certops.agents, agent).executionEnabled === true
         : certops?.agents?.executionEnabled === true;
       const dryRun = certops?.dryRun;
-      const sameWindowsRun =
-        infra !== 'windows' ||
-        (saved.dryRunJobId === dryRun?.id && agent?.id === dryRun?.agentId);
+      // The summary can still describe the test of an earlier setup.
+      const sameRun =
+        saved.dryRunJobId === dryRun?.id &&
+        (infra !== 'windows' || agent?.id === dryRun?.agentId);
       return (
-        executionEnabled &&
-        sameWindowsRun &&
-        dryRun?.status === 'dry_run_complete'
+        executionEnabled && sameRun && dryRun?.status === 'dry_run_complete'
       );
     }
     case 'certops_first': {
@@ -263,9 +262,12 @@ function certopsDone(stepId, { reality, progress, objective }) {
       // Automation only counts once the order really succeeded, because a
       // requested order already creates an inventory row. Same on Windows.
       if (goalObjective === 'automate' || goalObjective === 'vault') {
+        // An order placed before this journey is shown for review instead.
         const ordered =
+          saved.issueJobId === certops?.issueJob?.id &&
           certops?.issueJob?.status === 'succeeded' &&
-          certops?.issueJob?.mode === 'real';
+          certops?.issueJob?.mode === 'real' &&
+          certops.issueJob.existedBeforeSession !== true;
         // ACME store-only: the order can succeed before the certificate is in
         // LocalMachine\My. Only the installed enrollment of this order counts.
         if (
@@ -283,7 +285,6 @@ function certopsDone(stepId, { reality, progress, objective }) {
           const job = certops?.issueJob;
           return (
             ordered &&
-            saved.issueJobId === job.id &&
             job.targetType === 'windows-iis' &&
             (!saved.chosenAgentId || saved.chosenAgentId === job.agentId)
           );
@@ -501,6 +502,18 @@ export function planJourney({
     const at = steps.indexOf(held);
     for (const s of steps.slice(at + 1)) {
       if (s.status === 'current') s.status = 'upcoming';
+    }
+  }
+  // What the server already knows can satisfy a step the person has not
+  // reached (an agent that reports certificates, an earlier confirmation). It
+  // waits its turn: nothing beyond the current step shows as done.
+  const at = held || steps.find(s => s.status === 'current');
+  if (at) {
+    for (const s of steps.slice(steps.indexOf(at) + 1)) {
+      if (s.status === 'done') {
+        s.status = 'upcoming';
+        s.satisfied = true;
+      }
     }
   }
 

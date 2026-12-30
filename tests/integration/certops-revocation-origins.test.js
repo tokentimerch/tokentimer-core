@@ -121,9 +121,9 @@ describe("Revocation origins on real PostgreSQL", function () {
     });
   }
 
-  for (const quota of [5, 0]) {
-    it("keeps a verified revocation and refreshes policy on a newer unverified good scan, quota " + quota, async () => {
-      const workspaceId = await workspace(quota), { send } = await agent(workspaceId);
+  for (const quotaLabel of ["5", "0"]) {
+    it("keeps a verified revocation and refreshes policy on a newer unverified good scan, quota " + quotaLabel, async () => {
+      const workspaceId = await workspace(Number(quotaLabel)), { send } = await agent(workspaceId);
       await send(report("revoked", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }));
       const next = report("good", { origins: 0, addresses: [address()] });
       next.find(item => item.name === "observedRevocationCheckedAt").value = new Date(Date.now() + 120000).toISOString();
@@ -238,9 +238,9 @@ describe("Revocation origins on real PostgreSQL", function () {
   });
 
 
-  for (const quota of [5, 0]) {
-    it("discards conflicting approvals from a silent source with an unchanged count, quota " + quota, async () => {
-      const workspaceId = await workspace(quota), { send } = await agent(workspaceId);
+  for (const quotaLabel of ["5", "0"]) {
+    it("discards conflicting approvals from a silent source with an unchanged count, quota " + quotaLabel, async () => {
+      const workspaceId = await workspace(Number(quotaLabel)), { send } = await agent(workspaceId);
       const next = "http://new.internal.example", replaced = "0".repeat(64);
       await send(report("good", { origins: 1, addresses: [address({ a: "approved", r: "answered" })] }), "/etc/ssl/old.pem");
       await db.query("UPDATE certificate_instances SET source='agent_windows', observed_fingerprint_sha256=$2 WHERE workspace_id=$1", [workspaceId, replaced]);

@@ -135,14 +135,29 @@ describe('workspace member loading', () => {
     );
     const dialog = within(await screen.findByRole('alertdialog'));
     await dialog.findByText('Vault scan');
-    fireEvent.click(dialog.getAllByRole('checkbox')[0]);
+    expect(
+      dialog.getByRole('region', { name: 'Transferable assets' })
+    ).toHaveAttribute('tabindex', '0');
+    await waitFor(() => {
+      expect(
+        dialog.getByRole('combobox', { name: 'From workspace' })
+      ).toBeVisible();
+      expect(
+        dialog.getByRole('combobox', { name: 'To workspace' })
+      ).toBeVisible();
+    });
+    fireEvent.click(
+      dialog.getByRole('checkbox', { name: 'Select all filtered assets' })
+    );
     const send = dialog.getByRole('button', { name: 'Transfer selected' });
     fireEvent.click(send);
     expect(await dialog.findByText(/Deselect the marked/)).toBeTruthy();
     expect(
       dialog.getByText(/Automation token expiry/).closest('tr').textContent
     ).toContain('Vault scan');
-    fireEvent.click(dialog.getAllByRole('checkbox')[1]);
+    fireEvent.click(
+      dialog.getByRole('checkbox', { name: 'Select Vault scan' })
+    );
     expect(dialog.queryByText(/Deselect the marked/)).toBeNull();
     fireEvent.click(send);
     await waitFor(() =>

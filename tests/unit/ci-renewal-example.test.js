@@ -136,6 +136,29 @@ test("renewal conflicts give recovery for known codes without echoing server tex
   });
 });
 
+test("a used preview points to the original submission and the returned status ID", async () => {
+  const transport = fixture([409, { code: "OPERATOR_PLAN_USED", error: "fixture private text" }]);
+  await assert.rejects(() => run("submit", env, transport.fetch), error => {
+    assert.match(error.message, /original.*same token.*request ID/i);
+    assert.match(error.message, /request record ID.*status/i);
+    assert.doesNotMatch(error.message, /fixture private|ttauto_/);
+    return true;
+  });
+  assert.equal(transport.requests.length, 1);
+});
+
+test("an active renewal refusal shows only a validated reference", async () => {
+  const jobId = "155f6d5b-f1f9-47d0-a552-51c36a519e1c";
+  const base = { code: "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS", error: "fixture private text" };
+  const transport = fixture([409, { ...base, jobId }], [409, { ...base, jobId: base.error }]);
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: `Submit returned HTTP 409. This certificate already has a renewal in progress. Job reference: ${jobId}.`,
+  });
+  await assert.rejects(() => run("submit", env, transport.fetch), {
+    message: "Submit returned HTTP 409. This certificate already has a renewal in progress.",
+  });
+});
+
 test("wrong workspace, invalid origin and HTTP refusal keep credentials and response bodies out of errors", async () => {
   const wrongWorkspace = fixture([403, { code: "AUTOMATION_WORKSPACE_MISMATCH" }]);
   await assert.rejects(() => run("submit", env, wrongWorkspace.fetch), /HTTP 403.*token workspace/);

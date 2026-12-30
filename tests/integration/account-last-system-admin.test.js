@@ -34,6 +34,7 @@ describe("Account deletion vs last system admin", () => {
       .expect(409);
 
     expect(res.body.code).to.equal("LAST_SYSTEM_ADMIN");
+    expect(res.body.error).to.include("Workspaces → Members → System admin");
   });
 
   it("does not count tombstoned is_admin users as other active admins", async () => {

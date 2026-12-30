@@ -58,7 +58,7 @@ export default function CertopsQuickstartCard({ api = onboardingAPI }) {
       const current = await api.getSession(workspaceId, WIZARD_FLOW);
       const mode = quickstartMode(current);
       if (mode === 'restart') {
-        await api.resetSession(workspaceId, WIZARD_FLOW);
+        await api.resetSession(workspaceId, WIZARD_FLOW, current);
       } else if (mode === 'switch') {
         await new SessionController({
           api,

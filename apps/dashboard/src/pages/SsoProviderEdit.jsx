@@ -956,15 +956,13 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                   <FormControl isRequired>
                     <FormLabel>Linked identity cleanup</FormLabel>
                     <Select
-                      placeholder='Choose how to handle linked identities'
+                      placeholder='Choose an action'
                       value={identityPolicy}
                       onChange={event => setIdentityPolicy(event.target.value)}
                       isDisabled={saving}
                     >
                       <option value='archive'>Archive linked identities</option>
-                      <option value='drop'>
-                        Permanently delete linked identities
-                      </option>
+                      <option value='drop'>Delete permanently</option>
                     </Select>
                   </FormControl>
                 )}
@@ -972,7 +970,7 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                   <FormControl isRequired>
                     <FormLabel>Workspace membership cleanup</FormLabel>
                     <Select
-                      placeholder='Choose how to handle SSO access'
+                      placeholder='Choose an action'
                       value={membershipPolicy}
                       onChange={event =>
                         setMembershipPolicy(event.target.value)
@@ -980,11 +978,9 @@ export default function SsoProviderEdit({ session, onLogout, onAccountClick }) {
                       isDisabled={saving}
                     >
                       <option value='convert-to-manual'>
-                        Keep access as manual memberships
+                        Keep as manual access
                       </option>
-                      <option value='delete'>
-                        Remove SSO workspace access
-                      </option>
+                      <option value='delete'>Remove SSO access</option>
                     </Select>
                   </FormControl>
                 )}

@@ -39,7 +39,7 @@ Open **Audit** in the dashboard and select **This workspace** to include machine
 - `TOKENS_TRANSFERRED_BETWEEN_WORKSPACES` records `from_workspace_id`, `to_workspace_id`, `moved`, `dropped_contact_groups`, `moved_monitors`, and `moved_certificates`.
 - `TOKENS_REASSIGNED_CONTACT_GROUP` records `from_group_id`, `to_group_id`, and `updated`.
 - `INTEGRATION_SCAN` records `provider`, `itemsFound`, and, where applicable, `region` or `projectId`. `INTEGRATION_DETECT_REGIONS` records `provider` and `regionsFound`.
-- `AUTO_SYNC_CREATED`, `AUTO_SYNC_UPDATED`, `AUTO_SYNC_DELETED`, and `AUTO_SYNC_TRIGGERED` record `config_id` and `provider`. Creation and updates include `enabled` and `frequency`. Updates can include `scan_version`.
+- `AUTO_SYNC_CREATED`, `AUTO_SYNC_UPDATED`, `AUTO_SYNC_DELETED`, and `AUTO_SYNC_TRIGGERED` record `config_id` and `provider`. Creation and updates include `enabled` and `frequency`. Updates can include `scan_version`. `AUTO_SYNC_TRIGGERED` includes `run_generation`, the generation of the requested run.
 - `AUTO_SYNC_COMPLETED` records `config_id`, `provider`, `status`, `items_scanned`, and `items_imported`. Optional fields include `created`, `updated`, `detached`, `deleted`, `errors`, `error`, and `import_errors`. `AUTO_SYNC_FAILED` records `config_id`, `provider`, `error`, `http_status`, and `consecutive_failures` when the configuration first enters the failed state.
 - `DOMAIN_MONITOR_CREATED`, `DOMAIN_MONITOR_UPDATED`, `DOMAIN_MONITOR_DELETED`, and `DOMAIN_MONITOR_HEALTH_CHECK` record `monitor_id` and the HTTP(S) origin in `url`. Legacy malformed URLs can have a null origin. Create adds `ssl_detected`, update adds `fields_updated`, and a requested check adds `status`, `statusCode`, and `responseMs`.
 - `DOMAIN_CHECKER_LOOKUP` records `domain`, `source`, `subfinder_all`, `results`, `partial`, `tools_succeeded`, `tools_failed`, and `truncated`.
@@ -95,8 +95,8 @@ Connection and read events also name the represented user and never contain cred
 
 Workspace viewers do not see these two events for the workspace. Someone who is a viewer in one workspace and manages another can still find their own assistant activity in their personal audit history.
 
+Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
+
 ## Personal history
 
-Personal history and its CSV and JSON exports use your current access in each workspace for CertOps events. As a viewer, you can search these events by action and read their [public details](certops/audit-events.md). After leaving the workspace, you no longer see its CertOps events. Account activity and system administrator access are unchanged.
-
-Operator-initiated inventory, contact, webhook, and membership events can also include `via`, `connection_id`, or `request_id` on their respective actions above.
+Open **Audit → My actions** if you manage at least one workspace or are a system administrator. CertOps events and their CSV and JSON exports follow your current access in each workspace. When you are a Viewer, or a CertOps event has lost its workspace reference, you can search by action and see only [public details](certops/audit-events.md). The `topologyRedacted` marker means location or machine-token details were removed. If you leave a workspace, its CertOps events are hidden while they still identify that workspace. System administrators retain full details.

@@ -51,6 +51,9 @@ UNINSTALL=0
 # Space-separated absolute paths for cert/deploy writes (B16). Populated via
 # repeated --write-path flags and/or --write-paths-file.
 WRITE_PATHS=""
+# Webroots served by an existing web server. The agent gets write access to
+# <webroot>/.well-known/acme-challenge only.
+ACME_WEBROOTS=""
 # Space-separated reload service names (nginx|apache|httpd|haproxy).
 RELOAD_SERVICES=""
 # 0 (default): merge --reload-service with grants from an earlier install.
@@ -111,9 +114,17 @@ Options:
                          OS trust store: the installer takes ownership of
                          --write-path dirs, which would break /etc/ssl/certs
                          for the rest of the host. Trust-store dirs are
-                         granted automatically (see --trust-store).
+                         granted automatically (see --trust-store). Pass
+                         every path again on each re-run: the installer lists
+                         the ones it removes.
   --write-paths-file F   File with one absolute write path per line (# comments
                          and blank lines allowed). Merged with --write-path.
+  --acme-webroot PATH    Existing web server directory to use for ACME HTTP-01
+                         (repeatable, Linux only, no spaces). Creates
+                         PATH/.well-known/acme-challenge when missing and lets
+                         the agent write there and nowhere else in PATH. Pass
+                         it again on every re-run. Do not use --write-path for
+                         a webroot: it takes ownership of the directory.
   --trust-store          Require the OS machine trust-store grant (default
                          is to apply it automatically when this host is
                          Debian/Ubuntu or RHEL/AlmaLinux). Ubuntu/Debian:
@@ -171,7 +182,8 @@ Layout created:
                                 with dnsapi/dns_certops.sh -> app/bin symlink
   .../tokentimer-agent.service.d/override.conf
                                 generated ReadWritePaths (state + --write-path
-                                + auto-detected OS trust-store dirs)
+                                + --acme-webroot + auto-detected OS trust-store
+                                dirs)
   .../tokentimer-agent.service.d/memory.conf
                                 optional, only when --memory-max is set
                                 (re-runs keep it)
@@ -240,6 +252,41 @@ grant_trust_store_write() {
   fi
 }
 
+# Validate the whole argument before adding it to the space-separated path list.
+add_webroot() {
+  validated=$(node "$HOST_SANDBOX_JS" validate-webroot "$1") \
+    || fail "invalid --acme-webroot: $1"
+  ACME_WEBROOTS="$ACME_WEBROOTS $validated"
+}
+
+# Let the agent write ACME HTTP-01 challenge files under one webroot. Existing
+# directories keep their owner and mode: the web server must still read them.
+grant_challenge_write() {
+  webroot="$1"
+  challenge_dir="$webroot/.well-known/acme-challenge"
+  for directory in "$webroot/.well-known" "$challenge_dir"; do
+    if [ ! -d "$directory" ]; then
+      run mkdir "$directory"
+      run chmod 0755 "$directory"
+    fi
+  done
+  if command -v setfacl >/dev/null 2>&1; then
+    run setfacl -m "u:${AGENT_USER}:rwx" "$challenge_dir" \
+      || fail "cannot grant $AGENT_USER access to $challenge_dir. Check POSIX ACL support on this filesystem before retrying."
+  else
+    # The web server may read a private folder through the group replaced here.
+    [ ! -d "$challenge_dir" ] || [ -n "$(find "$challenge_dir" -prune -perm -005)" ] \
+      || fail "setfacl is not installed and $challenge_dir is private: changing its group could block the web server. Install the acl package, then retry."
+    log "setfacl not found; granting group-write on $challenge_dir to $AGENT_USER (owner unchanged)"
+    run chgrp "$AGENT_USER" "$challenge_dir"
+    run chmod g+w "$challenge_dir"
+  fi
+  if [ "$DRY_RUN" -eq 0 ]; then
+    node "$HOST_SANDBOX_JS" check-challenge-access --user "$AGENT_USER" "$challenge_dir" \
+      || fail "$AGENT_USER needs search permission on every parent directory and write and search permissions on $challenge_dir."
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --api-url) API_URL="${2:-}"; shift 2 ;;
@@ -257,6 +304,15 @@ while [ $# -gt 0 ]; do
       ;;
     --write-path=*)
       WRITE_PATHS="$WRITE_PATHS ${1#--write-path=}"
+      shift
+      ;;
+    --acme-webroot)
+      [ -n "${2:-}" ] || fail "--acme-webroot requires an absolute directory path"
+      add_webroot "$2"
+      shift 2
+      ;;
+    --acme-webroot=*)
+      add_webroot "${1#--acme-webroot=}"
       shift
       ;;
     --write-paths-file) WRITE_PATHS_FILE="${2:-}"; shift 2 ;;
@@ -431,6 +487,16 @@ for write_path in $WRITE_PATHS; do
 done
 WRITE_PATHS=$VALIDATED_WRITE_PATHS
 
+for validated in $ACME_WEBROOTS; do
+  [ "$IS_DARWIN" -eq 0 ] || fail "--acme-webroot requires a Linux host"
+  [ -d "$validated" ] || fail "--acme-webroot is not an existing directory: $validated"
+  [ "$(readlink -f "$validated")" = "$validated" ] \
+    || fail "--acme-webroot goes through a symbolic link; pass the real path $(readlink -f "$validated")"
+  for directory in "$validated/.well-known" "$validated/.well-known/acme-challenge"; do
+    [ ! -L "$directory" ] || fail "$directory is a symbolic link; the agent refuses a webroot that uses one"
+  done
+done
+
 # OS-owned CA directories for this host family. Kept separate from
 # WRITE_PATHS so the mkdir/chown/chmod loop below never takes ownership of
 # /etc/ssl/certs (or the RHEL pki store). Default is auto: Ubuntu 22/24/26
@@ -518,6 +584,11 @@ if [ "$IS_DARWIN" -eq 0 ]; then
     fail "neither useradd nor adduser is available to create the $AGENT_USER system user"
   fi
 fi
+
+# Keep an existing service and its configuration intact if a webroot is unusable.
+for webroot in $ACME_WEBROOTS; do
+  grant_challenge_write "$webroot"
+done
 
 # ------------------------------------------------------------ install files
 # Staged, atomic-swap install: extract into a fresh staging dir next to the
@@ -706,11 +777,17 @@ OVERRIDE_ARGS="--state-dir $STATE_DIR"
 for write_path in $WRITE_PATHS; do
   OVERRIDE_ARGS="$OVERRIDE_ARGS --write-path $write_path"
 done
+for webroot in $ACME_WEBROOTS; do
+  OVERRIDE_ARGS="$OVERRIDE_ARGS --optional-write-path $webroot/.well-known/acme-challenge"
+done
 # TRUST_STORE_PATHS is newline-separated from host-sandbox.js.
 # shellcheck disable=SC2086
 for trust_path in $TRUST_STORE_PATHS; do
   OVERRIDE_ARGS="$OVERRIDE_ARGS --write-path $trust_path"
 done
+# Read before the file below is replaced. One option per line.
+# shellcheck disable=SC2086
+REMOVED_OPTIONS=$(node "$HOST_SANDBOX_JS" removed-options --previous-file "$UNIT_DROPIN_FILE" $OVERRIDE_ARGS)
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '%s\n' "[dry-run] mkdir -p $UNIT_DROPIN_DIR"
   # shellcheck disable=SC2086
@@ -824,9 +901,26 @@ if [ -n "$WRITE_PATHS" ] || [ -n "$TRUST_STORE_PATHS" ]; then
   log "      for --write-path dirs. The OS trust-store grant applies ACL or"
   log "      group-write itself and does not chown the system CA store.)"
 fi
+if [ -n "$ACME_WEBROOTS" ]; then
+  log "  -  For ACME HTTP-01, name each webroot in acmeWebroots and allow that"
+  log "     name in policy.allowedWebroots, both in $CONFIG_PATH:"
+  for webroot in $ACME_WEBROOTS; do
+    log "       $webroot"
+  done
+fi
 if [ -n "$RELOAD_SERVICES" ]; then
   log "  6. Reload authorization installed via polkit for: $RELOAD_SERVICES"
   log "     (merged with grants from earlier installs; see $POLKIT_RULE_FILE)"
   log "     Configure policy commandProfiles.reloadArgv as"
   log "     [\"systemctl\",\"reload\",\"<unit>\"] (no sudo)."
+fi
+if [ -n "$REMOVED_OPTIONS" ]; then
+  log ""
+  log "WARNING: the agent loses access to folders of an earlier installation,"
+  log "because this run did not include these options:"
+  printf '%s\n' "$REMOVED_OPTIONS" | while IFS= read -r removed_option; do
+    log "       $removed_option"
+  done
+  log "Certificates that use these folders can no longer be renewed. To keep"
+  log "them, run the installer again with your other options and these ones."
 fi

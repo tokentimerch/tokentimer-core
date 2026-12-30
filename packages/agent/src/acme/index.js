@@ -127,6 +127,7 @@
 const childProcess = require("node:child_process");
 const path = require("node:path");
 const { buildMinimalSubprocessEnv } = require("../exec-env");
+const { classifyCertbotHttp01Failure } = require("./http01-webroot");
 
 /**
  * Mirrors the policy module's SHELL_METACHARACTER_PATTERN (duplicated, not
@@ -173,6 +174,7 @@ const RUN_RENEWAL_ALLOWED_KEYS = Object.freeze([
   "eabKid",
   "eabHmacKey",
   "certbotAccountId",
+  "challengeArgs",
 ]);
 
 /**
@@ -412,6 +414,7 @@ function buildTypedOptionArgs({ preferredChain, eabKid, eabHmacKey }) {
  *   eabKid?: string,
  *   eabHmacKey?: string,
  *   certbotAccountId?: string,
+ *   challengeArgs?: string[],
  *   hookPlatform?: string,
  *   hookNodeExecPath?: string,
  * }} inputs
@@ -429,6 +432,7 @@ function buildAdapterArgs(kind, {
   eabKid,
   eabHmacKey,
   certbotAccountId,
+  challengeArgs,
   hookPlatform,
   hookNodeExecPath,
 }) {
@@ -461,13 +465,15 @@ function buildAdapterArgs(kind, {
     return [
       "certonly",
       "--non-interactive",
-      "--preferred-challenges",
-      "dns",
-      "--manual",
-      "--manual-auth-hook",
-      authHook,
-      "--manual-cleanup-hook",
-      cleanupHook,
+      ...(challengeArgs ?? [
+        "--preferred-challenges",
+        "dns",
+        "--manual",
+        "--manual-auth-hook",
+        authHook,
+        "--manual-cleanup-hook",
+        cleanupHook,
+      ]),
       "--csr",
       csrPath,
       "--server",
@@ -685,11 +691,14 @@ function createAcmeAdapter({
    *   defense-in-depth policy re-check (policy engine's checkCaEndpoint).
    * @param {string} [options.certbotAccountId] explicit local Certbot account ID.
    *   Selection alone is not proof of issuance and does not enable revocation.
+   * @param {string[]} [options.challengeArgs] Certbot challenge arguments that
+   *   replace the default DNS-01 hooks. Certbot only.
    * @param {boolean} [options.dryRun] map to --dry-run (certbot) / --test
    *   (acme.sh) so no real certificate is issued.
    * @returns {Promise<
    *   { renewed: boolean, exitCode: number|null, stdoutExcerpt: string, stderrExcerpt: string, argvUsed: string[],
-   *     certificatePaths: { leafPath: string, chainPath: string, fullchainPath: string } }
+   *     certificatePaths: { leafPath: string, chainPath: string, fullchainPath: string },
+   *     challengeFailure?: { code: string, detail: string } }
    *   | { allowed: false, rejectionReason: string, detail: string }
    * >}
    */
@@ -720,6 +729,7 @@ function createAcmeAdapter({
       eabKid,
       eabHmacKey,
       certbotAccountId,
+      challengeArgs,
     } = options;
 
     // (1) Programmer-error validation: fail loudly before any policy call
@@ -730,6 +740,10 @@ function createAcmeAdapter({
     if (certbotAccountId !== undefined &&
         (kind !== "certbot" || typeof certbotAccountId !== "string" || !/^[a-f0-9]{32}$/.test(certbotAccountId))) {
       throw new Error("acme: certbotAccountId requires a Certbot account ID (32 lowercase hexadecimal characters)");
+    }
+    if (challengeArgs !== undefined &&
+        (kind !== "certbot" || !Array.isArray(challengeArgs) || challengeArgs.length === 0)) {
+      throw new Error("acme: challengeArgs requires the certbot adapter and a non-empty array");
     }
     if (!Array.isArray(domains) || domains.length === 0) {
       throw new Error("acme: runRenewal requires a non-empty domains array");
@@ -799,6 +813,9 @@ function createAcmeAdapter({
     assertSafeArgvElements("domains", domains);
     assertSafeArgvElements("paths", [csrPath, outCertPath, stateDir]);
     assertSafeArgvElements("caEndpoint", [caEndpoint]);
+    if (challengeArgs !== undefined) {
+      assertSafeArgvElements("challengeArgs", challengeArgs);
+    }
     if (preferredChain !== undefined) {
       assertSafeArgvElements("preferredChain", [preferredChain]);
     }
@@ -832,6 +849,7 @@ function createAcmeAdapter({
         eabKid,
         eabHmacKey,
         certbotAccountId,
+        challengeArgs,
         hookPlatform: platform,
         hookNodeExecPath: nodeExecPath,
       }),
@@ -857,6 +875,12 @@ function createAcmeAdapter({
       signal,
     );
 
+    // The CA's reason can sit past the excerpt limit, so read the full output.
+    const challengeFailure =
+      challengeArgs !== undefined && exitCode !== 0 && !`${stdout}${stderr}`.includes(PRIVATE_KEY_MARKER)
+        ? classifyCertbotHttp01Failure({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })
+        : null;
+
     // (5) Result. argvUsed is included for evidence: DNS credentials never
     // appear; EAB hmac is redacted. Account keys live under stateDir only.
     // certificatePaths is reported on failures too so the caller can clean
@@ -868,6 +892,7 @@ function createAcmeAdapter({
       stderrExcerpt: boundAndRedactExcerpt(stderr),
       argvUsed: redactSensitiveArgv(argvUsed),
       certificatePaths: resolveCertificateOutputPaths(outCertPath),
+      ...(challengeFailure ? { challengeFailure } : {}),
     };
   }
 

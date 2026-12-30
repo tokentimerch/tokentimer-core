@@ -1,7 +1,7 @@
-// Serialises writes to one onboarding session and survives concurrent tabs.
-// The server owns the revision; on a conflict this adopts the server copy and
-// replays the caller's change on top of it so no step progress is lost and
-// nothing is created twice.
+import { RevisionConflictError } from '../../utils/onboardingApi.js';
+
+// Ordinary edits can be replayed after a concurrent update. A reset belongs
+// only to the journey the operator saw and must never be replayed.
 
 const MAX_CONFLICT_RETRIES = 3;
 
@@ -55,46 +55,82 @@ export class SessionController {
    * its input.
    */
   update(mutate) {
-    const run = async () => {
-      if (!this.session) await this.load();
-      let restore = null;
-      for (let attempt = 0; ; attempt += 1) {
-        const base = this.session;
-        const patch = mutate(base) || {};
-        if (patch.intent) {
-          patch.intent = markGoalChange(patch.intent, base);
-        } else if (restore) {
-          // The server copy lost the goal, so a progress-only write would
-          // leave it lost. Put it back with this write.
-          patch.intent = restore.intent;
+    return this.enqueue(() => this.write(mutate));
+  }
+
+  /**
+   * Starts another journey from a clean session, as "Start over" does. The
+   * server drops the saved copy, so its step marks, job ids and start date go
+   * with it: nothing done for the previous journey counts for the next one.
+   * `mutate` then writes the first change of the new journey, if there is one.
+   */
+  restart(mutate = null) {
+    if (this.restarting) return this.restarting;
+    const displayed = this.session;
+    this.restarting = this.enqueue(async () => {
+      try {
+        await this.api.resetSession(this.workspaceId, this.flow, displayed);
+        const fresh = await this.api.getSession(this.workspaceId, this.flow);
+        // Another tab can start its own journey between reset and first save.
+        if (fresh.exists) throw new RevisionConflictError(fresh);
+        this.session = fresh;
+        if (mutate) return await this.write(mutate, { retries: 0 });
+        this.onChange(fresh);
+        return fresh;
+      } catch (error) {
+        if (error?.name === 'RevisionConflictError' && error.current) {
+          this.session = error.current;
+          this.onChange(this.session, { resetConflict: true });
         }
-        try {
-          this.session = await this.api.putSession(
-            this.workspaceId,
-            this.flow,
-            { ...patch, expectedRevision: this.session.revision }
-          );
-          this.onChange(this.session);
-          return this.session;
-        } catch (e) {
-          if (e?.name !== 'RevisionConflictError' || !e.current) throw e;
-          if (attempt >= MAX_CONFLICT_RETRIES) throw e;
-          // Never let a conflict silently reset a goal the user chose.
-          restore = lostGoalByAccident(base, e.current)
-            ? {
-                ...e.current,
-                intent: { ...e.current.intent, goal: goalOf(base) },
-              }
-            : null;
-          this.session = restore || e.current;
-          // The repaired copy is not shown until the write lands, so the
-          // goal picker does not flash while the change is replayed.
-          if (!restore) this.onChange(this.session);
-        }
+        throw error;
       }
-    };
+    }).finally(() => {
+      this.restarting = null;
+    });
+    return this.restarting;
+  }
+
+  enqueue(run) {
     const next = this.queue.then(run, run);
     this.queue = next.catch(() => {});
     return next;
+  }
+
+  async write(mutate, { retries = MAX_CONFLICT_RETRIES } = {}) {
+    if (!this.session) await this.load();
+    let restore = null;
+    for (let attempt = 0; ; attempt += 1) {
+      const base = this.session;
+      const patch = mutate(base) || {};
+      if (patch.intent) {
+        patch.intent = markGoalChange(patch.intent, base);
+      } else if (restore) {
+        // The server copy lost the goal, so a progress-only write would
+        // leave it lost. Put it back with this write.
+        patch.intent = restore.intent;
+      }
+      try {
+        this.session = await this.api.putSession(this.workspaceId, this.flow, {
+          ...patch,
+          expectedRevision: this.session.revision,
+        });
+        this.onChange(this.session);
+        return this.session;
+      } catch (e) {
+        if (e?.name !== 'RevisionConflictError' || !e.current) throw e;
+        if (attempt >= retries) throw e;
+        // Never let a conflict silently reset a goal the user chose.
+        restore = lostGoalByAccident(base, e.current)
+          ? {
+              ...e.current,
+              intent: { ...e.current.intent, goal: goalOf(base) },
+            }
+          : null;
+        this.session = restore || e.current;
+        // The repaired copy is not shown until the write lands, so the
+        // goal picker does not flash while the change is replayed.
+        if (!restore) this.onChange(this.session);
+      }
+    }
   }
 }

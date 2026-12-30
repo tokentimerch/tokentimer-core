@@ -121,7 +121,7 @@ function applyMembershipToTokenData(tokenData, membership) {
   return tokenData;
 }
 
-async function attachContactGroupIdsToTokens(tokens) {
+async function attachInventoryLinks(tokens) {
   const list = (Array.isArray(tokens) ? tokens : [tokens]).filter(Boolean);
   for (const token of list) {
     token.contact_group_ids = Array.isArray(token.contact_group_ids)
@@ -148,14 +148,24 @@ async function attachContactGroupIdsToTokens(tokens) {
   if (workspaceIds.length === 0 || tokenIds.length === 0) return tokens;
 
   const result = await pool.query(
-    `SELECT token_id, contact_group_id
+    `SELECT token_id, contact_group_id, NULL::text AS automation_expiry
        FROM token_contact_groups
-      WHERE workspace_id = ANY($1::uuid[]) AND token_id = ANY($2::int[])`,
+      WHERE workspace_id = ANY($1::uuid[]) AND token_id = ANY($2::int[])
+      UNION ALL
+     SELECT a.inventory_token_id, NULL, (a.expires_at AT TIME ZONE 'UTC')::date::text
+       FROM workspace_automation_tokens a
+       JOIN tokens t ON t.id = a.inventory_token_id AND t.workspace_id = a.workspace_id
+      WHERE a.workspace_id = ANY($1::uuid[]) AND a.inventory_token_id = ANY($2::int[])`,
     [workspaceIds, tokenIds],
   );
   const grouped = new Map();
+  const automationExpiries = new Map();
   for (const row of result.rows || []) {
     const tokenId = Number(row.token_id);
+    if (row.automation_expiry) {
+      automationExpiries.set(tokenId, row.automation_expiry);
+      continue;
+    }
     if (!grouped.has(tokenId)) grouped.set(tokenId, []);
     grouped.get(tokenId).push(row.contact_group_id);
   }
@@ -166,6 +176,8 @@ async function attachContactGroupIdsToTokens(tokens) {
     );
     token.contact_group_ids = ids;
     token.contact_group_id = canonicalLegacyContactGroupId(ids);
+    const expiry = automationExpiries.get(Number(token.id));
+    if (expiry) token.automation_token_expires_on = expiry;
   }
   return tokens;
 }
@@ -331,7 +343,7 @@ router.get(
       const items = await enrichTokensWithAlertState(
         itemsRes.rows.map((t) => Token.convertNumericFields(t)),
       );
-      await attachContactGroupIdsToTokens(items);
+      await attachInventoryLinks(items);
 
       // 2. Fetch total count and facets in a single optimized query using CTEs
       const statsSql = `
@@ -481,7 +493,7 @@ router.get(
           .json({ error: "Token not found", code: "TOKEN_NOT_FOUND" });
       }
 
-      await attachContactGroupIdsToTokens(token);
+      await attachInventoryLinks(token);
       res.json(await enrichTokenWithAlertState(token));
     } catch (error) {
       logger.error("Error fetching token:", {
@@ -760,7 +772,7 @@ router.post(
           auto_sync_managed: false,
           created_at: tokenData.created_at, // Allow updating to null if not found in latest import
         }, { manualExpirationSnapshot: existingToken.expiresAt });
-        await attachContactGroupIdsToTokens(updatedToken);
+        await attachInventoryLinks(updatedToken);
         // Audit: token updated via creation endpoint
         try {
           await writeAudit({
@@ -870,10 +882,10 @@ router.post(
         type: token.type,
         category: token.category,
       });
-      await attachContactGroupIdsToTokens(token);
+      await attachInventoryLinks(token);
       res.status(201).json(await enrichTokenWithAlertStateBestEffort(token));
     } catch (error) {
-      if (error?.code === "VERIFIED_CERTIFICATE_EXPIRY_REQUIRED") {
+      if (error?.code === "VERIFIED_CERTIFICATE_EXPIRY_REQUIRED" || error?.code === "AUTOMATION_TOKEN_EXPIRY_MANAGED") {
         return res.status(409).json({ error: error.message, code: error.code });
       }
       if (error?.code === "VALIDATION_ERROR") {
@@ -1200,7 +1212,7 @@ router.put(
       // No additional validation needed for specific categories during updates
 
       // Validate cost if provided
-      let costValue = null;
+      let costValue = cost === undefined ? undefined : null;
       if (cost !== undefined && cost !== null && cost !== "") {
         const costNum = parseFloat(cost);
         if (isNaN(costNum) || costNum < 0) {
@@ -1219,7 +1231,7 @@ router.put(
       }
 
       // Validate key_size if provided
-      let keySizeValue = null;
+      let keySizeValue = key_size === undefined ? undefined : null;
       if (key_size !== undefined && key_size !== null && key_size !== "") {
         const keySizeNum = parseInt(key_size);
         if (isNaN(keySizeNum) || keySizeNum <= 0) {
@@ -1267,11 +1279,16 @@ router.put(
             normalizedExpirationDate <= formatLocalDateOnly(new Date()) &&
             normalizedExpirationDate !== existingExpiresAt
           ) {
-            return res.status(400).json({
-              error: "Validation failed",
-              code: "VALIDATION_ERROR",
-              details: ["Expiration date must be in the future"],
-            });
+            // A stale reminder can still be corrected after the credential expires.
+            // The write itself checks the linked token's exact date.
+            await attachInventoryLinks(existingToken);
+            if (!existingToken.automation_token_expires_on) {
+              return res.status(400).json({
+                error: "Validation failed",
+                code: "VALIDATION_ERROR",
+                details: ["Expiration date must be in the future"],
+              });
+            }
           }
           expirationDate = normalizedExpirationDate;
         }
@@ -1486,13 +1503,13 @@ router.put(
           error: _err.message,
         });
       }
-      await attachContactGroupIdsToTokens(updatedToken);
+      await attachInventoryLinks(updatedToken);
       res.json(await enrichTokenWithAlertStateBestEffort(updatedToken));
     } catch (error) {
       if (error?.code === "VALIDATION_ERROR") {
         return invalidContactGroupResponse(res);
       }
-      if (error?.code === "VERIFIED_CERTIFICATE_EXPIRY_REQUIRED") {
+      if (error?.code === "VERIFIED_CERTIFICATE_EXPIRY_REQUIRED" || error?.code === "AUTOMATION_TOKEN_EXPIRY_MANAGED") {
         return res.status(409).json({ error: error.message, code: error.code });
       }
       logger.error("Error updating token:", {

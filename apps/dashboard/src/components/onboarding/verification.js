@@ -343,8 +343,8 @@ export function evaluateVerification({
               ? check(
                   'distribution',
                   CHECK_STATUS.PASS,
-                  'Certificate files distributed',
-                  'The selected rollout completed file installation. This does not verify that a service is using the certificate.'
+                  'Certificate installed',
+                  'The selected rollout finished installing the certificate. This does not verify that a service is using it.'
                 )
               : check(
                   'distribution',
@@ -375,7 +375,11 @@ export function evaluateVerification({
 
   const channels = token?.alert_state?.eligibility?.eligible_channels;
   if (token) {
-    if (Array.isArray(channels) && channels.length > 0) {
+    if (
+      token.alert_state?.eligibility?.status !== 'blocked' &&
+      Array.isArray(channels) &&
+      channels.length > 0
+    ) {
       checks.push(
         check(
           'routing',
@@ -389,8 +393,8 @@ export function evaluateVerification({
         check(
           'routing',
           CHECK_STATUS.FAIL,
-          'Alerts have a recipient',
-          'No alert channel would be used for this asset. Make sure the default contact group has an email recipient and that email alerts are switched on in workspace preferences.'
+          'No alert recipient is available',
+          'Check the assigned and default contact groups. Add a reachable contact or webhook, then check again.'
         )
       );
     }

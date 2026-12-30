@@ -493,6 +493,19 @@ describe("operator token inventory on PostgreSQL", () => {
     const replay = await post("inventory/update", body, updateCredential);
     assert.equal(replay.status, 200); assert.equal(replay.body.replayed, true);
   });
+  it("keeps automation reminder dates out of assistant edits while allowing metadata", async () => {
+    const { createAutomationToken } = require("../../apps/api/services/automationTokens");
+    const { token } = await createAutomationToken({ workspaceId: workspace, userId: manager,
+      options: { name: "Rotation reminder", days: 30, scopes: ["scan"], track: true } });
+    // An owner may rename the display location and remove the credential prefix.
+    await Token.update(token.inventory_token_id, { location: "gitlab:manual/rotation" });
+    const updateCredential = await credential(manager, ["mcp:tokens:read", "mcp:inventory:update"]);
+    const review = changes => post("inventory/update/preview", { tokenId: token.inventory_token_id, changes }, updateCredential);
+    const denied = await review({ expiresAt: "2098-02-01" });
+    assert.equal(denied.status, 409, JSON.stringify(denied.body));
+    assert.equal(denied.body.code, "OPERATOR_UPDATE_UNSUPPORTED");
+    assert.equal((await review({ usedBy: "CI" })).status, 200);
+  });
   it("rejects stale, foreign, and provider-managed update previews", async () => {
     const certLike = await seed("cert-type-" + crypto.randomUUID());
     await pool.query("UPDATE tokens SET type='ssl_cert' WHERE id=$1", [certLike.id]);

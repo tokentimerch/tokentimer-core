@@ -216,7 +216,9 @@ function certificateDomainsFor(certificate) {
   }
   const commonName =
     typeof certificate.commonName === "string" ? certificate.commonName.trim() : "";
-  if (commonName) domains.push(commonName);
+  // Discovery may use an organization or fingerprint label when the certificate
+  // has no name. That label can be displayed but never identifies a domain.
+  if (commonName && certificate.commonNameIsDisplayLabel !== true) domains.push(commonName);
   return Array.from(new Set(domains));
 }
 
@@ -725,9 +727,7 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
   if (!sourceRef) return null;
   const result = await client.query(
     `SELECT id, token_id, fingerprint_sha256, subject, subject_alt_names,
-            CASE WHEN common_name = name
-                   AND common_name = public_metadata #>> '{controllerObservation,targetHost}'
-                 THEN common_name END AS discovery_host_label
+            public_metadata #>> '{controllerObservation,targetHost}' AS discovery_observed_host
        FROM managed_certificates
       WHERE workspace_id = $1
         AND source = $2
@@ -738,26 +738,40 @@ async function findManagedCertificateBySourceRef(client, { workspaceId, source, 
   return result.rows[0] || null;
 }
 
-// Ordinary discovery already refreshes certificate facts and asset domains.
-// Replace the old generated label only on a confirmed repeat observation.
-async function refreshDiscoveryLabel(client, record, host, sourceLabel) {
+// Only replace the old generated label on the observed fingerprint.
+async function refreshDiscoveryIdentityLabel(client, observation, publicName) {
   await client.query(
-    `UPDATE certops_certificate_identities SET common_name = $4
-      WHERE workspace_id = $1 AND fingerprint_sha256 = $2 AND common_name = $3
-        AND lifecycle_status = 'active'`,
-    [record.workspaceId, record.fingerprintSha256, host, record.commonName],
+    `UPDATE certops_certificate_identities i SET common_name = $4
+      WHERE i.id IN (
+        SELECT candidate.id FROM certops_certificate_identities candidate
+         WHERE candidate.workspace_id = $1 AND candidate.fingerprint_sha256 = $2
+           AND candidate.common_name = $3
+         FOR NO KEY UPDATE SKIP LOCKED
+      )`,
+    [observation.workspaceId, observation.fingerprintSha256, observation.targetHost, publicName],
   );
+}
+
+async function refreshDiscoveryTokenLabel(client, record, host, sourceLabel) {
+  const notePrefix = "Imported by CertOps " + sourceLabel + ". Fingerprint: ";
+  const noteSuffix = ". Domains: " + host + ".";
+  const generatedNote = "left(t.notes, length($5)) = $5 AND right(t.notes, length($6)) = $6 AND substring(t.notes FROM length($5) + 1 FOR 64) ~ '^[a-f0-9]{64}$' AND length(t.notes) = length($5) + 64 + length($6)";
   await client.query(
-    `UPDATE tokens t SET name = $5, location = $6, notes = $7
+    `UPDATE tokens t
+        SET name = CASE WHEN t.name = $3::text THEN $4 ELSE t.name END,
+            location = CASE WHEN t.location = $3::text THEN NULL ELSE t.location END,
+            notes = CASE WHEN (${generatedNote}) THEN $7 ELSE t.notes END,
+            domains = CASE WHEN t.domains = ARRAY[$3::text]
+                           THEN ARRAY[]::text[] ELSE t.domains END
       WHERE t.workspace_id = $1 AND t.id = $2 AND t.type = 'ssl_cert'
         AND t.user_id IS NULL AND t.created_by IS NULL
-        AND t.name = $3 AND t.location = $3 AND t.notes = $4
+        AND (t.name = $3::text OR t.location = $3::text OR (${generatedNote}))
         AND NOT EXISTS (
           SELECT 1 FROM managed_certificates other
            WHERE other.workspace_id = t.workspace_id AND other.token_id = t.id AND other.id <> $8
         )`,
-    [record.workspaceId, record.tokenId, host, certOpsTokenNotes(record, [host], sourceLabel),
-      tokenNameFor(record), record.commonName, certOpsTokenNotes(record, [record.commonName], sourceLabel), record.id],
+    [record.workspaceId, record.tokenId, host, tokenNameFor(record), notePrefix,
+      noteSuffix, certOpsTokenNotes(record, [], sourceLabel), record.id],
   );
 }
 
@@ -978,7 +992,7 @@ async function ensureManagedCertificateToken(
   return tokenId;
 }
 
-async function syncAcceptedCertificateToken(client, row) {
+async function syncAcceptedCertificateToken(client, row, submittedCertificate) {
   const record = toInventoryRecord(row);
   if (record?.tokenId && record.fingerprintSha256 && record.notAfter &&
       !isRetiredCertificateStatus(record.status)) {
@@ -988,7 +1002,12 @@ async function syncAcceptedCertificateToken(client, row) {
       client,
       workspaceId: record.workspaceId,
       tokenId: record.tokenId,
-      certificate: { ...record, subject: row.subject },
+      certificate: {
+        ...record,
+        subject: row.subject,
+        commonNameIsDisplayLabel: submittedCertificate.commonNameIsDisplayLabel === true &&
+          fingerprintSha256For(submittedCertificate) === record.fingerprintSha256,
+      },
     });
   }
   return record;
@@ -1101,7 +1120,7 @@ async function upsertManagedCertificate(client, certificate, options, chainIndex
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1131,6 +1150,7 @@ async function refreshManagedCertificateById(
             status = CASE
               WHEN managed_certificates.status IN (${RETIRE_STATUS_SQL_LIST})
               THEN managed_certificates.status
+              WHEN managed_certificates.status = 'active' THEN 'active'
               ELSE $4
             END,
             name = COALESCE($5, name),
@@ -1192,7 +1212,7 @@ async function refreshManagedCertificateById(
       CERTOPS_CERTIFICATE_NOT_FOUND,
     );
   }
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 /**
@@ -1333,7 +1353,7 @@ async function upsertManagedCertificateByMonitorSource(
     params,
   );
 
-  return syncAcceptedCertificateToken(client, result.rows[0]);
+  return syncAcceptedCertificateToken(client, result.rows[0], certificate);
 }
 
 // Only these two sources are ever produced by the agent-observation pipeline
@@ -2198,7 +2218,8 @@ module.exports = {
   ensureManagedCertificateToken,
   findManagedCertificateByDeployedPath,
   findManagedCertificateBySourceRef,
-  refreshDiscoveryLabel,
+  refreshDiscoveryIdentityLabel,
+  refreshDiscoveryTokenLabel,
   fingerprintsFromCertificates,
   getManagedCertificate,
   importPublicCertificates,

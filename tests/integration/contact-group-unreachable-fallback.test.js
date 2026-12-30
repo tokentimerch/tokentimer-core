@@ -10,7 +10,7 @@ const { expect, request, TestEnvironment, TestUtils } = require("./setup");
 const BASE = process.env.TEST_API_URL || "http://localhost:4000";
 const DAY_MS = 86400000;
 
-function startMailReceiver(messages) {
+function startMailReceiver(messages, onStored) {
   const server = net.createServer((socket) => {
     let buffered = "";
     let data = false;
@@ -28,10 +28,14 @@ function startMailReceiver(messages) {
         if (data) {
           if (line === ".") {
             data = false;
-            messages.push({ to, text });
+            const message = { to, text };
+            messages.push(message);
             to = [];
             text = "";
-            socket.write("250 stored\r\n");
+            Promise.resolve().then(() => onStored(message)).then(
+              () => socket.write("250 stored\r\n"),
+              () => socket.write("451 fixture failed\r\n"),
+            );
           } else {
             text += `${line}\n`;
           }
@@ -65,6 +69,7 @@ describe("Contact groups that cannot alert anybody", function () {
   const hooks = [];
   let hookStatus = 200;
   let mailServer;
+  let beforeMailReceipt;
   let hookServer;
   let user;
   const unique = randomUUID().slice(0, 8);
@@ -73,7 +78,7 @@ describe("Contact groups that cannot alert anybody", function () {
   before(async () => {
     await TestEnvironment.setup();
     user = await TestUtils.createAuthenticatedUser();
-    mailServer = await startMailReceiver(messages);
+    mailServer = await startMailReceiver(messages, message => beforeMailReceipt?.(message));
     hookServer = http.createServer((req, res) => {
       req.resume();
       req.on("end", () => {
@@ -145,7 +150,7 @@ describe("Contact groups that cannot alert anybody", function () {
   }
 
   // One workspace with a "team" group and the "default" group.
-  async function scenario(label, { team, fallback, webhooks = [], emailOff }) {
+  async function scenario(label, { team, fallback, webhooks = [], emailOff, assignedIds = ["team"] }) {
     const workspaceId = await TestUtils.ensureDedicatedTestWorkspace(
       user.cookie,
       `Unreachable ${label} ${unique}`,
@@ -196,7 +201,7 @@ describe("Contact groups that cannot alert anybody", function () {
         type: "api_key",
         category: "key_secret",
         workspace_id: workspaceId,
-        contact_group_ids: ["team"],
+        contact_group_ids: assignedIds,
       })
       .expect(201);
     return { workspaceId, tokenId: token.body.id, groups, label };
@@ -258,6 +263,67 @@ describe("Contact groups that cannot alert anybody", function () {
       [s.tokenId, days],
     );
   }
+
+  it("uses a reachable group's threshold when another assigned group is empty", async () => {
+    const s = await scenario("mixed-thresholds", {
+      team: { emails: ["initial-recipient"] },
+      fallback: { emails: ["reachable"] },
+      assignedIds: ["team", "default"],
+    });
+    await setGroup(s, "team", { email_contact_ids: [], thresholds: [7] });
+    await setGroup(s, "default", { thresholds: [30] });
+    await reachThreshold(s, 5);
+
+    const state = await eligibility(s);
+    expect(state.status).to.equal("due");
+    expect(state.effective_threshold).to.equal(30);
+
+    await queue();
+    await deliver();
+    expect((await alerts(s)).map(({ threshold_days, status }) => [threshold_days, status]))
+      .to.deep.equal([[30, "sent"]]);
+    expect(mailedTo(s)).to.deep.equal(["reachable"]);
+  });
+
+  it("charges an in-flight delivery to the new owner without resending it", async () => {
+    const fixture = await scenario("in-flight transfer", {
+      team: { emails: ["in-flight-team"] },
+      fallback: { emails: ["in-flight-fallback"] },
+    });
+    const owner = await TestUtils.createAuthenticatedUser();
+    try {
+      const target = await TestUtils.ensureDedicatedTestWorkspace(owner.cookie, `Delivery target ${unique}`);
+      await TestUtils.execQuery(
+        "INSERT INTO workspace_memberships (workspace_id, user_id, role) VALUES ($1,$2,'workspace_manager')",
+        [target, user.id],
+      );
+      let transferred;
+      beforeMailReceipt = async message => {
+        if (!message.text.includes(`${fixture.label}-${unique}`)) return;
+        beforeMailReceipt = null;
+        transferred = as("post", `/api/v1/workspaces/${target}/transfer-tokens`)
+          .send({ from_workspace_id: fixture.workspaceId, token_ids: [fixture.tokenId] })
+          .then(response => response);
+        expect((await transferred).status).to.equal(200);
+      };
+      await queue();
+      await deliver();
+      expect(transferred).to.exist;
+      expect((await transferred).status).to.equal(200);
+      await queue();
+      await deliver();
+      expect(mailedTo(fixture)).to.deep.equal(["in-flight-team"]);
+      expect(await rows(
+        `SELECT d.user_id, d.workspace_id, q.status FROM alert_delivery_log d
+         JOIN alert_queue q ON q.id = d.alert_queue_id
+         WHERE d.token_id = $1 AND d.channel = 'email' AND d.status = 'success'`,
+        [fixture.tokenId],
+      )).to.deep.equal([{ user_id: owner.id, workspace_id: fixture.workspaceId, status: "sent" }]);
+    } finally {
+      beforeMailReceipt = null;
+      await TestUtils.cleanupTestUser(owner.email, owner.cookie);
+    }
+  });
 
   it("keeps a missing default local when one owner has multiple workspaces", async () => {
     // The oldest workspace has a default whose id also exists here.
@@ -363,6 +429,33 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal(["everyone", "successor"]);
   });
 
+  it("discards an old threshold the fallback does not use and sends its next one", async () => {
+    const s = await scenario("oldthreshold", {
+      team: { emails: ["original"] },
+      fallback: { emails: ["later"] },
+    });
+    await setGroup(s, "default", { thresholds: [1] });
+    await queue();
+    const [queued] = await alerts(s);
+    expect(queued.threshold_days).to.equal(7);
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await deliver();
+    await deliver();
+    const [discard] = await rows(
+      "SELECT status, error_message, next_attempt_at FROM alert_queue WHERE id = $1", [queued.id],
+    );
+    expect(discard).to.deep.equal({
+      status: "sent", next_attempt_at: null,
+      error_message: "Discarded: default contact group does not use this threshold",
+    });
+    expect(mailedTo(s)).to.deep.equal([]);
+    expect(await rows("SELECT 1 FROM alert_delivery_log WHERE alert_queue_id=$1", [queued.id])).to.deep.equal([]);
+    await reachThreshold(s, 1);
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["later"]);
+  });
+
   it("uses the group again when it is repaired before delivery", async () => {
     const s = await scenario("repaired", {
       team: { emails: ["first"] },
@@ -458,7 +551,23 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(mailedTo(s)).to.deep.equal(["mailbox"]);
     const open = await warnings(s);
     expect(open).to.have.length(1);
-    expect(open[0].message).to.include("WhatsApp is not configured");
+    expect(open[0].message).to.include("WhatsApp sender and message template");
+  });
+
+  it("uses fallback thresholds when only the post-expiry WhatsApp template is set", async () => {
+    const s = await scenario("missingtemplate", {
+      team: { phones: ["+41790001124"] },
+      fallback: { emails: ["backup"] },
+    });
+    await setGroup(s, "default", { thresholds: [1] });
+    await queue({
+      TWILIO_ACCOUNT_SID: "AC-test", TWILIO_AUTH_TOKEN: "fixture",
+      TWILIO_WHATSAPP_FROM: "+41790001125",
+      TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRES: "",
+      TWILIO_WHATSAPP_ALERT_CONTENT_SID_EXPIRED: "HX-test",
+    });
+    expect(await alerts(s)).to.deep.equal([]);
+    expect((await warnings(s))[0].message).to.include("message template");
   });
 
   const enforce = { RECIPIENT_VERIFICATION_MODE: "enforce" };
@@ -551,9 +660,8 @@ describe("Contact groups that cannot alert anybody", function () {
       "contact_group_unreachable:default",
       "contact_group_unreachable:team",
     ]);
-    open.forEach((warning) =>
-      expect(warning.message).to.include("Nobody is alerted"),
-    );
+    expect(open[0].message).to.include("no working fallback");
+    expect(open[1].message).to.include("Nobody is alerted");
     // Later runs change nothing: no retry loop, no new warning.
     const settled = await activity(s);
     await queue();
@@ -574,6 +682,19 @@ describe("Contact groups that cannot alert anybody", function () {
       blocked: 1,
       suppressed: 0,
     });
+  });
+
+  it("excludes retired certificates from removal impact", async () => {
+    const s = await scenario("retired", {
+      team: { emails: ["operator"] },
+      fallback: { emails: ["office"] },
+    });
+    await TestUtils.execQuery(
+      "UPDATE tokens SET cert_lifecycle_status = 'revoked' WHERE id = $1", [s.tokenId],
+    );
+    const impact = await as("get", `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`)
+      .query({ contact_id: s.groups[0].email_contact_ids[0] }).expect(200);
+    expect(impact.body.groups[0]).to.include({ id: "team", assets: 0 });
   });
 
   async function assignTeamAgent(s) {
@@ -638,9 +759,67 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(await assignments()).to.deep.equal([]);
   });
 
-  it("warns about a group that only an agent uses", async () => {
-    const s = await scenario("agentonly", {
+  it("chooses a group with a recipient after deleting the default", async () => {
+    const s = await scenario("replace-default", {
+      team: { emails: ["leaver"] },
+      fallback: { emails: ["previous-default"] },
+    });
+    const settings = `/api/v1/workspaces/${s.workspaceId}/alert-settings`;
+    const [team, previousDefault] = s.groups;
+    const replacement = {
+      id: "backup",
+      name: "Backup",
+      email_contact_ids: [await contact(s.workspaceId, "replacement")],
+    };
+    await as("put", settings)
+      .send({ contact_groups: [team, previousDefault, replacement] })
+      .expect(200);
+    await as(
+      "delete",
+      `/api/v1/workspaces/${s.workspaceId}/contacts/${team.email_contact_ids[0]}`,
+    ).expect(200);
+
+    const before = (await as("get", settings).expect(200)).body;
+    await as("put", settings)
+      .send({
+        default_contact_group_id: null,
+        contact_groups: before.contact_groups.filter((g) => g.id !== previousDefault.id),
+      })
+      .expect(200);
+    const after = (await as("get", settings).expect(200)).body;
+    expect(after.default_contact_group_id).to.equal(replacement.id);
+    expect(after.contact_groups.map((g) => g.id)).to.deep.equal([team.id, replacement.id]);
+
+    await reachThreshold(s, 7);
+    await queue();
+    await deliver();
+    expect(mailedTo(s)).to.deep.equal(["replacement"]);
+  });
+
+  it("updates the default without replacing groups or their assignments", async () => {
+    const s = await scenario("change-default", {
       team: { emails: ["operator"] },
+      fallback: { emails: ["previous-default"] },
+    });
+    const settings = `/api/v1/workspaces/${s.workspaceId}/alert-settings`;
+    const before = (await as("get", settings).expect(200)).body;
+    await as("put", settings)
+      .send({ default_contact_group_id: "team" })
+      .expect(200);
+    const after = (await as("get", settings).expect(200)).body;
+    expect(after.default_contact_group_id).to.equal("team");
+    expect(after.contact_groups).to.deep.equal(before.contact_groups);
+    expect(
+      await rows(
+        "SELECT contact_group_id FROM token_contact_groups WHERE token_id = $1",
+        [s.tokenId],
+      ),
+    ).to.deep.equal([{ contact_group_id: "team" }]);
+  });
+
+  it("warns when an agent loses email even if WhatsApp can reach the group", async () => {
+    const s = await scenario("agentonly", {
+      team: { emails: ["operator"], phones: ["+41790001123"] },
       fallback: { emails: ["office"] },
     });
     const operator = s.groups[0].email_contact_ids[0];
@@ -656,9 +835,10 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(impact.body.groups[0]).to.include({ id: "team", assets: 0, agents: 1 });
 
     await setGroup(s, "team", { email_contact_ids: [] });
-    await queue();
+    await queue({ WHATSAPP_DRY_RUN: "true" });
     let open = await warnings(s);
     expect(open).to.have.length(1);
+    expect(open[0].message).to.include("Agents cannot use WhatsApp");
     expect(open[0].message).to.match(/^Alerts go to the default contact group, Everyone\./);
 
     // The saved default was deleted: nobody can take over.
@@ -671,9 +851,22 @@ describe("Contact groups that cannot alert anybody", function () {
     expect(open).to.have.length(1);
     expect(open[0].message).to.include("the workspace has no default contact group");
 
-    // Nothing uses the group any more: nothing to repair.
+    // Even without downtime alerts, new certificates still use the agent's groups.
     await TestUtils.execQuery(
       "UPDATE certops_agents SET downtime_alerts_enabled = FALSE WHERE id = $1",
+      [agent.rows[0].id],
+    );
+    await setGroup(s, "team", { email_contact_ids: [operator], whatsapp_contact_ids: [] });
+    const discoveryImpact = await as(
+      "get", `/api/v1/workspaces/${s.workspaceId}/contact-groups/removal-impact`,
+    ).query({ contact_id: operator }).expect(200);
+    expect(discoveryImpact.body.groups[0]).to.include({ id: "team", agents: 1 });
+    await setGroup(s, "team", { email_contact_ids: [] });
+    await queue();
+    expect(await warnings(s)).to.have.length(1);
+
+    await TestUtils.execQuery(
+      "DELETE FROM certops_agent_contact_groups WHERE agent_id = $1",
       [agent.rows[0].id],
     );
     await queue();

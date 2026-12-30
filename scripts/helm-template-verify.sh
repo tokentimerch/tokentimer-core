@@ -880,6 +880,15 @@ assert_contains "${discovery_custom}" $'- name: UNRELATED_WORKER_SETTING\n      
 assert_not_contains "${discovery_custom}" 'OP_NOTIFICATION_EMAIL_DAILY_CAP' "discovery excludes generic operational tuning"
 [[ "$(grep -c 'name: OP_NOTIFICATION_EMAIL_DAILY_CAP' <<< "${delivery_custom}")" -eq 1 ]] || fail "delivery cap env duplicated"
 [[ "$(grep -c 'name: AUTO_SYNC_CRITICAL_THRESHOLD' <<< "${auto_sync_custom}")" -eq 1 ]] || fail "auto-sync threshold env duplicated"
+
+auto_sync_release="$(helm template "${RELEASE_NAME}" "${CHART}" \
+  --set config.adminEmail=ci@example.com --set worker.operationalNotifications.emailDailyCap=20 \
+  --set worker.operationalNotifications.autoSyncCriticalThreshold=4 \
+  --set-string worker.env.AUTO_SYNC_MAX_ITEMS=500)"
+assert_contains "${auto_sync_release}" 'AUTO_SYNC_CRITICAL_THRESHOLD: "4"' "API shares the auto-sync threshold"
+assert_contains "${auto_sync_release}" 'OP_NOTIFICATION_EMAIL_DAILY_CAP: "20"' "API shares the auto-sync email cap"
+assert_contains "${auto_sync_release}" 'AUTO_SYNC_MAX_ITEMS: "500"' "API shares the scan limit"
+assert_not_contains "${auto_sync_release}" 'auto-sync-requests' "no dedicated auto-sync request workload"
 for setting in emailDailyCap degradedAttemptsThreshold autoSyncCriticalThreshold; do
   for invalid in 0 -1 garbage; do
     if render_worker_job delivery --set-string "worker.operationalNotifications.${setting}=${invalid}" >/dev/null 2>&1; then

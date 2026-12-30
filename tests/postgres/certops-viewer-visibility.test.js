@@ -221,8 +221,17 @@ describe("CertOps details by workspace role", () => {
       options: { name: "CI renewals", scopes: ["renew"], days: 1, track: false } });
     const machine = express().use(express.json(), require("../../apps/api/routes/automation-renewals"));
     const base = `/api/v1/workspaces/${world.workspaceId}/automation-renewals`;
-    const send = async (path, body) => (await supertest(machine).post(`${base}/${path}`)
-      .set("Authorization", `Bearer ${plaintextToken}`).send(body).expect(201)).body;
+    const send = async (path, body, status = 201) => (await supertest(machine).post(`${base}/${path}`)
+      .set("Authorization", `Bearer ${plaintextToken}`).send(body).expect(status)).body;
+    const conflict = await send("preview", { identityId: world.identityId }, 409);
+    assert.equal(conflict.code, "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS");
+    assert.equal(Object.hasOwn(conflict, "jobId"), false);
+    // Simulate the end of the owner's pending renewal before requesting a new one.
+    const finished = await pool.query(
+      "UPDATE certificate_jobs SET status = 'failed', completed_at = NOW() WHERE workspace_id = $1 AND id = $2 AND status = 'pending'",
+      [world.workspaceId, world.waitingJobId],
+    );
+    assert.equal(finished.rowCount, 1);
     const plan = await send("preview", { identityId: world.identityId });
     const request = await send("requests", { planId: plan.planId, planHash: plan.planHash, requestId: randomUUID() });
     await read("viewer", `${base}/requests/${request.requestRecordId}`).expect(401);
@@ -283,7 +292,7 @@ describe("CertOps details by workspace role", () => {
       );
       await pool.query(
         "UPDATE tokens SET name = $1, domains = ARRAY[$2::text], location = $2, notes = $3 WHERE id = $4",
-        [name, host, first.notes.replace("Example Trust", host), first.token_id],
+        [name, host, `${first.notes} Domains: ${host}.`, first.token_id],
       );
     };
     await seedOldLabels(host);

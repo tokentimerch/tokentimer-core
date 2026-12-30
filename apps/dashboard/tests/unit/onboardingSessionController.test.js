@@ -17,6 +17,103 @@ const base = {
 };
 
 describe('SessionController', () => {
+  const finished = {
+    ...base,
+    id: 'first',
+    revision: 4,
+    exists: true,
+    status: 'completed',
+  };
+  const replacement = {
+    ...finished,
+    id: 'next',
+    status: 'in_progress',
+    intent: { goal: 'track_asset' },
+  };
+
+  it('shares one pending reset and sends the identity seen before queued work', async () => {
+    const api = {
+      getSession: vi
+        .fn()
+        .mockResolvedValueOnce(finished)
+        .mockResolvedValue(base),
+      resetSession: vi.fn().mockResolvedValue(true),
+      putSession: vi.fn().mockResolvedValue(replacement),
+    };
+    const controller = new SessionController({
+      api,
+      workspaceId: 'ws',
+      flow: 'mega',
+    });
+    await controller.load();
+    const queued = controller.update(() => ({ progress: { verified: true } }));
+    const first = controller.restart();
+    const second = controller.restart();
+    expect(first).toBe(second);
+    await Promise.all([queued, first, second]);
+    expect(api.putSession).toHaveBeenCalledTimes(1);
+    expect(api.resetSession).toHaveBeenCalledExactlyOnceWith(
+      'ws',
+      'mega',
+      finished
+    );
+    expect(controller.session).toEqual(base);
+  });
+
+  it('never deletes or replays the choice over a newer session', async () => {
+    for (const when of ['reset', 'read', 'create']) {
+      const api = {
+        getSession: vi
+          .fn()
+          .mockResolvedValueOnce(finished)
+          .mockResolvedValue(when === 'read' ? replacement : base),
+        resetSession: vi.fn().mockImplementation(async () => {
+          if (when === 'reset') throw conflict(replacement);
+          return true;
+        }),
+        putSession: vi.fn().mockRejectedValue(conflict(replacement)),
+      };
+      const onChange = vi.fn();
+      const controller = new SessionController({
+        api,
+        workspaceId: 'ws',
+        flow: 'mega',
+        onChange,
+      });
+      await controller.load();
+      await expect(
+        controller.restart(() => ({ intent: { goal: 'alerting' } }))
+      ).rejects.toMatchObject({ current: replacement });
+      expect(controller.session).toEqual(replacement);
+      expect(onChange.mock.calls.at(-1)[0]).toEqual(replacement);
+      expect(api.resetSession).toHaveBeenCalledTimes(1);
+      expect(api.putSession).toHaveBeenCalledTimes(when === 'create' ? 1 : 0);
+    }
+  });
+
+  it('allows retry after a failed reset without changing the displayed session', async () => {
+    const api = {
+      getSession: vi
+        .fn()
+        .mockResolvedValueOnce(finished)
+        .mockResolvedValue(base),
+      resetSession: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue(true),
+    };
+    const controller = new SessionController({
+      api,
+      workspaceId: 'ws',
+      flow: 'mega',
+    });
+    await controller.load();
+    await expect(controller.restart()).rejects.toThrow('offline');
+    expect(controller.session).toBe(finished);
+    await expect(controller.restart()).resolves.toEqual(base);
+    expect(api.resetSession).toHaveBeenCalledTimes(2);
+  });
+
   it('loads the session and writes with the current revision', async () => {
     const api = {
       getSession: vi.fn().mockResolvedValue({ ...base, revision: 2 }),
@@ -37,6 +134,36 @@ describe('SessionController', () => {
       expectedRevision: 2,
     });
     expect(next.revision).toBe(3);
+  });
+
+  it('restarts again when the write after the reset was lost', async () => {
+    const api = {
+      resetSession: vi.fn().mockResolvedValue(true),
+      getSession: vi.fn().mockResolvedValue(base),
+      putSession: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('network'))
+        .mockImplementation(async (_w, _f, body) => ({
+          ...base,
+          revision: 1,
+          intent: body.intent,
+        })),
+    };
+    const onChange = vi.fn();
+    const controller = new SessionController({
+      api,
+      workspaceId: 'w1',
+      flow: 'mega',
+      onChange,
+    });
+    const first = () => ({ intent: { goal: 'a' } });
+    await expect(controller.restart(first)).rejects.toThrow('network');
+    // The page keeps the choice on screen, so the same button works again.
+    expect(onChange).not.toHaveBeenCalled();
+    await expect(controller.restart(first)).resolves.toMatchObject({
+      intent: { goal: 'a' },
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('replays a change on top of the server copy after a conflict', async () => {

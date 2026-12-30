@@ -97,6 +97,11 @@ function EndpointList({ endpoints, total }) {
         return (
           <Box
             as='li'
+            _notFirst={{
+              borderTop: '1px solid',
+              borderColor: 'dashboard.modal.border',
+              pt: 2,
+            }}
             key={`${endpoint.kind}-${endpoint.source}-${endpoint.url}`}
           >
             <HStack align='start' spacing={2} flexWrap='wrap'>
@@ -415,13 +420,21 @@ function AgentOrigins({ agent, showCertificate, truncated }) {
               Check revocation on this agent
             </FormLabel>
           </FormControl>
-          <Box role='group' aria-label='Addresses the agent may contact'>
+          <Box
+            role='group'
+            aria-label='Addresses the agent may contact'
+            borderTop='1px solid'
+            borderColor='dashboard.modal.border'
+            pt={3}
+          >
             <Text fontSize='sm' fontWeight='semibold'>
               Addresses the agent may contact
             </Text>
             <Text fontSize='xs' color='dashboard.modal.muted' mb={2}>
               These addresses come from the certificates themselves. Approve
               only the ones you recognize: the agent will send requests to them.
+              It cannot yet confirm the status of Let’s Encrypt or Google Trust
+              Services certificates.
             </Text>
             {!agent.reportsAddresses ? (
               <StatusPanel
@@ -445,6 +458,8 @@ function AgentOrigins({ agent, showCertificate, truncated }) {
                   return (
                     <Checkbox
                       key={item.origin}
+                      minW={0}
+                      overflowWrap='anywhere'
                       alignItems='start'
                       isDisabled={incomplete}
                       isChecked={selected.includes(item.origin)}

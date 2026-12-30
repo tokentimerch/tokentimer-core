@@ -25,6 +25,7 @@ const { assertCurrentAgentCredential } = require("./agentCredentialFence");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 const { normalizePublicObject } = require("./jobs");
 const {
+  distinguishedNameAttribute,
   parsePublicCertificateMaterial,
   parseSubjectAltNames,
 } = require("./parser");
@@ -37,8 +38,8 @@ const {
   upsertAgentFilesystemInstance,
   ensureManagedCertificateToken,
   findManagedCertificateBySourceRef,
-  refreshDiscoveryLabel,
-  isRetiredCertificateStatus,
+  refreshDiscoveryIdentityLabel,
+  refreshDiscoveryTokenLabel,
   findManagedCertificateByDeployedPath,
   acquireManagedCertificateImportLock,
 } = require("./inventory");
@@ -662,22 +663,21 @@ function targetSourceRefFor(observation) {
  * its own subject rather than the discovering host.
  */
 function commonNameFromSubject(subject) {
-  const text = typeof subject === "string" ? subject.trim() : "";
-  if (!text) return null;
-  const match = text.match(/(?:^|\n|,\s*)CN\s*=\s*([^,\n]+)/i);
-  return match?.[1]?.trim() || null;
+  return distinguishedNameAttribute(subject, "CN");
 }
 
 function certificateFor(observation) {
   const publicCertificate = observation.publicCertificate || {};
+  const certificateName =
+    commonNameFromSubject(publicCertificate.subject) || publicCertificate.subjectAltNames?.[0];
   return {
     certificatePem: publicCertificate.certificatePem || null,
     // The display name also appears on the linked asset. Use certificate facts only.
     commonName:
-      commonNameFromSubject(publicCertificate.subject) ||
-      publicCertificate.subjectAltNames?.[0] ||
-      publicCertificate.subject?.match(/(?:^|\n|,\s*)O\s*=\s*([^,\n]+)/i)?.[1]?.trim() ||
+      certificateName ||
+      distinguishedNameAttribute(publicCertificate.subject, "O") ||
       `Certificate ${observation.fingerprintSha256.slice(0, 12)}`,
+    commonNameIsDisplayLabel: !certificateName,
     fingerprintSha256: observation.fingerprintSha256,
     issuer: publicCertificate.issuer || null,
     notAfter: publicCertificate.notAfter || null,
@@ -855,19 +855,21 @@ async function upsertInventoryForObservation(client, observation) {
     );
 
     const previous = existingManagedCertificate;
+    const host = observation.targetHost;
     if (
-      previous?.discovery_host_label === observation.targetHost &&
-      previous.fingerprint_sha256 === observation.fingerprintSha256 &&
+      previous?.discovery_observed_host === host &&
+      certificate.commonNameIsDisplayLabel && displayName !== host &&
       !previous.subject_alt_names?.length && !commonNameFromSubject(previous.subject) &&
-      !certificate.subjectAltNames.length && !commonNameFromSubject(certificate.subject) &&
       managedCertificate?.id === previous.id &&
       managedCertificate.tokenId === previous.token_id &&
       managedCertificate.source === observation.source &&
       managedCertificate.fingerprintSha256 === observation.fingerprintSha256 &&
-      managedCertificate.commonName === displayName && displayName !== observation.targetHost &&
-      !isRetiredCertificateStatus(managedCertificate.status)
+      managedCertificate.commonName === displayName
     ) {
-      await refreshDiscoveryLabel(client, managedCertificate, observation.targetHost, tokenNotesSourceLabel);
+      if (previous.fingerprint_sha256 === observation.fingerprintSha256) {
+        await refreshDiscoveryIdentityLabel(client, observation, displayName);
+      }
+      await refreshDiscoveryTokenLabel(client, managedCertificate, host, tokenNotesSourceLabel);
     }
   }
 
@@ -971,6 +973,9 @@ async function retainUnmanagedObservation(client, observation) {
     [observation.workspaceId, observation.fingerprintSha256,
       certificate.commonName, certificate.issuer, certificate.notAfter],
   );
+  if (certificate.commonNameIsDisplayLabel && certificate.commonName !== observation.targetHost) {
+    await refreshDiscoveryIdentityLabel(client, observation, certificate.commonName);
+  }
   // These public facts belong to the fingerprint even without enrollment.
   // Never overwrite a retained token or another source's history snapshot.
   await client.query(

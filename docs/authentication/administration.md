@@ -36,9 +36,9 @@ kubectl exec -n tokentimer deployment/tokentimer-api -- node apps/api/scripts/re
   --workspace <workspace-id> --user <user-id-or-email> --reason "No owner after upgrade, approved by IT"
 ```
 
-The command records the new owner as the workspace creator. The previous creator keeps any existing membership until you change or remove it. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
+The command records the new owner as the workspace creator. The alert queue and current month’s delivery usage move to that owner. Earlier deliveries stay in the workspace history without being sent again. The previous creator keeps any existing membership until you change or remove it. Check the default contact group afterwards. Reminders may still go to the previous owner. The [audit history](../audit-events.md#workspaces-and-membership) records `WORKSPACE_ADMIN_RECOVERED` with your reason. Leave out sensitive details.
 
-If the report suggests `add_creator_membership`, pass `creator_user_id` to `--user`. That person still has owner access. Choosing anyone else returns `ACTIVE_ADMIN_EXISTS`.
+Use the workspace and user IDs from the [workspace access report](#check-workspace-access). For `choose_admin`, select an active user to become the owner. For `add_creator_membership`, pass `creator_user_id` to `--user`. That person still has owner access. Choosing anyone else returns `ACTIVE_ADMIN_EXISTS`. Review `review_creator_role` with the existing owner before changing access. On success, the command prints one JSON line with the workspace, the user and their role.
 
 ## Invitations
 
@@ -70,7 +70,7 @@ On success, the file contains one JSON document. Start with `summary`, which cou
 | `inactive_account_memberships` | Memberships of deleted or unverified accounts | In **Workspaces → Members**, remove Viewer and Manager entries you do not expect. Owner entries cannot be changed there. If the owner's account was deleted, [choose a new owner](#recover-a-workspace-without-an-owner), which also removes that entry. Keep the others with the result. |
 | `managers_without_recorded_origin` | Manager access without a recorded inviter or accepted invitation, including access given to system administrators | Remove access that is no longer needed. For system administrators, revoke **System admin** first, which also ends their automatic access since version 0.24.0. Otherwise their next sign-in restores it. For older access, see [Former system administrators](#former-system-administrators). |
 | `sso_memberships` | Memberships managed by each SSO provider | Compare them with your [group mappings](sso.md#map-groups-and-recover-access) |
-| `connections_using_creator_access` | Active assistant connections for creators without a membership | Check who should own the workspace and revoke unexpected connections in **MCP assistants**. |
+| `connections_using_creator_access` | Active assistant connections for creators without a membership | Check who should own the workspace. Match `connection_id` and `user_id` to `id` and `userId` on `GET /api/v1/workspaces/{id}/operator/connections` before revoking a connection. |
 | `active_automation_tokens` | [Automation tokens](../AUTHENTICATION.md#workspace-automation-tokens) that still work, with their scopes, expiry date and creator. A `null` `creator_role` means that the creator is not a member of the workspace. | A token keeps working after its creator leaves. Check which job uses it, then revoke it in **Workspaces → Manage automation tokens** if it is no longer needed. |
 
 The other lists are usually empty. Keep any entries with the result.
@@ -101,19 +101,21 @@ Also review the workspace automation tokens. They keep working after their creat
 
 ## Account deletion
 
-Delete your account in **Account Settings**. If you are the last system administrator, grant system administrator access to another active user first. This does not transfer workspace ownership. You cannot transfer ownership in **Members**. Cancel deletion if you need to keep a workspace listed for confirmation.
+Delete your account in **Account Settings**. If you are the last system administrator, grant another active user access in **Workspaces → Members → System admin** first. See [system administrator and workspace owner roles](../AUTHENTICATION.md#system-admin-vs-workspace-owner). The **Members** page cannot transfer workspace ownership. Cancel deletion if you need to keep a workspace listed for confirmation.
 
-Deletion disconnects their assistants, revokes unused setup codes and cancels certificate requests their assistants made that have not started. Jobs already claimed by an agent continue.
+Deletion disconnects your assistants, revokes their unused setup codes and cancels their unstarted certificate requests. Jobs already claimed by an agent continue.
 
 What happens to your workspaces depends on your role.
 
 - A workspace you created is deleted automatically if you are its only member.
-- Other workspaces you own appear in a confirmation prompt. Confirming deletes them and their data for everyone.
+- If you are the only admin of a shared workspace, check its name and ID. Confirming deletes it for everyone. Cancel to keep it. If the list changes, start again.
 - Other workspaces and member access stay intact. If you created a workspace you no longer own, its owner becomes its recorded creator.
 
-A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
+In remaining workspaces, TokenTimer disables only an unchanged contact it can identify as automatically created for your current email since 0.24.0. Older and shared contacts stay in place. Delivery history follows the existing retention policy. If unsure, ask the workspace administrator or support to review recipients.
 
-If a step fails, nothing is deleted and you can try again. The API logs the cause as `Error deleting user account`.
+A workspace with no members is kept for recovery. A remaining workspace may have no owner. The API then logs `Account deletion leaves workspaces without an admin` with the workspace IDs. An operator can then [choose a new owner](#recover-a-workspace-without-an-owner).
+
+If the connection closes before you see confirmation, ask your administrator to check whether the account still exists before trying again. The API logs deletion errors as `Error deleting user account`.
 
 ## Auth tuning
 

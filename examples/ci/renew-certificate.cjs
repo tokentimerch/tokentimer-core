@@ -9,6 +9,7 @@ const submitRecovery = " Replay the same reviewed plan and request ID with the s
 const conflictGuidance = {
   CERTOPS_WORKSPACE_PAUSED: "Check whether certificate operations should resume before retrying.",
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED: "Wait for in-progress renewals to finish.",
+  CERTOPS_RENEWAL_ALREADY_IN_PROGRESS: "This certificate already has a renewal in progress.",
   OPERATOR_PENDING_LIMIT: "Review automation token and assistant requests waiting for approval.",
   OPERATOR_CERTIFICATE_NOT_MANAGED: "Select a managed certificate with a renewal profile in TokenTimer.",
   OPERATOR_CERTIFICATE_RETIRED: "Select an active certificate. Retired certificates cannot be renewed.",
@@ -18,7 +19,7 @@ const conflictGuidance = {
   CERTOPS_ACME_STORE_INVALID: "Check the Windows store certificate, profile and original agent capabilities.",
   OPERATOR_PLAN_EXPIRED: "Create and review a new preview.",
   OPERATOR_INTENT_STALE: "The renewal intent changed. Create and review a new preview.",
-  OPERATOR_PLAN_USED: "Check the original submission using its request ID.",
+  OPERATOR_PLAN_USED: "Replay the original submission with the same token, plan ID, plan hash and request ID. Use the returned request record ID for status.",
   OPERATOR_IDEMPOTENCY_CONFLICT: "Recover the original inputs for this request ID. Do not use a new ID to retry an unknown submission.",
   OPERATOR_RENEWAL_NOT_POSSIBLE: "Check the certificate's renewal profile and agent in TokenTimer.",
 };
@@ -77,6 +78,10 @@ async function run(mode, env, request = fetch) {
         const details = await response.json().catch(() => null);
         if (typeof details?.code === "string" && Object.hasOwn(conflictGuidance, details.code)) {
           conflict = conflictGuidance[details.code];
+          if (details.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" &&
+              typeof details.jobId === "string" && uuidPattern.test(details.jobId)) {
+            conflict += ` Job reference: ${details.jobId}.`;
+          }
         }
       }
       const recovery = {

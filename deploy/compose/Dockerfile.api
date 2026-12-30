@@ -61,9 +61,11 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 # The lockfile replaces glob 7 with this workspace shim.
 COPY tools/glob-legacy-sync ./tools/glob-legacy-sync
 
-# Copy workspace packages and the api app
+# Copy workspace packages and the auto-sync executor used by the API.
 COPY packages ./packages
 COPY apps/api ./apps/api
+COPY apps/worker/package.json ./apps/worker/
+COPY apps/worker/src ./apps/worker/src
 
 # Operator commands that must be runnable against a live instance via
 # `kubectl exec` / `docker compose exec` (certops:rotate-signing-key resolves
@@ -71,8 +73,8 @@ COPY apps/api ./apps/api
 # the rest of scripts/ is dev tooling and stays out of the image.
 COPY scripts/certops-rotate-signing-key.js scripts/load-root-env.js ./scripts/
 
-# Install production dependencies for the api and its workspace deps
-RUN pnpm install --prod --frozen-lockfile --filter @tokentimer/api... \
+# Install production dependencies for both entrypoints that share auto-sync.
+RUN pnpm install --prod --frozen-lockfile --filter @tokentimer/api... --filter @tokentimer/worker... \
     && rm -rf /usr/local/lib/node_modules/npm /root/.cache/node/corepack
 
 # Own the app directory

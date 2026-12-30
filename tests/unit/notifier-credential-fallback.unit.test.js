@@ -425,6 +425,7 @@ describe("Worker notifier credential fallback", () => {
 
       expect(result).to.deep.equal({
         success: false,
+        code: "SMTP_NOT_CONFIGURED",
         error: "SMTP not configured",
       });
       expect(attempts).to.deep.equal([]);

@@ -960,6 +960,11 @@ function handleCertOpsError(res, err) {
     });
   }
 
+  if (err?.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS") {
+    return res.status(409).json({
+      error: err.message, code: err.code, jobId: err.jobId,
+    });
+  }
   if (err?.code === CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED || err?.code === "CERTOPS_ENROLLMENT_OPEN") {
     return res.status(409).json({
       error: err.message || "Per-CA renewal capacity exceeded",
@@ -1068,10 +1073,7 @@ function jobCreateOptionsFromRequest(req) {
     subjectId: req.body?.subjectId,
     payload: req.body?.payload,
     idempotencyKey: req.body?.idempotencyKey,
-    // Optional pin to a specific agent (jobs.js: explicit assignment always
-    // wins over auto-assignment from the certificate's discovery agent).
-    // Lets an operator route a manual job to a known-good host instead of
-    // whichever eligible agent happens to poll first.
+    // A manual pin must respect host-bound targets such as an HTTP-01 webroot.
     assignedAgentId: req.body?.assignedAgentId,
     // Per-job approval gate: an explicitly requested boolean true makes
     // the job start at pending_approval; anything else defaults to false.
@@ -1427,6 +1429,7 @@ function bulkRenewCertificatesHandler({
             ok: false,
             errorCode: err.code,
             message: err.message || "CertOps job creation failed",
+            ...(err.code === "CERTOPS_RENEWAL_ALREADY_IN_PROGRESS" && err.jobId ? { jobId: err.jobId } : {}),
           });
           continue;
         }

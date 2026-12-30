@@ -101,7 +101,9 @@ export default function DashboardPagination({
       justify={{ base: 'space-between', md: 'end' }}
       direction={{ base: 'column', sm: 'row' }}
       gap={3}
-      flex='1'
+      flex='1 1 auto'
+      maxW='full'
+      wrap='wrap'
       minW={0}
     >
       <HStack spacing={2}>
@@ -127,7 +129,11 @@ export default function DashboardPagination({
         </Select>
       </HStack>
 
-      <HStack spacing={3} justify={{ base: 'space-between', sm: 'end' }}>
+      <HStack
+        spacing={3}
+        justify={{ base: 'space-between', sm: 'end' }}
+        flexWrap='wrap'
+      >
         <Text
           color={mutedTextColor}
           fontSize='sm'

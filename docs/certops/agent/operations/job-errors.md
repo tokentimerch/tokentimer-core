@@ -26,9 +26,12 @@ jobs arrives as `policy.checked` items; execution steps report
   For Windows ACME store jobs, open the job details and choose **Recover on
   original agent** after entering a reason and acknowledging uncertainty.
   Keep that agent and its protected state in place. If the continuation verifies
-  the installation, the historical job details identify the resolving job.
+  the installation, **Jobs** shows the original job as **Reconciled** and its
+  details identify the resolving job.
   If the outcome stays uncertain, preserve the journal and inspect the original
   order with the CA before requesting replacement work.
+  If **Recover on original agent** is unavailable, preserve the agent journal,
+  original CA order and local key. Contact support before requesting a replacement.
 
 ## Dispatch and policy
 
@@ -74,6 +77,18 @@ jobs arrives as `policy.checked` items; execution steps report
 
 ## Delivery and service errors
 
+- **`could not verify the live endpoint` or `fingerprint mismatch`**: check the
+  service on the agent's configured verification host and port. A connection
+  refusal, timeout, TLS error or missing peer certificate means no fingerprint
+  was available. A mismatch means a different certificate was served.
+  `default site:` identifies the check without SNI. If the job shows a name
+  starting with `tokentimer-probe.` and the server requires a configured name,
+  use the exact hostname in the [deployment check](../execution.md#renewal-execution-chain).
+- **`could not read a valid certificate from the deployed file`**: check that
+  the agent can read the deployed PEM after reload. Check the rollback
+  evidence and [recover the job](../operations.md#recover-a-failed-job) before
+  retrying.
+
 - **`acme step failed` with "the command was killed (SIGKILL) before it
   finished"**: something stopped the ACME client, usually the memory limit of
   the Linux service. The agent itself keeps running. [Find the cause and raise
@@ -109,7 +124,8 @@ jobs arrives as `policy.checked` items; execution steps report
 - **Renew job creation refused for a certificate visible in inventory**:
   `409 CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE`. The certificate was only
   observed (endpoint/domain monitor), so no agent holds its key. Install an
-  agent on the host that serves it.
+  agent on the host that serves it. If its HTTP-01 agent was retired, [replace
+  the agent](../operations.md#replace-a-lost-host).
 - **Agent healthy but automatic renewals never happen**: a control-plane
   problem, not an agent one. The `certops` worker target
   (`worker-certops` / `cronjob-certops`) creates renewal jobs; without it,

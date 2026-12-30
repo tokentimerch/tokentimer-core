@@ -41,7 +41,7 @@ function summarizeAgents(items, { now = Date.now(), since = null } = {}) {
     executionEnabled: live.some((a) =>
       (a.supportedOperations || []).some((op) => EXECUTION_OPERATIONS.has(op)),
     ),
-    items: agents.slice(0, 10).map((a) => ({
+    items: agents.map((a) => ({
       id: a.id,
       wireAgentId: a.agentId,
       name: a.name,
@@ -70,6 +70,9 @@ function summarizeAgents(items, { now = Date.now(), since = null } = {}) {
   };
 }
 
+// Job payloads and agent settings name the same key type differently.
+const AGENT_KEY_ALGORITHMS = new Map([["ecdsa", "ec"], ["rsa", "rsa"]]);
+
 /**
  * Service distribution is verified only with live consumer evidence. Files-only
  * installation can complete its policy without claiming a served certificate.
@@ -95,17 +98,19 @@ async function loadDistributionReality(
             g.issuer_agent_id, g.issuance_profile_ref, g.profile_revision,
             (g.state='active' AND period.ended_at IS NULL) AS active,
             publication.id AS material_version_id, publication.published_at, publication.valid_to,
-            managed.subject_alt_names AS certificate_names,
+            publication.certificate_names, publication.certificate_key_algorithm,
             latest.generation AS latest_generation, latest.state AS latest_rollout_state,
             latest.verification_only,
             CASE WHEN latest.state='verified' THEN latest.observed_at END AS last_verified_at,
             CASE WHEN latest.state IN ('installed','verified') THEN latest.observed_at END AS last_completed_at
        FROM certops_distribution_groups g
        JOIN certops_management_periods period ON period.workspace_id=g.workspace_id AND period.id=g.management_period_id
-       LEFT JOIN managed_certificates managed ON managed.workspace_id=g.workspace_id AND managed.id=g.managed_certificate_id
        LEFT JOIN LATERAL (
-         SELECT v.id,v.published_at,v.valid_to FROM certops_material_versions v
+         SELECT v.id,v.published_at,v.valid_to,
+           job.payload->'sans' AS certificate_names,job.payload->>'keyAlgorithm' AS certificate_key_algorithm
+         FROM certops_material_versions v
          JOIN certops_certificate_identities identity ON identity.workspace_id=v.workspace_id AND identity.id=v.certificate_identity_id
+         JOIN certificate_jobs job ON job.workspace_id=v.workspace_id AND job.id=v.publishing_job_id
          WHERE v.workspace_id=g.workspace_id AND v.group_id=g.id AND v.management_period_id=period.id
            AND v.state='published' AND identity.lifecycle_status='active' AND v.valid_to>clock_timestamp()
          ORDER BY v.published_at DESC,v.id DESC LIMIT 1
@@ -158,8 +163,11 @@ async function loadDistributionReality(
           materialVersionId: g.material_version_id,
           publishedAt: new Date(g.published_at).toISOString(),
           validTo: new Date(g.valid_to).toISOString(),
-          // Destinations must allow exactly these names.
+          // Destinations must allow exactly these names and this key type.
+          // Both come from the approved publication: the inventory record can
+          // describe another certificate after a later discovery.
           names: Array.isArray(g.certificate_names) ? g.certificate_names : [],
+          keyAlgorithm: AGENT_KEY_ALGORITHMS.get(g.certificate_key_algorithm) || null,
         } : null,
         createdAt:
           createdMs === null ? null : new Date(createdMs).toISOString(),
@@ -217,10 +225,11 @@ async function loadOutboxBacklog(pool, workspaceId, { now = Date.now() } = {}) {
  * from the database means a dry run only counts when it really ended as
  * dry_run_complete.
  */
-async function loadJobStatus(pool, workspaceId, jobId) {
+async function loadJobStatus(pool, workspaceId, jobId, { since = null } = {}) {
   if (typeof jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(jobId)) return null;
   const { rows } = await pool.query(
     `SELECT j.id, j.operation, j.status, j.mode, j.error_code, j.error_message,
+            j.created_at,
             j.assigned_agent_id, j.payload->'target'->>'type' AS target_type,
             mc.status AS certificate_status, mc.id AS certificate_id,
             mc.token_id AS certificate_token_id
@@ -239,6 +248,10 @@ async function loadJobStatus(pool, workspaceId, jobId) {
     targetType: row.target_type || null,
     status: row.status,
     mode: row.mode,
+    // An identical request returns the job it created the first time. True when
+    // that was before the session began, so the guide does not count it.
+    existedBeforeSession: Boolean(since && row.created_at) &&
+      new Date(row.created_at).getTime() < new Date(since).getTime(),
     errorCode: row.error_code || null,
     // Shown in the wizard, so bounded; the full text stays in the job log.
     errorMessage: row.error_message ? String(row.error_message).slice(0, 300) : null,
@@ -456,7 +469,9 @@ function preflightFacts(row) {
 /**
  * AD CS issuers and profiles, by name and state only. An issuer counts as
  * confirmed once its current version has a pinned CA certificate, and as safe
- * once the last check found both the template and the CA safe.
+ * once the last check found both the template and the CA safe. The check after
+ * pinning counts only from an agent the guide may use: the chosen one, else one
+ * enrolled since the session began. Another server's check proves nothing here.
  */
 async function loadAdcsReality(
   pool,
@@ -490,13 +505,16 @@ async function loadAdcsReality(
            FROM certificate_jobs candidate
           WHERE candidate.workspace_id=i.workspace_id AND candidate.operation='adcs-preflight'
             AND candidate.subject_id=i.id::text
-            AND ($2::uuid IS NULL OR candidate.assigned_agent_id=$2::uuid)
+            AND CASE WHEN $2::uuid IS NOT NULL THEN candidate.assigned_agent_id=$2::uuid
+              ELSE $3::timestamptz IS NULL OR EXISTS (SELECT 1 FROM certops_agents checker
+                WHERE checker.workspace_id=candidate.workspace_id AND checker.id=candidate.assigned_agent_id
+                  AND checker.created_at >= $3::timestamptz) END
           ORDER BY candidate.preflight_seq DESC NULLS LAST,candidate.created_at DESC,candidate.id DESC LIMIT 1
        ) j ON TRUE
       WHERE i.workspace_id = $1 AND i.kind = 'adcs'
       ORDER BY i.created_at DESC
       LIMIT 20`,
-    [workspaceId, typeof agentId === "string" && UUID_PATTERN.test(agentId) ? agentId : null],
+    [workspaceId, typeof agentId === "string" && UUID_PATTERN.test(agentId) ? agentId : null, since],
   );
   const profiles = await pool.query(
     `SELECT COUNT(*)::int AS n
@@ -702,7 +720,7 @@ async function loadCertopsReality(
     groupId: distributionGroupId,
   });
   const dryRun = await loadJobStatus(pool, workspaceId, dryRunJobId);
-  const issueJob = await loadJobStatus(pool, workspaceId, issueJobId);
+  const issueJob = await loadJobStatus(pool, workspaceId, issueJobId, { since });
   const acmeStoreIssuance = windowsDestination === "store"
     ? await loadAcmeStoreIssuance(pool, workspaceId, { job: issueJob, agentId: chosenAgentId, since })
     : null;

@@ -3,9 +3,11 @@ import {
   Alert,
   AlertDescription,
   AlertIcon,
+  AlertTitle,
   Button,
   ButtonGroup,
   Checkbox,
+  Code,
   FormControl,
   FormHelperText,
   FormLabel,
@@ -36,6 +38,17 @@ import {
   createJob,
 } from './certopsJobsApi.js';
 import AcmeStoreIssueDialog from './AcmeStoreIssueDialog.jsx';
+import AcmeValidationFields from './AcmeValidationFields.jsx';
+import {
+  DNS_01,
+  EMPTY_VALIDATION,
+  HTTP_01,
+  WEBROOT_NOT_DECLARED,
+  hasWildcardConflict,
+  isValidationComplete,
+  lacksWebroot,
+  validationPayload,
+} from './acmeChallenge.js';
 import {
   createControllerProvisionIntent,
   getCertificate,
@@ -341,6 +354,17 @@ function createJobErrorMessage(err) {
   return err?.response?.data?.error || err?.message || 'Could not create job.';
 }
 
+const BLOCKING_RENEWAL_MESSAGES = new Map([
+  [
+    'CERTOPS_RENEWAL_ALREADY_IN_PROGRESS',
+    'A renewal is already in progress for this certificate. Review that job before starting another renewal.',
+  ],
+  [
+    'CERTOPS_PUBLICATION_UNRESOLVED',
+    'Resolve the previous publication before requesting another renewal.',
+  ],
+]);
+
 /**
  * Manual job creation modal: the exception path for creating
  * a CertOps job before the certops-scheduler exists. Always posts with
@@ -378,10 +402,13 @@ export default function CreateManualJobModal({
   const isWorkspaceAdmin = useCertOpsIsWorkspaceAdmin();
   const { certOpsRequireApprovalAlways, certOpsPaused, jobApprovalMode } =
     useCertOpsWorkspaceKillSwitch();
-  const soloConfirmation = jobApprovalMode === 'solo_confirmation';
+  const soloConfirmation =
+    jobApprovalMode === 'solo_confirmation' &&
+    certOpsRequireApprovalAlways === false;
   const isTrustOp = Boolean(trustOp?.anchorId);
   const isDistributeTrust = trustOp?.operation === 'distribute-trust';
   const [operation, setOperation] = useState(renewalTarget ? 'renew' : '');
+  const [renewalConflict, setRenewalConflict] = useState(null);
   const [jobMode, setJobMode] = useState('real');
   const [executor, setExecutor] = useState('agent');
   const [subjectType, setSubjectType] = useState(
@@ -403,8 +430,7 @@ export default function CreateManualJobModal({
   const [fieldSans, setFieldSans] = useState('');
   const [fieldCommandRef, setFieldCommandRef] = useState('');
   const [fieldCaEndpoint, setFieldCaEndpoint] = useState('');
-  const [fieldDnsZone, setFieldDnsZone] = useState('');
-  const [fieldDnsProvider, setFieldDnsProvider] = useState('');
+  const [fieldValidation, setFieldValidation] = useState(EMPTY_VALIDATION);
   const [fieldCertPath, setFieldCertPath] = useState('');
   const [fieldReason, setFieldReason] = useState('');
   const [requiresApproval, setRequiresApproval] = useState(false);
@@ -610,6 +636,7 @@ export default function CreateManualJobModal({
 
   const resetForm = () => {
     renewalIntent.current = null;
+    setRenewalConflict(null);
     setOperation('');
     setJobMode('real');
     setExecutor('agent');
@@ -624,8 +651,7 @@ export default function CreateManualJobModal({
     setFieldSans('');
     setFieldCommandRef('');
     setFieldCaEndpoint('');
-    setFieldDnsZone('');
-    setFieldDnsProvider('');
+    setFieldValidation(EMPTY_VALIDATION);
     setFieldCertPath('');
     setFieldReason('');
     setRequiresApproval(false);
@@ -755,13 +781,45 @@ export default function CreateManualJobModal({
       reviewed.deployedAgentId !== assignedAgentId ||
       !agent);
 
+  const effectiveRequiresApproval =
+    requiresApproval || certOpsRequireApprovalAlways === true;
+  const renewalConflictKey = isRenew
+    ? JSON.stringify([
+        workspaceId,
+        subjectType,
+        certificateId,
+        effectiveRequiresApproval,
+      ])
+    : null;
+  const activeRenewalConflict =
+    renewalConflictKey && renewalConflict?.key === renewalConflictKey
+      ? renewalConflict
+      : null;
+  const renewalAgentUnavailable =
+    isRenew &&
+    currentReview?.state === 'allowed' &&
+    reviewed?.renewalPathState === 'unavailable' &&
+    !targetChanged &&
+    certOpsPaused !== true;
+
   const subjectPairComplete =
     (!subjectType || Boolean(subjectId.trim())) &&
     (!subjectId.trim() || Boolean(subjectType)) &&
     (!subjectRequiredForOperation || Boolean(subjectType && subjectId.trim()));
 
+  const sansList = fieldSans
+    .split(/[\n,]+/)
+    .map(value => value.trim())
+    .filter(Boolean);
+  const requestedNames = [fieldTarget, ...sansList];
+  const isHttp01Issue =
+    isIssue &&
+    !isControllerIssue &&
+    payloadMode === 'fields' &&
+    fieldValidation.challenge === HTTP_01;
+
   // Agent-executed issue reads its shape from the payload fields (ACME
-  // command, CA, DNS-01 zone/provider, deploy path); controller-executed
+  // command, CA, domain validation, deploy path); controller-executed
   // issue never touches the payload at all (see handleSubmit) and is
   // validated by controllerFieldsMet instead.
   const fieldsRequiredForIssueMet =
@@ -772,8 +830,9 @@ export default function CreateManualJobModal({
       fieldTarget.trim() &&
       fieldCommandRef.trim() &&
       fieldCaEndpoint.trim() &&
-      fieldDnsZone.trim() &&
-      fieldDnsProvider.trim() &&
+      isValidationComplete(fieldValidation) &&
+      !hasWildcardConflict(fieldValidation, requestedNames) &&
+      (!isHttp01Issue || assignedAgentId) &&
       fieldCertPath.trim()
     );
 
@@ -802,6 +861,7 @@ export default function CreateManualJobModal({
       Boolean(workspaceId) &&
       !submitting &&
       !targetChanged &&
+      !activeRenewalConflict &&
       certOpsPaused !== true &&
       adcsRenewalState !== 'checking' &&
       adcsRenewalState !== 'blocked' &&
@@ -829,7 +889,7 @@ export default function CreateManualJobModal({
   };
 
   // Structured fields cover the common execution payload shape (target,
-  // SANs, ACME command/CA, DNS-01 zone/provider, deploy path) so an operator
+  // SANs, ACME command/CA, domain validation, deploy path) so an operator
   // does not have to hand-write JSON for the everyday case; the JSON
   // textarea stays available for anything the fields do not cover (custom
   // metadata, less common execution keys, etc). renew is the one operation
@@ -847,15 +907,15 @@ export default function CreateManualJobModal({
     if (fieldTarget.trim()) {
       payload.target = { type: 'domain', reference: fieldTarget.trim() };
     }
-    const sans = fieldSans
-      .split(/[\n,]+/)
-      .map(value => value.trim())
-      .filter(Boolean);
-    if (sans.length) payload.sans = sans;
+    if (sansList.length) payload.sans = sansList;
     if (fieldCommandRef.trim()) payload.commandRef = fieldCommandRef.trim();
     if (fieldCaEndpoint.trim()) payload.caEndpoint = fieldCaEndpoint.trim();
-    if (fieldDnsZone.trim()) payload.dnsZone = fieldDnsZone.trim();
-    if (fieldDnsProvider.trim()) payload.dnsProvider = fieldDnsProvider.trim();
+    Object.assign(
+      payload,
+      validationPayload(
+        isIssue ? fieldValidation : { ...fieldValidation, challenge: DNS_01 }
+      )
+    );
     if (fieldCertPath.trim()) payload.certPath = fieldCertPath.trim();
     return payload;
   };
@@ -875,7 +935,8 @@ export default function CreateManualJobModal({
 
   const confirmOnCreate =
     soloConfirmation &&
-    certOpsRequireApprovalAlways === true &&
+    Boolean(operation || isTrustOp) &&
+    !requiresApproval &&
     !isControllerIssue;
   const createJobLabel = isTrustOp
     ? `${jobOperationLabel(trustOp.operation)} anchor`
@@ -896,10 +957,7 @@ export default function CreateManualJobModal({
           ...(confirmOnCreate ? { soloConfirm: true } : {}),
         };
         // Same approval gate as the manual-job path (checkbox + workspace kill-switch).
-        if (
-          !soloConfirmation &&
-          (requiresApproval || certOpsRequireApprovalAlways === true)
-        ) {
+        if (requiresApproval || certOpsRequireApprovalAlways === true) {
           trustBody.requiresApproval = true;
         }
         const result = await createJob(workspaceId, trustBody);
@@ -962,9 +1020,6 @@ export default function CreateManualJobModal({
           ? buildFieldsPayload()
           : JSON.parse(payloadText || '{}');
       if (Object.keys(payload).length) body.payload = payload;
-      const effectiveRequiresApproval =
-        !soloConfirmation &&
-        (requiresApproval || certOpsRequireApprovalAlways === true);
       if (effectiveRequiresApproval) body.requiresApproval = true;
       if (operation === 'renew' && !body.idempotencyKey) {
         const intent = JSON.stringify(body);
@@ -994,7 +1049,20 @@ export default function CreateManualJobModal({
       onClose();
       onCreated?.();
     } catch (err) {
-      showError('Create failed', createJobErrorMessage(err));
+      const data = err?.response?.data;
+      const message =
+        renewalConflictKey && err?.response?.status === 409
+          ? BLOCKING_RENEWAL_MESSAGES.get(data?.code)
+          : null;
+      if (message) {
+        setRenewalConflict({
+          key: renewalConflictKey,
+          message,
+          jobId: typeof data?.jobId === 'string' ? data.jobId : null,
+        });
+      } else {
+        showError('Create failed', createJobErrorMessage(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1282,6 +1350,33 @@ export default function CreateManualJobModal({
                   </AlertDescription>
                 </Alert>
               )}
+              {activeRenewalConflict ? (
+                <Alert status='error' variant='subtle' borderRadius='md'>
+                  <AlertIcon />
+                  <VStack align='stretch' spacing={1}>
+                    <AlertTitle fontSize='sm'>Renewal blocked</AlertTitle>
+                    <AlertDescription fontSize='sm'>
+                      {activeRenewalConflict.message}
+                    </AlertDescription>
+                    {activeRenewalConflict.jobId && (
+                      <Text fontSize='sm'>
+                        Existing job ID{' '}
+                        <Code overflowWrap='anywhere'>
+                          {activeRenewalConflict.jobId}
+                        </Code>
+                      </Text>
+                    )}
+                  </VStack>
+                </Alert>
+              ) : renewalAgentUnavailable ? (
+                <Alert status='warning' variant='subtle' borderRadius='md'>
+                  <AlertIcon />
+                  <AlertDescription fontSize='sm'>
+                    No eligible agent is currently available. The renewal can
+                    wait in the queue until an agent can take it.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <FormControl isRequired>
                 <FormLabel fontSize='sm'>Operation</FormLabel>
                 <Select
@@ -1387,7 +1482,7 @@ export default function CreateManualJobModal({
                         : 'Create an API token scoped to a cluster on the API Tokens tab first, then come back here.'}
                     </FormHelperText>
                   </FormControl>
-                  <SimpleGrid columns={2} spacing={2}>
+                  <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                     <FormControl isRequired>
                       <FormLabel fontSize='sm'>Namespace</FormLabel>
                       <Input
@@ -1430,7 +1525,7 @@ export default function CreateManualJobModal({
                       TokenTimer.
                     </FormHelperText>
                   </FormControl>
-                  <SimpleGrid columns={2} spacing={2}>
+                  <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                     <FormControl isRequired>
                       <FormLabel fontSize='sm'>Issuer kind</FormLabel>
                       <Select
@@ -1562,11 +1657,15 @@ export default function CreateManualJobModal({
                 </>
               )}
               {hidesAgentField ? null : (
-                <FormControl>
+                <FormControl isRequired={isHttp01Issue}>
                   <FormLabel fontSize='sm'>Agent</FormLabel>
                   <Select
                     size='sm'
-                    placeholder='Any eligible agent (default)'
+                    placeholder={
+                      isHttp01Issue
+                        ? 'Select the agent on the web server'
+                        : 'Any eligible agent (default)'
+                    }
                     isDisabled={Boolean(renewalTarget)}
                     value={assignedAgentId}
                     onChange={event => setAssignedAgentId(event.target.value)}
@@ -1580,6 +1679,12 @@ export default function CreateManualJobModal({
                   {renewalTarget ? (
                     <FormHelperText>
                       Pinned to the agent on this registration.
+                    </FormHelperText>
+                  ) : isHttp01Issue ? (
+                    <FormHelperText>
+                      {lacksWebroot(agent)
+                        ? WEBROOT_NOT_DECLARED
+                        : 'HTTP-01 runs on the host that serves the webroot.'}
                     </FormHelperText>
                   ) : (
                     <FormHelperText>
@@ -1608,7 +1713,7 @@ export default function CreateManualJobModal({
                       : 'Optional. Reusing a key returns the existing job instead of creating a duplicate.'}
                 </FormHelperText>
               </FormControl>
-              {isControllerIssue || soloConfirmation ? null : (
+              {isControllerIssue ? null : (
                 <FormControl
                   isInvalid={payloadMode === 'json' && Boolean(payloadError)}
                 >
@@ -1670,12 +1775,12 @@ export default function CreateManualJobModal({
                         </FormControl>
                         <FormHelperText>
                           Optional. The only overridable field for a renew job:
-                          target, SANs, ACME command, CA, DNS-01 zone/provider,
-                          and deploy path always come from the
-                          certificate&apos;s stored renewal profile and cannot
-                          be set here. An AD CS profile does not renew through
-                          this form. The renewal sweep creates that enrollment
-                          from the profile on Renewals.
+                          target, SANs, ACME command, CA, domain validation, and
+                          deploy path always come from the certificate&apos;s
+                          stored renewal profile and cannot be set here. An AD
+                          CS profile does not renew through this form. The
+                          renewal sweep creates that enrollment from the profile
+                          on Renewals.
                         </FormHelperText>
                       </VStack>
                     ) : (
@@ -1706,7 +1811,7 @@ export default function CreateManualJobModal({
                             autoComplete='off'
                           />
                         </FormControl>
-                        <SimpleGrid columns={2} spacing={2}>
+                        <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={2}>
                           <FormControl isRequired={isIssue}>
                             <FormLabel fontSize='xs' mb={0.5}>
                               Command ref
@@ -1718,50 +1823,6 @@ export default function CreateManualJobModal({
                                 setFieldCommandRef(event.target.value)
                               }
                               placeholder='e.g. certbot-csr'
-                              autoComplete='off'
-                            />
-                          </FormControl>
-                          <FormControl isRequired={isIssue}>
-                            <FormLabel fontSize='xs' mb={0.5}>
-                              DNS provider
-                            </FormLabel>
-                            <Input
-                              size='sm'
-                              value={fieldDnsProvider}
-                              onChange={event =>
-                                setFieldDnsProvider(event.target.value)
-                              }
-                              placeholder='e.g. cloudflare'
-                              autoComplete='off'
-                            />
-                          </FormControl>
-                        </SimpleGrid>
-                        <FormControl isRequired={isIssue}>
-                          <FormLabel fontSize='xs' mb={0.5}>
-                            CA endpoint
-                          </FormLabel>
-                          <Input
-                            size='sm'
-                            value={fieldCaEndpoint}
-                            onChange={event =>
-                              setFieldCaEndpoint(event.target.value)
-                            }
-                            placeholder='e.g. https://acme-v02.api.letsencrypt.org/directory'
-                            autoComplete='off'
-                          />
-                        </FormControl>
-                        <SimpleGrid columns={2} spacing={2}>
-                          <FormControl isRequired={isIssue}>
-                            <FormLabel fontSize='xs' mb={0.5}>
-                              DNS zone
-                            </FormLabel>
-                            <Input
-                              size='sm'
-                              value={fieldDnsZone}
-                              onChange={event =>
-                                setFieldDnsZone(event.target.value)
-                              }
-                              placeholder='e.g. example.com'
                               autoComplete='off'
                             />
                           </FormControl>
@@ -1780,9 +1841,31 @@ export default function CreateManualJobModal({
                             />
                           </FormControl>
                         </SimpleGrid>
+                        <FormControl isRequired={isIssue}>
+                          <FormLabel fontSize='xs' mb={0.5}>
+                            CA endpoint
+                          </FormLabel>
+                          <Input
+                            size='sm'
+                            value={fieldCaEndpoint}
+                            onChange={event =>
+                              setFieldCaEndpoint(event.target.value)
+                            }
+                            placeholder='e.g. https://acme-v02.api.letsencrypt.org/directory'
+                            autoComplete='off'
+                          />
+                        </FormControl>
+                        <AcmeValidationFields
+                          value={fieldValidation}
+                          onChange={setFieldValidation}
+                          names={requestedNames}
+                          allowHttp01={isIssue}
+                          isRequired={isIssue}
+                          labelSize='xs'
+                        />
                         <FormHelperText>
                           {isIssue
-                            ? 'Required for issue: target, command ref, CA endpoint, DNS zone, DNS provider, and cert path.'
+                            ? 'Required for issue: target, command ref, cert path, CA endpoint, and domain validation.'
                             : 'Optional. Fills the same execution payload keys a deploy/reload job reads. Switch to JSON for anything not listed here.'}
                         </FormHelperText>
                       </VStack>
@@ -1805,7 +1888,7 @@ export default function CreateManualJobModal({
                       <FormHelperText>
                         {payloadError ||
                           (isIssue
-                            ? 'Required: target, commandRef, caEndpoint, dnsZone, dnsProvider, and certPath. sans defaults to [target] when omitted.'
+                            ? 'Required: target, commandRef, caEndpoint, certPath, and either dnsZone with dnsProvider or challengeType http-01 with webrootRef and an agent. sans defaults to [target] when omitted.'
                             : isRenew
                               ? "Optional. Only 'reason' is accepted here; every other execution field comes from the certificate's stored renewal profile."
                               : 'Optional. Free-form JSON merged into the job payload.')}
@@ -1833,10 +1916,12 @@ export default function CreateManualJobModal({
                   <FormHelperText>
                     {certOpsRequireApprovalAlways
                       ? 'Your workspace requires approval for all jobs.'
-                      : 'The job starts at "Pending approval" instead of ' +
-                        'claimable; an authorized workspace member other ' +
-                        'than you must approve it from this page before ' +
-                        'an agent can pick it up.'}
+                      : soloConfirmation
+                        ? 'The job waits for approval in the job details before an agent can pick it up.'
+                        : 'The job starts at "Pending approval" instead of ' +
+                          'claimable; an authorized workspace member other ' +
+                          'than you must approve it from this page before ' +
+                          'an agent can pick it up.'}
                   </FormHelperText>
                 </FormControl>
               )}

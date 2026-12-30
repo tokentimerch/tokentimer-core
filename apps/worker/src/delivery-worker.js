@@ -24,10 +24,11 @@ import { postJson, formatPayload } from "./notify/webhooks.js";
 import { deliverPagerDutyExpiration, reconcilePagerDutyIncidents } from "./pagerduty-incidents.js";
 import { uniqueWebhookDestinations, webhookDestinationId } from "./shared/webhookDestinations.js";
 import alertEligibility from "@tokentimer/alert-eligibility";
-import { webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
+import { recordAlertDelivery, webhookDeliveryEvidence } from "./shared/deliveryEvidence.js";
 import { deliveryWindowAdmission, deliveryWindowDeferralMs } from "./shared/deliveryWindow.js";
 import crypto from "node:crypto";
-import { logger } from "./logger.js";
+import { failureMetadata } from "./failure-metadata.js";
+import { logger, runWorkerJob } from "./logger.js";
 import emailAddress from "../../../packages/email-address/index.js";
 import groupReach from "../../../packages/recipient-verification/groupReach.js";
 import { computeDaysLeft } from "./shared/thresholds.js";
@@ -143,7 +144,7 @@ function safeJoinList(value) {
     const parsed = JSON.parse(value);
     if (Array.isArray(parsed)) return parsed.filter(Boolean).join(", ") || null;
   } catch (_err) {
-    logger.debug("Parse failed", { error: _err.message });
+    logger.debug("Parse failed", failureMetadata(_err));
   }
   return String(value);
 }
@@ -300,15 +301,24 @@ function buildEmailContent(alert, resolvedDays) {
 // Read only the failure code and the retry decision saved when this alert
 // was queued. Do not send job payloads or internal errors to recipients.
 const RENEWAL_DELIVERY_JOB_SQL = `SELECT j.id, j.error_code,
-  (SELECT l.metadata->>'retryStage' FROM certificate_job_log l
+  queued.metadata->>'retryStage' AS retry_stage,
+  queued.metadata->>'retryBlockReason' AS retry_block_reason
+  FROM certificate_jobs j LEFT JOIN LATERAL (
+  SELECT l.metadata FROM certificate_job_log l
     WHERE l.workspace_id = j.workspace_id AND l.job_id = j.id
       AND l.event_type = 'job.progress' AND l.message = 'Renewal alert queued'
       AND l.created_by_user_id IS NULL AND l.created_by_api_token_id IS NULL
       AND l.metadata->>'renewalAlert' = 'queued'
-    ORDER BY l.created_at DESC LIMIT 1) AS retry_stage
-  FROM certificate_jobs j WHERE j.id = $1 AND j.workspace_id = $2`;
+    ORDER BY l.created_at DESC LIMIT 1
+  ) queued ON TRUE WHERE j.id = $1 AND j.workspace_id = $2`;
 
 function renewalRetryAdvice(job) {
+  if (job?.retry_block_reason === "ca_capacity") {
+    return "The next automatic retry is waiting for capacity at its certificate authority. Check in-flight jobs before intervening.";
+  }
+  if (job?.retry_block_reason === "agent_offline") {
+    return "The next automatic retry is queued, but its assigned agent is offline or retired. Check the agent and the job status before intervening.";
+  }
   if (job?.retry_stage === "eligible") {
     return "An automatic retry is eligible after one hour. Check the job log and current status before intervening.";
   }
@@ -1550,7 +1560,7 @@ const shutdown = async (signal) => {
       JSON.stringify({
         level: "ERROR",
         message: "delivery-worker-shutdown-error",
-        error: err.message,
+        ...failureMetadata(err),
       }),
     );
   }
@@ -1633,7 +1643,11 @@ export const _test = {
   webhookEndpointTerminal,
 };
 
-export async function deliveryWorkerJob({
+export function deliveryWorkerJob(options) {
+  return runWorkerJob("alert-delivery", () => deliverAlerts(options));
+}
+
+async function deliverAlerts({
   closePool = true,
   incidentEmailSender = sendEmailNotification,
   webhookSender = postJson,
@@ -1697,7 +1711,7 @@ export async function deliveryWorkerJob({
             sidRow.twilio_whatsapp_alert_content_sid_endpoint_recovered || null;
         }
       } catch (_err) {
-        logger.debug("Non-critical operation failed", { error: _err.message });
+        logger.debug("Non-critical operation failed", failureMetadata(_err));
       }
     }
     // Get pending alerts due today or overdue.
@@ -1794,7 +1808,7 @@ export async function deliveryWorkerJob({
       try {
         await client.query("ROLLBACK");
       } catch (_rollbackErr) {
-        logger.debug("Rollback failed", { error: _rollbackErr.message });
+        logger.debug("Rollback failed", failureMetadata(_rollbackErr));
       }
       throw claimErr;
     }
@@ -1808,6 +1822,10 @@ export async function deliveryWorkerJob({
     // explicitly and overwrite the claim marker) persists immediately, so a
     // crash on alert N cannot roll back results for alerts 1..N-1.
     for (const alert of claimedAlerts) {
+      logger.info("Alert claimed for delivery", {
+        alertId: alert.id,
+        workspaceId: alert.workspace_id,
+      });
       processed++;
 
       // Owner-scoped lease heartbeats: renew at row start AND before every
@@ -1945,7 +1963,7 @@ export async function deliveryWorkerJob({
           } catch (dmErr) {
             logger.warn(
               "Failed to check alert_after_failures for endpoint alert",
-              { error: dmErr.message },
+              failureMetadata(dmErr),
             );
             // Proceed with delivery anyway if the check fails
           }
@@ -1983,44 +2001,65 @@ export async function deliveryWorkerJob({
                   },
                 });
               } catch (_auditErr) {
-                logger.debug("Non-critical operation failed", {
-                  error: _auditErr.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_auditErr));
               }
             }
             // Do not count this as a failure; simply defer
             continue;
           }
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
 
         // Process each channel from current eligible groups, not the
         // channels snapshot stored at enqueue. A reassignment from an
         // email group to a WhatsApp group before send must add WhatsApp.
         const assignedIds = assignedIdsFromRow(alert.assigned_ids);
+        const singleShot = isSingleShotAlert(alert);
+        const unreachableGroups = await groupReach.unreachableGroupsForAsset(client, {
+          workspaceId: alert.workspace_id,
+          settings: alert,
+          assignedIds,
+          whatsapp: whatsAppAllowedForAlertKey(alert.alert_key),
+          whatsappTemplate: singleShot ? null : groupReach.expiryTemplate(alert.expiration),
+        });
         const resolvedGroups = resolveContactGroupsForAsset({
           contactGroups: alert.contact_groups,
           assignedIds,
           defaultContactGroupId: alert.default_contact_group_id,
-          unreachableGroups: await groupReach.unreachableGroupsForAsset(client, {
-            workspaceId: alert.workspace_id,
-            settings: alert,
-            assignedIds,
-            whatsapp: whatsAppAllowedForAlertKey(alert.alert_key),
-          }),
+          unreachableGroups,
         });
         const workspaceThresholds = Array.isArray(alert.alert_thresholds)
           ? alert.alert_thresholds.filter((n) => Number.isFinite(n))
           : [];
         // Endpoint/agent/renewal store threshold_days=0; that is not an expiry window.
-        const eligibleGroups = isSingleShotAlert(alert)
+        const eligibleGroups = singleShot
           ? resolvedGroups
           : unionGroupsForThresholdWindow(
               resolvedGroups,
               workspaceThresholds,
               alert.threshold_days,
             );
+        // A queued threshold can belong only to the original groups. The
+        // fallback receives its own thresholds when discovery reaches them.
+        if (!singleShot && eligibleGroups.length === 0 && resolvedGroups.length === 1 &&
+            String(resolvedGroups[0].id) === String(alert.default_contact_group_id) &&
+            assignedIds.length && assignedIds.every((id) => unreachableGroups.has(String(id))) &&
+            !unreachableGroups.has(String(alert.default_contact_group_id))) {
+          const discarded = await client.query(
+            `UPDATE alert_queue SET status = 'sent', last_attempt = NOW(),
+                    error_message = 'Discarded: default contact group does not use this threshold',
+                    next_attempt_at = NULL, delivery_claim_id = NULL, updated_at = NOW()
+              WHERE id = $1 AND delivery_claim_id = $2 AND status <> 'partial'
+                AND NOT EXISTS (SELECT 1 FROM alert_delivery_log
+                                 WHERE alert_queue_id = $1 AND status = 'success')`,
+            [alert.id, claimId],
+          );
+          if (discarded.rowCount) {
+            await resolveOperationalNotification(client, alert.workspace_id, `delivery_blocked:${alert.id}`);
+            continue;
+          }
+        }
         const { contactGroupId, contactGroupName } = contactGroupAuditFields(
           assignedIds,
           resolvedGroups,
@@ -2060,7 +2099,7 @@ export async function deliveryWorkerJob({
           );
           priorDeliveryRows = priorDeliveryRes.rows || [];
         } catch (priorErr) {
-          logger.debug("Non-critical operation failed", { error: priorErr.message });
+          logger.debug("Non-critical operation failed", failureMetadata(priorErr));
         }
         const queuedLedger = deliveryState.parse(alert.channels);
         if (!queuedLedger || (!queuedLedger.legacy && finalChannels.length === 0)) {
@@ -2224,9 +2263,7 @@ export async function deliveryWorkerJob({
                 }
                 currentRecipients = recipients.map((row) => row.destination);
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               // No fallback: if recipients is empty, email channel will result in no sends
 
@@ -2265,19 +2302,12 @@ export async function deliveryWorkerJob({
                   ? "RECIPIENT_VERIFICATION_UNAVAILABLE"
                   : (gated.code || "NO_VERIFIED_RECIPIENTS");
                 errorMessage = errorCode;
-                await client.query(
-                  `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,'email',$5,$6,$7)`,
-                  [
-                    alert.id,
-                    alert.owner_user_id,
-                    alert.token_id,
-                    alert.workspace_id,
-                    infrastructure ? "failed" : "blocked",
-                    errorCode,
-                    JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
-                  ],
-                );
+                await recordAlertDelivery(client, alert, {
+                  channel: "email",
+                  status: infrastructure ? "failed" : "blocked",
+                  errorMessage: errorCode,
+                  metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode, ...renewalAlertGroups }),
+                });
               } else if (trimmed.length === 0) {
                 success = false;
                 errorCode = eligibilityTerminal ? gated.code || "NO_VERIFIED_RECIPIENTS" : null;
@@ -2305,9 +2335,7 @@ export async function deliveryWorkerJob({
                     );
                     certRenewalJob = jobRes.rows[0] || null;
                   } catch (_err) {
-                    logger.debug("Non-critical operation failed", {
-                      error: _err.message,
-                    });
+                    logger.debug("Non-critical operation failed", failureMetadata(_err));
                   }
                 }
                 const { subject, text, html } = isDistributionAlert(alert)
@@ -2350,38 +2378,22 @@ export async function deliveryWorkerJob({
                     if (liveCode === "RECIPIENT_VERIFICATION_UNAVAILABLE") {
                       verificationDeferred = true;
                       channelRecipients[recipientKey] = { state: "unavailable", code: liveCode };
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "email",
-                          "failed",
-                          liveCode,
-                          JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "email",
+                        status: "failed",
+                        errorMessage: liveCode,
+                        metadata: JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt, ...renewalAlertGroups }),
+                      });
                       continue;
                     }
                     emailEligibilitySkips += 1;
                     channelRecipients[recipientKey] = { state: "excluded", code: liveCode };
-                    await client.query(
-                      `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                      [
-                        alert.id,
-                        alert.owner_user_id,
-                        alert.token_id,
-                        alert.workspace_id,
-                        "email",
-                        "blocked",
-                        errorCode,
-                        JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
-                      ],
-                    );
+                    await recordAlertDelivery(client, alert, {
+                      channel: "email",
+                      status: "blocked",
+                      errorMessage: errorCode,
+                      metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode, recipient: rcpt, ...renewalAlertGroups }),
+                    });
                     continue;
                   }
                   if (priorEmailSuccess.has(recipientKey)) {
@@ -2391,6 +2403,7 @@ export async function deliveryWorkerJob({
                   }
                   emailSends += 1;
                   const res = await sendEmailNotification({
+                    logRef: { alertId: alert.id },
                     to: rcpt,
                     subject,
                     text,
@@ -2405,24 +2418,16 @@ export async function deliveryWorkerJob({
                       await deliveryState.assertRecipient(client, alert.workspace_id, "email", { contactId: contactIdByEmail.get(rcpt), destination: rcpt });
                     },
                   });
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "email",
-                      res.success ? "success" : "failed",
-                      res.success ? null : res.error || null,
-                      JSON.stringify({
-                        group_id: groupIdUsed,
-                        recipient: rcpt,
-                        ...renewalAlertGroups,
-                      }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "email",
+                    status: res.success ? "success" : "failed",
+                    errorMessage: res.success ? null : res.error || null,
+                    metadata: JSON.stringify({
+                      group_id: groupIdUsed,
+                      recipient: rcpt,
+                      ...renewalAlertGroups,
+                    }),
+                  });
                   // Increment metric for each email delivery attempt
                   try {
                     cDelivery
@@ -2433,9 +2438,7 @@ export async function deliveryWorkerJob({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   channelRecipients[recipientKey] = res.success
                     ? { state: "sent" }
@@ -2474,9 +2477,7 @@ export async function deliveryWorkerJob({
                   webhooks = [];
                 }
               } catch (_err) {
-                logger.debug("Non-critical operation failed", {
-                  error: _err.message,
-                });
+                logger.debug("Non-critical operation failed", failureMetadata(_err));
               }
               if (webhooks.length === 0) {
                 success = false;
@@ -2525,27 +2526,21 @@ export async function deliveryWorkerJob({
                     webhookEndpoints[blankHash] = "permanent";
                     if (priorPermanent.has(blankHash)) continue;
                     errors.push(`${kind}: Invalid webhook URL`);
-                    await client.query(
-                      `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                       VALUES ($1, $2, $3, $4, 'webhooks', 'failed', $5, $6)`,
-                      [
-                        alert.id,
-                        alert.owner_user_id,
-                        alert.token_id,
-                        alert.workspace_id,
-                        "Invalid webhook URL",
-                        JSON.stringify({
-                          kind,
-                          urlDomain: null,
-                          urlHash: blankHash,
-                          group_id: groupIdUsedForWebhooks,
-                          ...renewalAlertGroups,
-                          terminal: true,
-                          code: "WEBHOOK_INVALID_URL",
-                          retryGeneration: webhookGeneration,
-                        }),
-                      ],
-                    );
+                    await recordAlertDelivery(client, alert, {
+                      channel: "webhooks",
+                      status: "failed",
+                      errorMessage: "Invalid webhook URL",
+                      metadata: JSON.stringify({
+                        kind,
+                        urlDomain: null,
+                        urlHash: blankHash,
+                        group_id: groupIdUsedForWebhooks,
+                        ...renewalAlertGroups,
+                        terminal: true,
+                        code: "WEBHOOK_INVALID_URL",
+                        retryGeneration: webhookGeneration,
+                      }),
+                    });
                     continue;
                   }
                   consideredEndpoints += 1;
@@ -2713,9 +2708,7 @@ export async function deliveryWorkerJob({
                       );
                       certRenewalWebhookJob = jobRes.rows[0] || null;
                     } catch (_err) {
-                      logger.debug("Non-critical operation failed", {
-                        error: _err.message,
-                      });
+                      logger.debug("Non-critical operation failed", failureMetadata(_err));
                     }
                   }
 
@@ -2771,9 +2764,7 @@ export async function deliveryWorkerJob({
                   try {
                     endTimer();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   if (res.skipped) {
                     succeededEndpoints += 1;
@@ -2789,13 +2780,17 @@ export async function deliveryWorkerJob({
                       )
                       .inc();
                   } catch (_) {
-                    logger.debug("Metrics recording failed", {
-                      error: _.message,
-                    });
+                    logger.debug("Metrics recording failed", failureMetadata(_));
                   }
                   const endpointTerminal = !res.success && webhookEndpointTerminal(res);
                   if (!res.success) {
                     errors.push(`${kind}: ${res.error}`);
+                    logger.warn("webhook-send-failed", {
+                      alertId: alert.id,
+                      workspaceId: alert.workspace_id,
+                      kind,
+                      ...failureMetadata(res),
+                    });
                     if (endpointTerminal) {
                       permanentEndpoints += 1;
                       webhookEndpoints[urlHash] = "permanent";
@@ -2809,43 +2804,35 @@ export async function deliveryWorkerJob({
                     priorSuccess.add(urlHash);
                   }
                   // Log each individual webhook delivery attempt
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "webhooks",
-                      res.success ? "success" : "failed",
-                      res.success ? null : res.error || null,
-                      JSON.stringify({
-                        kind,
-                        urlDomain: webhookLogDomain(url),
-                        urlHash,
-                        ...(kind === "pagerduty" && { destination_id: urlHash }),
-                        group_id: groupIdUsedForWebhooks,
-                        ...renewalAlertGroups,
-                        payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
-                          ? "endpoint_health"
-                          : isCertRenewalFailedWebhook
-                            ? "cert_renewal_failed"
-                            : isAgentHealthWebhook
-                              ? "agent_health"
-                              : "token_expiry",
-                        endpoint_transition: isEndpointHealthWebhook
-                          ? tokenData?.transition || null
-                          : null,
-                        agent_transition: isAgentHealthWebhook
-                          ? tokenData?.transition || null
-                          : null,
-                        terminal: endpointTerminal === true,
-                        retryGeneration: webhookGeneration,
-                        ...(res.code ? { code: res.code } : {}),
-                      }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "webhooks",
+                    status: res.success ? "success" : "failed",
+                    errorMessage: res.success ? null : res.error || null,
+                    metadata: JSON.stringify({
+                      kind,
+                      urlDomain: webhookLogDomain(url),
+                      urlHash,
+                      ...(kind === "pagerduty" && { destination_id: urlHash }),
+                      group_id: groupIdUsedForWebhooks,
+                      ...renewalAlertGroups,
+                      payload_type: isDistributionAlert(alert) ? "certops_distribution" : isEndpointHealthWebhook
+                        ? "endpoint_health"
+                        : isCertRenewalFailedWebhook
+                          ? "cert_renewal_failed"
+                          : isAgentHealthWebhook
+                            ? "agent_health"
+                            : "token_expiry",
+                      endpoint_transition: isEndpointHealthWebhook
+                        ? tokenData?.transition || null
+                        : null,
+                      agent_transition: isAgentHealthWebhook
+                        ? tokenData?.transition || null
+                        : null,
+                      terminal: endpointTerminal === true,
+                      retryGeneration: webhookGeneration,
+                      ...(res.code ? { code: res.code } : {}),
+                    }),
+                  });
                 }
                 if (delegatedDistributionRecovery) {
                   const historical = await client.query(`SELECT destination_id,resolved_at FROM certops_distribution_pagerduty
@@ -2910,9 +2897,7 @@ export async function deliveryWorkerJob({
                   }
                   contactsLoaded = true;
                 } catch (_err) {
-                  logger.debug("Non-critical operation failed", {
-                    error: _err.message,
-                  });
+                  logger.debug("Non-critical operation failed", failureMetadata(_err));
                 }
 
                 // Org-level soft rate limiter per minute (safety valve)
@@ -2981,19 +2966,12 @@ export async function deliveryWorkerJob({
                     ? "RECIPIENT_VERIFICATION_UNAVAILABLE"
                     : (gatedPhones.code || "NO_VERIFIED_RECIPIENTS");
                   errorMessage = errorCode;
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                     VALUES ($1,$2,$3,$4,'whatsapp',$5,$6,$7)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      infrastructure ? "failed" : "blocked",
-                      errorCode,
-                      JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
-                    ],
-                  );
+                  await recordAlertDelivery(client, alert, {
+                    channel: "whatsapp",
+                    status: infrastructure ? "failed" : "blocked",
+                    errorMessage: errorCode,
+                    metadata: JSON.stringify({ group_id: groupIdUsed, code: errorCode }),
+                  });
                 } else if (trimmed.length === 0) {
                   success = false;
                   errorCode = eligibilityTerminal ? gated.code || "NO_VERIFIED_RECIPIENTS" : null;
@@ -3025,28 +3003,21 @@ export async function deliveryWorkerJob({
                     success = false;
                     errorMessage = isDistributionAlert(alert)?"WHATSAPP_DISTRIBUTION_TEMPLATE_NOT_CONFIGURED":"WHATSAPP_ENDPOINT_TEMPLATE_NOT_CONFIGURED";
                     errorCode = errorMessage;
+                    logger.warn("whatsapp-send-failed", { alertId: alert.id, errorCode });
                     try {
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "whatsapp",
-                          "failed",
-                          errorMessage,
-                          JSON.stringify({
-                            group_id: groupIdUsed,
-                            reason:
-                              "Set TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN and TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED in environment variables or System Settings",
-                          }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "whatsapp",
+                        status: "failed",
+                        errorMessage,
+                        metadata: JSON.stringify({
+                          group_id: groupIdUsed,
+                          reason:
+                            "Set TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_DOWN and TWILIO_WHATSAPP_ALERT_CONTENT_SID_ENDPOINT_RECOVERED in environment variables or System Settings",
+                        }),
+                      });
                     } catch (_logErr) {
                       logger.debug("Delivery log write failed", {
-                        error: _logErr?.message,
+                        ...failureMetadata(_logErr),
                       });
                     }
                   } else {
@@ -3182,18 +3153,12 @@ export async function deliveryWorkerJob({
                         if (liveCode === "RECIPIENT_VERIFICATION_UNAVAILABLE") {
                           verificationDeferred = true;
                           channelRecipients[String(rcpt).trim()] = { state: "unavailable", code: liveCode };
-                          await client.query(
-                            `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                             VALUES ($1,$2,$3,$4,'whatsapp','failed',$5,$6)`,
-                            [
-                              alert.id,
-                              alert.owner_user_id,
-                              alert.token_id,
-                              alert.workspace_id,
-                              liveCode,
-                              JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
-                            ],
-                          );
+                          await recordAlertDelivery(client, alert, {
+                            channel: "whatsapp",
+                            status: "failed",
+                            errorMessage: liveCode,
+                            metadata: JSON.stringify({ group_id: groupIdUsed, code: liveCode, recipient: rcpt }),
+                          });
                           continue;
                         }
                         whatsAppEligibilitySkips += 1;
@@ -3212,6 +3177,7 @@ export async function deliveryWorkerJob({
                       }
                       whatsAppSends += 1;
                       const res = await sendWhatsApp({
+                        logRef: { alertId: alert.id },
                         to: rcpt,
                         body: null,
                         contentSid: selectedContentSid,
@@ -3220,10 +3186,8 @@ export async function deliveryWorkerJob({
                       });
                       try {
                         endTimerWA();
-                      } catch (_err) {
-                        logger.warn("WhatsApp operation failed", {
-                          error: _err.message,
-                        });
+                      } catch (error) {
+                        logger.warn("WhatsApp operation failed", failureMetadata(error));
                       }
                       try {
                         cDelivery
@@ -3234,39 +3198,29 @@ export async function deliveryWorkerJob({
                           )
                           .inc();
                       } catch (_) {
-                        logger.debug("Metrics recording failed", {
-                          error: _.message,
-                        });
+                        logger.debug("Metrics recording failed", failureMetadata(_));
                       }
-                      await client.query(
-                        `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                        [
-                          alert.id,
-                          alert.owner_user_id,
-                          alert.token_id,
-                          alert.workspace_id,
-                          "whatsapp",
-                          res.success ? "success" : "failed",
-                          res.success ? null : res.error || null,
-                          JSON.stringify({
-                            group_id: groupIdUsed,
-                            recipient: rcpt,
-                            messageSid: res.messageSid || null,
-                            contentSid: selectedContentSid,
-                            payload_type: isEndpointHealthWhatsApp
-                              ? "endpoint_health"
-                              : "token_expiry",
-                            template_kind: isEndpointHealthWhatsApp
-                              ? endpointTransition === "down"
-                                ? "endpoint_down"
-                                : "endpoint_recovered"
-                              : isExpired
-                                ? "token_expired"
-                                : "token_expires",
-                          }),
-                        ],
-                      );
+                      await recordAlertDelivery(client, alert, {
+                        channel: "whatsapp",
+                        status: res.success ? "success" : "failed",
+                        errorMessage: res.success ? null : res.error || null,
+                        metadata: JSON.stringify({
+                          group_id: groupIdUsed,
+                          recipient: rcpt,
+                          messageSid: res.messageSid || null,
+                          contentSid: selectedContentSid,
+                          payload_type: isEndpointHealthWhatsApp
+                            ? "endpoint_health"
+                            : "token_expiry",
+                          template_kind: isEndpointHealthWhatsApp
+                            ? endpointTransition === "down"
+                              ? "endpoint_down"
+                              : "endpoint_recovered"
+                            : isExpired
+                              ? "token_expired"
+                              : "token_expires",
+                        }),
+                      });
                       channelRecipients[String(rcpt).trim()] = res.success
                         ? { state: "sent" }
                         : { state: "failed", code: res.error || "PARTIAL_FAILURE" };
@@ -3294,24 +3248,14 @@ export async function deliveryWorkerJob({
               // make a later replay treat the opt-out as retryable.
               if (!success && trimmed.length === 0 && !eligibilityTerminal) {
                 try {
-                  await client.query(
-                    `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message, metadata)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                    [
-                      alert.id,
-                      alert.owner_user_id,
-                      alert.token_id,
-                      alert.workspace_id,
-                      "whatsapp",
-                      errorMessage === "ORG_RATE_LIMIT" ? "deferred" : "failed",
-                      errorMessage,
-                      JSON.stringify({ group_id: groupIdUsed }),
-                    ],
-                  );
-                } catch (_err) {
-                  logger.warn("WhatsApp operation failed", {
-                    error: _err.message,
+                  await recordAlertDelivery(client, alert, {
+                    channel: "whatsapp",
+                    status: errorMessage === "ORG_RATE_LIMIT" ? "deferred" : "failed",
+                    errorMessage,
+                    metadata: JSON.stringify({ group_id: groupIdUsed }),
                   });
+                } catch (error) {
+                  logger.warn("WhatsApp operation failed", failureMetadata(error));
                 }
                 try {
                   cDelivery
@@ -3322,9 +3266,7 @@ export async function deliveryWorkerJob({
                     )
                     .inc();
                 } catch (_) {
-                  logger.debug("Metrics recording failed", {
-                    error: _.message,
-                  });
+                  logger.debug("Metrics recording failed", failureMetadata(_));
                 }
               }
             }
@@ -3335,31 +3277,27 @@ export async function deliveryWorkerJob({
             success = false;
             errorMessage = e.message;
             if (e.message === "RECIPIENT_VERIFICATION_UNAVAILABLE") errorCode = e.message;
+            logger.error("Alert channel delivery failed", {
+              alertId: alert.id,
+              workspaceId: alert.workspace_id,
+              channel,
+              ...failureMetadata(e),
+            });
             // Catch-all: if an exception occurred during WhatsApp processing, log it
             if (channel === "whatsapp") {
               try {
-                await client.query(
-                  `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-                  [
-                    alert.id,
-                    alert.owner_user_id,
-                    alert.token_id,
-                    alert.workspace_id,
-                    "whatsapp",
-                    "failed",
-                    e.message,
-                  ],
-                );
-              } catch (_err) {
-                logger.warn("WhatsApp operation failed", {
-                  error: _err.message,
+                await recordAlertDelivery(client, alert, {
+                  channel: "whatsapp",
+                  status: "failed",
+                  errorMessage: e.message,
                 });
+              } catch (error) {
+                logger.warn("WhatsApp operation failed", failureMetadata(error));
               }
               try {
                 cDelivery.labels("whatsapp", "whatsapp", "failed").inc();
               } catch (_) {
-                logger.debug("Metrics recording failed", { error: _.message });
+                logger.debug("Metrics recording failed", failureMetadata(_));
               }
             }
           }
@@ -3372,25 +3310,15 @@ export async function deliveryWorkerJob({
             channel !== "whatsapp"
           ) {
             const endTimer = hLatency.labels(channel, channel).startTimer();
-            await client.query(
-              `INSERT INTO alert_delivery_log (alert_queue_id, user_id, token_id, workspace_id, channel, status, error_message)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-              [
-                alert.id,
-                alert.owner_user_id,
-                alert.token_id,
-                alert.workspace_id,
-                channel,
-                success ? "success" : "failed",
-                errorMessage,
-              ],
-            );
+            await recordAlertDelivery(client, alert, {
+              channel,
+              status: success ? "success" : "failed",
+              errorMessage,
+            });
             try {
               endTimer();
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
 
@@ -3427,7 +3355,7 @@ export async function deliveryWorkerJob({
                 .labels(channel, channel, success ? "success" : "failed")
                 .inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           }
           if (!success) {
@@ -3480,7 +3408,7 @@ export async function deliveryWorkerJob({
             try {
               cRetry.labels(channel, "auto").inc();
             } catch (_) {
-              logger.debug("Metrics recording failed", { error: _.message });
+              logger.debug("Metrics recording failed", failureMetadata(_));
             }
           } else if (success) {
             if (channel === "email") newAttemptsEmail = 0;
@@ -3595,8 +3523,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const failedChannels = deliveryOutcome.channels;
@@ -3639,8 +3567,8 @@ export async function deliveryWorkerJob({
                   contact_group_name: contactGroupName,
                 },
               });
-            } catch (_err) {
-              logger.warn("WhatsApp operation failed", { error: _err.message });
+            } catch (error) {
+              logger.warn("WhatsApp operation failed", failureMetadata(error));
             }
           }
           const terminalRes = await client.query(
@@ -3780,9 +3708,7 @@ export async function deliveryWorkerJob({
                 },
               });
             } catch (_err) {
-              logger.debug("Non-critical operation failed", {
-                error: _err.message,
-              });
+              logger.debug("Non-critical operation failed", failureMetadata(_err));
             }
           }
         }
@@ -3870,7 +3796,7 @@ export async function deliveryWorkerJob({
   try {
     await withClient(raiseTerminalPlanLimitedIncidents);
   } catch (err) {
-    logger.warn("Plan-limited incident sweep failed", { error: err.message });
+    logger.warn("Plan-limited incident sweep failed", failureMetadata(err));
   }
 
   // Reconcile stale bell incidents even when no ordinary queue row was claimed.
@@ -3883,7 +3809,7 @@ export async function deliveryWorkerJob({
       await withClient(reconcileStaleDeliveryIncidents);
     } catch (err) {
       logger.warn("Delivery incident reconciliation failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3901,7 +3827,7 @@ export async function deliveryWorkerJob({
       );
     } catch (err) {
       logger.warn("Operational incident email retry sweep failed", {
-        error: err.message,
+        ...failureMetadata(err),
       });
     }
   }
@@ -3956,7 +3882,7 @@ export async function deliveryWorkerJob({
         try {
           gMonthlyChannelUsage.labels(String(r.channel)).set(r.c || 0);
         } catch (_err) {
-          logger.warn("DB operation failed", { error: _err.message });
+          logger.warn("DB operation failed", failureMetadata(_err));
         }
       }
 
@@ -3970,11 +3896,11 @@ export async function deliveryWorkerJob({
         const ts = lastSuccessRes.rows[0]?.ts;
         if (ts) gDeliveryLastSuccessUnix.set(Number(ts));
       } catch (_err) {
-        logger.debug("Metrics recording failed", { error: _err.message });
+        logger.debug("Metrics recording failed", failureMetadata(_err));
       }
     });
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 
   // Only close pool for one-shot execution. Long-running runners keep it open.
@@ -3986,7 +3912,7 @@ export async function deliveryWorkerJob({
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-pool-end-error",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
@@ -3995,12 +3921,12 @@ export async function deliveryWorkerJob({
   try {
     gRunnerUp.labels("delivery-worker").set(1);
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
   try {
     await pushMetrics("delivery-worker");
   } catch (_) {
-    logger.debug("Metrics recording failed", { error: _.message });
+    logger.debug("Metrics recording failed", failureMetadata(_));
   }
 }
 
@@ -4011,15 +3937,7 @@ if (isNodeEntrypoint(import.meta.url)) {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  deliveryWorkerJob().catch(async (e) => {
-    logger.error(
-      JSON.stringify({
-        level: "ERROR",
-        message: "delivery-worker-error",
-        error: e.message,
-        stack: e.stack,
-      }),
-    );
+  deliveryWorkerJob().catch(async () => {
     try {
       if (!isShuttingDown) {
         await pool.end();
@@ -4029,7 +3947,7 @@ if (isNodeEntrypoint(import.meta.url)) {
         JSON.stringify({
           level: "ERROR",
           message: "delivery-worker-error-cleanup-failed",
-          error: err.message,
+          ...failureMetadata(err),
         }),
       );
     }
