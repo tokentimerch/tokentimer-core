@@ -35,7 +35,7 @@ COPY --chown=tokentimer:tokentimer apps/api/services/certops/controllerObservati
 RUN rm -rf /app/apps/k8s-controller/node_modules /app/packages/log-scrub/node_modules \
     && pnpm install --prod --frozen-lockfile --filter @tokentimer/k8s-controller... \
     && js_yaml_store="$(find /app/node_modules/.pnpm -maxdepth 1 -type d -name 'js-yaml@*' | sed 's|.*/||' | sort)" \
-    && test "$js_yaml_store" = "js-yaml@4.3.2" \
+    && test "$js_yaml_store" = "js-yaml@4.3.3" \
     && rm -f package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc \
     && corepack disable \
     && rm -rf /root/.cache/node/corepack /root/.cache/pnpm /root/.local/share/pnpm \

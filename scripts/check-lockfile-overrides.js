@@ -16,15 +16,15 @@ const pkgPath = path.join(repoRoot, "package.json");
 // name -> { major: expected version } ; major "*" means any major.
 // Keep in sync with the overrides block in pnpm-workspace.yaml.
 const REQUIRED_PINS = {
-  glob: { 7: "forbidden", 8: "forbidden", 9: "14.0.6", 10: "14.0.6", 11: "14.0.6", 12: "14.0.6", 13: "14.0.6", 14: "14.0.6" },
+  glob: { 7: "forbidden", 8: "forbidden", 9: "15.0.20", 10: "15.0.20", 11: "15.0.20", 12: "15.0.20", 13: "15.0.20", 14: "15.0.20", 15: "15.0.20" },
   tar: { "*": "7.5.7" },
   "fast-xml-builder": { "*": "1.3.2" },
   "fast-xml-parser": { "*": "5.12.1" },
-  minimatch: { "*": "11.0.25" },
+  minimatch: { "*": "11.0.31" },
   "brace-expansion": { "*": "5.1.6" },
   "path-to-regexp": { "*": "8.4.0" },
   yaml: { "*": "1.10.3" },
-  "js-yaml": { "*": "4.3.2" },
+  "js-yaml": { "*": "4.3.3" },
   nodemailer: { "*": "10.1.4" },
   sharp: { "*": "0.35.5" },
   "source-map-js": { "*": "1.2.2" },
@@ -48,7 +48,7 @@ const REQUIRED_PINS = {
   qs: { "*": "6.16.1" },
   "ip-address": { "*": "10.7.4" },
   "form-data": { "*": "4.0.6" },
-  ws: { "*": "8.23.0" },
+  ws: { "*": "8.23.4" },
   "fast-uri": { "*": "3.1.9" },
   "proxy-addr": { "*": "2.0.8" },
 };
