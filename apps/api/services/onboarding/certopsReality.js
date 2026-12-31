@@ -10,9 +10,11 @@ const { listAgents } = require("../certops/agentRegistry");
 const { consumerMatrix } = require("../certops/materialDistribution");
 const { hasFreshCapability } = require("../certops/agentJobEligibility");
 const { qualifiesAdcsPreflight, ADCS_PREFLIGHT_MAX_AGE_MS } = require("../certops/adcsPreflightGate");
+const { CLOSED_WITHOUT_CERTIFICATE_SQL, endedBeforeSubmission } = require("../certops/certificateEnrollments");
 const {
   CONTINUATION_STATES,
   DEFAULT_POLL_INTERVAL_SECONDS,
+  TERMINAL: CLOSED_ENROLLMENT_STATES,
 } = require("../certops/enrollmentLifecycle");
 
 // Operations that only exist once execution is switched on in the agent.
@@ -320,7 +322,8 @@ const MAX_SESSION_CERTIFICATES = 20;
  * chosen issuer's profiles when the operator reuses an issuer, else profiles
  * created since the session began). The last kind exists long before the
  * first enrollment. tokenId is null until the certificate has an inventory
- * token, and only tokens that still exist are returned.
+ * token, and only tokens that still exist are returned. A request that closed
+ * without a certificate is left out: the guide would wait for its token.
  */
 async function loadSessionCertificates(
   pool,
@@ -351,6 +354,7 @@ async function loadSessionCertificates(
           AND ($3::uuid IS NULL OR e.issuer_id = $3::uuid)
           AND ($4::uuid IS NULL OR e.agent_id = $4::uuid)
           AND mc.status NOT IN ('decommissioned')
+          AND NOT (mc.token_id IS NULL AND ${CLOSED_WITHOUT_CERTIFICATE_SQL})
         ORDER BY e.created_at DESC
         LIMIT ${MAX_SESSION_CERTIFICATES}`,
       [workspaceId, since, issuerId, selectedAgent],
@@ -533,11 +537,14 @@ async function loadAdcsReality(
   let storeIssuance = null;
   if ([issueJobId, agentId, issuerId].every((id) => typeof id === "string" && UUID_PATTERN.test(id))) {
     const result = await pool.query(
-      `SELECT j.id AS job_id, j.status AS job_status, e.id AS enrollment_id, e.state AS enrollment_state,
+      `SELECT j.id AS job_id, j.status AS job_status, j.error_code, j.error_message, j.claimed_by_agent_id, j.attempt_count, j.mode,
+              j.needs_operator_reconciliation, e.id AS enrollment_id, e.state AS enrollment_state,
+              e.current_job_id, e.request_id, e.operator_request_id, e.next_poll_at, latest.status AS latest_job_status,
               e.certificate_id, e.agent_id, e.issuer_id, mc.status AS certificate_status, mc.fingerprint_sha256
          FROM certificate_jobs j
          JOIN certificate_enrollments e ON e.workspace_id=j.workspace_id AND e.id=j.enrollment_id
          JOIN managed_certificates mc ON mc.workspace_id=e.workspace_id AND mc.id=e.certificate_id
+         LEFT JOIN certificate_jobs latest ON latest.workspace_id=e.workspace_id AND latest.id=e.current_job_id
         WHERE j.workspace_id=$1 AND j.id=$2::uuid AND j.operation='issue'
           AND e.agent_id=$3::uuid AND j.assigned_agent_id=e.agent_id
           AND e.issuer_id=$4::uuid AND e.deploy_target->>'type'='windows-cert-store'
@@ -550,6 +557,21 @@ async function loadAdcsReality(
       agentId: row.agent_id, issuerId: row.issuer_id, jobStatus: row.job_status,
       enrollmentState: row.enrollment_state, requested: true,
       installed: row.enrollment_state === "installed" && row.certificate_status === "active" && Boolean(row.fingerprint_sha256),
+      // True only when nothing can have reached the CA, so asking again is safe.
+      neverSubmitted: endedBeforeSubmission({
+        enrollment: { state: row.enrollment_state, currentJobId: row.current_job_id,
+          requestId: row.request_id, operatorRequestId: row.operator_request_id },
+        job: { id: row.job_id, status: row.job_status, mode: row.mode, attemptCount: row.attempt_count, errorCode: row.error_code, errorMessage: row.error_message,
+          claimedByAgentId: row.claimed_by_agent_id, needsOperatorReconciliation: row.needs_operator_reconciliation },
+      }),
+      // Later attempts run in jobs of their own, so jobStatus cannot tell this:
+      // with no attempt active or planned, only an operator can move it on. The
+      // scheduler never replaces a lost attempt, even when a date is planned.
+      stalled: !CLOSED_ENROLLMENT_STATES.has(row.enrollment_state) &&
+        !ACTIVE_JOB_STATUSES.includes(row.latest_job_status) &&
+        (row.next_poll_at == null || row.latest_job_status === LOST_JOB_STATUS),
+      // Job approval holds the later attempts too, not only the first job.
+      awaitingApproval: row.latest_job_status === "pending_approval",
       served: null,
     };
   }
@@ -598,9 +620,9 @@ async function loadAdcsReality(
 // claims a due row (next_poll_at <= now) and clears next_poll_at, so a poll
 // date that stays in the past with no job running means nobody is scheduling.
 // A row waiting on the CA has a future poll date, and one waiting on a human
-// (an approved job, or an uncertain submission with no operator request id)
-// is skipped. The 2x poll interval and 5 minute floor absorb a worker that
-// starts fresh every minute (Helm) and a slow sweep.
+// (an approved job, a lost job, or an uncertain submission with no operator
+// request id) is skipped. The 2x poll interval and 5 minute floor absorb a
+// worker that starts fresh every minute (Helm) and a slow sweep.
 const ENROLLMENT_OVERDUE_MIN_SECONDS = 5 * 60;
 const ENROLLMENT_OVERDUE_SCAN_LIMIT = 200;
 const ACTIVE_JOB_STATUSES = [
@@ -610,6 +632,7 @@ const ACTIVE_JOB_STATUSES = [
   "claimed",
   "running",
 ];
+const LOST_JOB_STATUS = "orphaned_unknown_effect";
 
 function snapshotPollSeconds(bytes) {
   try {
@@ -642,7 +665,7 @@ async function loadOverdueEnrollments(
         AND (e.state <> 'submission_uncertain' OR e.operator_request_id IS NOT NULL)
       ORDER BY e.next_poll_at ASC
       LIMIT ${ENROLLMENT_OVERDUE_SCAN_LIMIT}`,
-    [workspaceId, [...CONTINUATION_STATES], floor, ACTIVE_JOB_STATUSES],
+    [workspaceId, [...CONTINUATION_STATES], floor, [...ACTIVE_JOB_STATUSES, LOST_JOB_STATUS]],
   );
   let count = 0;
   let oldest = null;

@@ -88,6 +88,41 @@ async function findOpenEnrollment(db, workspaceId, certificateId) {
 // This refusal is emitted before the agent creates a key or submits to AD CS.
 // Other failures may have unknown effects and must never use this retry path.
 const LOCAL_DRY_RUN_REFUSAL = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
+// The agent refuses at the same point when none of its enrollment rules allows the request.
+const LOCAL_RULE_REFUSAL = "ADCS_CA_CONFIG_UNSAFE: Local enrollment rule refused before key generation and CA submission. [tt-adcs-no-key-no-submit-v1]";
+
+// Whether this first request ended before the agent prepared or sent anything:
+// an approver refused it before any claim, or the agent is still in dry run
+// (the proof retryDryRunBlockedRenewal uses). Expects the job of the
+// enrollment's own agent. A job that stopped for any other reason may have
+// reached the CA.
+function endedBeforeSubmission({ enrollment, job }) {
+  if (enrollment.state !== "requested" || enrollment.requestId != null || enrollment.operatorRequestId != null ||
+      String(enrollment.currentJobId) !== String(job.id) || job.needsOperatorReconciliation === true) return false;
+  if (job.status === "rejected") {
+    return job.errorCode === "CERTOPS_APPROVAL_REJECTED" && job.claimedByAgentId == null && Number(job.attemptCount) === 0;
+  }
+  return job.status === "blocked" && job.mode === "real" && job.errorCode === "AGENT_RESULT_BLOCKED" && job.errorMessage === LOCAL_DRY_RUN_REFUSAL;
+}
+
+// Whether no attempt of this enrollment can have reached the CA: no agent took
+// one of its jobs, or each agent that did refused it before it made a key.
+// Every job counts, because a retry or a recovery replaces the current one.
+const NO_ATTEMPT_SENT_SQL = `e.request_id IS NULL AND e.operator_request_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM certificate_jobs tried
+    WHERE tried.workspace_id=e.workspace_id AND tried.enrollment_id=e.id
+      AND (tried.attempt_count > 0 OR tried.claimed_by_agent_id IS NOT NULL)
+      AND (tried.needs_operator_reconciliation IS NOT TRUE AND (
+        (tried.status='blocked' AND tried.mode='real' AND tried.error_code='AGENT_RESULT_BLOCKED'
+          AND tried.error_message='${LOCAL_DRY_RUN_REFUSAL}')
+        OR (tried.status='rejected' AND tried.error_code='issuer_not_allowlisted'
+          AND tried.error_message='${LOCAL_RULE_REFUSAL}'))) IS NOT TRUE)`;
+const NOTHING_SENT_SQL = `e.state = 'requested' AND ${NO_ATTEMPT_SENT_SQL}`;
+
+// A closed enrollment that certainly left no certificate: the CA denied it, or
+// it ended before anything was sent.
+const CLOSED_WITHOUT_CERTIFICATE_SQL = `(e.state = 'denied'
+  OR (e.state IN ('cancelled', 'refused') AND ${NO_ATTEMPT_SENT_SQL}))`;
 
 // Only an initial, explicit local-policy rejection proves that AD CS was not
 // contacted. A generic refused state can also follow an uncertain submission.
@@ -100,7 +135,7 @@ const SAFE_INITIAL_LOCAL_REFUSAL_SQL = `e.state = 'refused' AND e.last_error_cod
       AND local_job.operation='renew' AND local_job.status='rejected'
       AND local_job.needs_operator_reconciliation IS FALSE
       AND local_job.error_code='issuer_not_allowlisted'
-      AND local_job.error_message='ADCS_CA_CONFIG_UNSAFE: Local enrollment rule refused before key generation and CA submission. [tt-adcs-no-key-no-submit-v1]'
+      AND local_job.error_message='${LOCAL_RULE_REFUSAL}'
       AND local_job.result_metadata->>'rejectionReason'='issuer_not_allowlisted'
       AND local_job.result_metadata->'enrollmentResult'->>'state'='refused'
       AND local_job.result_metadata->'enrollmentResult'->>'errorCode'='ADCS_CA_CONFIG_UNSAFE')
@@ -1628,7 +1663,8 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
               e.certificate_id, e.updated_at, i.name AS issuer_name,
               i.revalidation_required, i.current_version, e.current_job_id,
               j.status AS job_status, j.error_code AS job_error_code,
-              left(j.error_message, 180) AS job_error_message
+              left(j.error_message, 180) AS job_error_message,
+              (${NOTHING_SENT_SQL}) AS nothing_sent
          FROM certificate_enrollments e
          JOIN certificate_issuers i
            ON i.workspace_id = e.workspace_id AND i.id = e.issuer_id
@@ -1667,6 +1703,8 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
         jobStatus: row.job_status || null,
         jobErrorCode: row.job_error_code || null,
         jobErrorMessage: row.job_error_message || null,
+        // Cancelling is safe without a look at the CA only when this is true.
+        nothingSent: row.nothing_sent === true,
         ...snapshot,
       };
     }),
@@ -1675,6 +1713,7 @@ async function listEnrollments({ client, workspaceId, limit = 50, offset = 0 }) 
 }
 
 module.exports = {
+  CLOSED_WITHOUT_CERTIFICATE_SQL,
   OPEN_ENROLLMENT_STATES,
   findOpenEnrollment,
   isSafeInitialLocalRefusal,
@@ -1688,6 +1727,7 @@ module.exports = {
   createIssuer,
   discardUnconfiguredIssuer,
   dispatchPreflight,
+  endedBeforeSubmission,
   listEnrollments,
   listIssuers,
   loadDispatchEnrollment,

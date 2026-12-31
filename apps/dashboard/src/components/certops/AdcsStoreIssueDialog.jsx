@@ -28,6 +28,7 @@ import {
 import { listAgents } from './certopsAgentsApi';
 import { createJob } from './certopsJobsApi';
 import { useAdcsStoreIssueAttempts } from './AdcsStoreIssueAttempts.jsx';
+import JobActivity from '../onboarding/JobActivity.jsx';
 
 const REQUIRED_CAPABILITIES = [
   'windows-store-only-adcs-v1',
@@ -271,24 +272,31 @@ function WorkspaceStoreIssueDialog({
                 </AlertDescription>
               </Alert>
             ) : job ? (
-              <Alert status='info'>
-                <AlertIcon />
-                <AlertDescription>
-                  Issuance requested. Follow the job to confirm installation.
-                  Automatic renewal is off.
-                  {inRouter ? (
-                    <Button
-                      as={RouterLink}
-                      to={`/certops/jobs?workspace=${encodeURIComponent(workspaceId)}&job=${encodeURIComponent(job.id)}`}
-                      size='sm'
-                      variant='link'
-                      ml={2}
-                    >
-                      Open job
-                    </Button>
-                  ) : null}
-                </AlertDescription>
-              </Alert>
+              <>
+                <Alert status='info'>
+                  <AlertIcon />
+                  <AlertDescription>
+                    Issuance requested. Follow the job to confirm installation.
+                    Automatic renewal is off.
+                  </AlertDescription>
+                </Alert>
+                <JobActivity
+                  workspaceId={workspaceId}
+                  jobId={job.id}
+                  title='What happened to this request'
+                />
+                {inRouter ? (
+                  <Button
+                    {...modal.outlineButtonProps}
+                    as={RouterLink}
+                    to={`/certops/jobs?workspace=${encodeURIComponent(workspaceId)}&job=${encodeURIComponent(job.id)}`}
+                    size='sm'
+                    alignSelf='flex-start'
+                  >
+                    Open job
+                  </Button>
+                ) : null}
+              </>
             ) : attempt ? (
               <Alert status={busy ? 'info' : 'warning'}>
                 <AlertIcon />

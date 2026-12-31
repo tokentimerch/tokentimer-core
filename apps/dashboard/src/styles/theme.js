@@ -640,7 +640,11 @@ const components = {
         return {
           bg: `${colorScheme}.${shade}`,
           color: 'white',
-          _hover: { bg: `${colorScheme}.${shade + 100}` },
+          _hover: {
+            bg: `${colorScheme}.${shade + 100}`,
+            // Chakra turns a hovered disabled or loading button pale.
+            _disabled: { bg: `${colorScheme}.${shade}` },
+          },
           _active: { bg: `${colorScheme}.${Math.min(shade + 200, 900)}` },
         };
       },

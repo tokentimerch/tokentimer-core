@@ -148,7 +148,7 @@ const PATHS = [
   ['AD CS store-only', 'adcs', 'store'],
 ].map(([name, objective, destination]) => ({ name, objective, destination }));
 // A journey finished on win-1, a server installed during that journey.
-function finishedOn(path) {
+function finishedOn(path, extra = {}) {
   now = Date.parse('2026-12-25T08:00:00Z');
   const createdAt = tick();
   const world = {
@@ -218,6 +218,7 @@ function finishedOn(path) {
         configReviewed: true,
         ...(path.destination ? { windowsDestination: path.destination } : {}),
         ...marks,
+        ...extra,
       },
     },
   };
@@ -359,6 +360,58 @@ describe('a finished Windows journey, set up again for another server', () => {
       'certops_agent',
       'certops_execution',
     ]);
+  });
+});
+describe('an AD CS store journey with a second request, set up again', () => {
+  const path = PATHS[4];
+  // "Request again" keeps the stopped request in the history. The answer to
+  // the second one never came back.
+  const second = {
+    adcsStoreRequest: { idempotencyKey: 'second', assignedAgentId: 'win-1' },
+    windowsJobHistory: [
+      {
+        destination: 'store',
+        agentId: 'win-1',
+        issuerId: 'issuer-1',
+        storeIssueJobId: 'stopped',
+      },
+    ],
+  };
+  const certops = run => run.controller.session.progress.certops;
+
+  it('starts clean for the same server and issuer', async () => {
+    const run = finishedOn(path, second);
+    await again(run, path);
+    expect(certops(run)).toEqual({});
+    expect(done(run)).toEqual([]);
+    await pickWindows(run, path, { agentId: 'win-1' });
+    await save(run, 'adcs', {
+      configReviewed: true,
+      chosenAgentConfirmed: 'win-1',
+      chosenIssuerId: 'issuer-1',
+      chosenIssuerConfirmed: 'issuer-1',
+    });
+    expect(done(run)).toEqual([
+      'certops_objective',
+      'certops_config',
+      'certops_agent',
+    ]);
+    expect(certops(run)).not.toHaveProperty('adcsStoreRequest');
+    expect(certops(run)).not.toHaveProperty('windowsJobHistory');
+  });
+
+  it('does not reach the goal that is chosen after it', async () => {
+    const run = finishedOn(path, { ...second, storeIssueJobId: null });
+    await run.controller.load();
+    await run.controller.update(clearGoal);
+    await run.controller.update(session => ({
+      intent: { ...session.intent, goal: GOAL.automate },
+      progress: progressForGoalChange(session.progress, GOAL.automate),
+    }));
+    await pickWindows(run, PATHS[2], { agentId: 'win-1' });
+    expect(done(run)).toEqual(['certops_objective']);
+    expect(certops(run)).not.toHaveProperty('adcsStoreRequest');
+    expect(certops(run)).not.toHaveProperty('windowsJobHistory');
   });
 });
 describe('a finished Windows journey, step 2 reopened', () => {

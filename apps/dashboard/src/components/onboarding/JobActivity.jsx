@@ -168,8 +168,11 @@ export function JobTimelineList({ events, label = 'Job timeline' }) {
 /**
  * Timeline and live agent output for one job, read from the server. Reads
  * the job, its event log and evidence every few seconds while the job is
- * moving and stops once it is final. The agent output panel does the same for
- * its own lines.
+ * moving and stops once it is final, or once the server says that the job is
+ * gone or not for this person. The agent output panel does the same for
+ * its own lines. `onFinal` runs once, when the job is seen in its final state.
+ * `knownStatus` is the job status that the caller already shows: once it is
+ * final, the job is read again at once, so both say the same thing.
  */
 export default function JobActivity({
   workspaceId,
@@ -177,11 +180,14 @@ export default function JobActivity({
   title = 'What happened',
   outputTitle = 'Agent output',
   showOutput = true,
+  knownStatus,
+  onFinal,
 }) {
   const { muted } = useDashboardTheme();
   const [state, setState] = useState({
     loading: true,
     error: '',
+    refused: false,
     job: null,
     logEntries: [],
     logPagination: null,
@@ -189,6 +195,9 @@ export default function JobActivity({
   });
   const [agentLines, setAgentLines] = useState([]);
   const finalRef = useRef(false);
+  const refusedRef = useRef(false);
+  const onFinalRef = useRef(onFinal);
+  onFinalRef.current = onFinal;
 
   const load = useCallback(
     async signal => {
@@ -199,21 +208,28 @@ export default function JobActivity({
           listJobEvidence(workspaceId, jobId, { limit: 100, signal }),
         ]);
         const job = jobRes.job || jobRes;
+        refusedRef.current = false;
+        const wasFinal = finalRef.current;
         finalRef.current = isJobFinal(job?.status);
         setState({
           loading: false,
           error: '',
+          refused: false,
           job,
           logEntries: logRes.items || [],
           logPagination: logRes.pagination || null,
           evidence: evidenceRes.items || [],
         });
+        if (finalRef.current && !wasFinal) onFinalRef.current?.();
       } catch (e) {
         if (signal?.aborted) return;
+        const refused = [403, 404].includes(e?.response?.status);
+        refusedRef.current = refused;
         setState(s => ({
           ...s,
           loading: false,
           error: e?.response?.data?.error || e.message || 'Could not load.',
+          refused,
         }));
       }
     },
@@ -223,10 +239,11 @@ export default function JobActivity({
   useEffect(() => {
     if (!workspaceId || !jobId) return undefined;
     finalRef.current = false;
+    refusedRef.current = false;
     const controller = new AbortController();
     load(controller.signal);
     const timer = setInterval(() => {
-      if (finalRef.current) return;
+      if (finalRef.current || refusedRef.current) return;
       load(controller.signal);
     }, POLL_MS);
     return () => {
@@ -236,6 +253,15 @@ export default function JobActivity({
   }, [workspaceId, jobId, load]);
 
   const { job } = state;
+  const behind =
+    Boolean(job) && !isJobFinal(job.status) && isJobFinal(knownStatus);
+  useEffect(() => {
+    if (!behind) return undefined;
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, [behind, load]);
+
   const events = buildJobTimeline({
     job,
     logEntries: state.logEntries,
@@ -278,7 +304,10 @@ export default function JobActivity({
       ) : null}
       {state.error ? (
         <StatusPanel status='warning' testId='job-activity-error'>
-          {state.error} The timeline is read again in a few seconds.
+          {state.error}
+          {state.refused
+            ? null
+            : ' The timeline is read again in a few seconds.'}
         </StatusPanel>
       ) : null}
       {job ? <JobTimelineList events={events} /> : null}

@@ -200,6 +200,73 @@ describe("loadAdcsReality", () => {
     }
   });
 
+  it("says that nothing was sent to the CA only when that is certain", async () => {
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const other = "44444444-4444-4444-8444-444444444444";
+    const dryRun = 'refusing mode:"real" job because local execution.dryRun is true; set execution.dryRun to false to perform real side effects, or ask the control plane for a mode:"dry_run" job';
+    const refused = { job_status: "rejected", error_code: "CERTOPS_APPROVAL_REJECTED", claimed_by_agent_id: null, attempt_count: 0 };
+    const blocked = { job_status: "blocked", error_code: "AGENT_RESULT_BLOCKED", error_message: dryRun, claimed_by_agent_id: other, attempt_count: 1 };
+    const cases = [
+      [refused, true],
+      [blocked, true],
+      [{ ...refused, claimed_by_agent_id: other }, false],
+      // A requeue clears the agent, so the count is what proves no claim.
+      [{ ...refused, attempt_count: 1 }, false],
+      [{ ...refused, error_code: "issuer_not_allowlisted" }, false],
+      [{ ...blocked, mode: "dry_run" }, false],
+      // The agent also answers "blocked" when it loses its lease half way.
+      [{ ...blocked, error_message: "lease renew aborted: lease expired" }, false],
+      [{ ...blocked, enrollment_state: "submission_uncertain" }, false],
+      [{ ...blocked, request_id: 42 }, false],
+      [{ ...blocked, operator_request_id: "42" }, false],
+      [{ ...blocked, current_job_id: other }, false],
+      [{ ...blocked, needs_operator_reconciliation: true }, false],
+      [{ job_status: "failed", error_code: "AGENT_RESULT_FAILED" }, false],
+      [{ job_status: "running" }, false],
+    ];
+    for (const [facts, expected] of cases) {
+      const row = { job_id: jobId, agent_id: jobId, issuer_id: jobId, enrollment_id: "e", certificate_id: "c",
+        enrollment_state: "requested", certificate_status: "provisioning", fingerprint_sha256: null,
+        mode: "real", attempt_count: 1, current_job_id: jobId, request_id: null, operator_request_id: null, needs_operator_reconciliation: false, ...facts };
+      const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [row] }];
+      const result = await loadAdcsReality({ query: async () => answers.shift() }, "workspace", { issueJobId: jobId, agentId: jobId, issuerId: jobId });
+      assert.equal(result.storeIssuance.neverSubmitted, expected, JSON.stringify(facts));
+    }
+  });
+
+  it("says when a store request needs an operator to move on", async () => {
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const later = new Date(Date.now() + 900000);
+    // [enrollment state, latest job, next attempt, needs an operator]
+    const cases = [
+      ["requested", "pending_approval", null, false],
+      ["submitting", "running", null, false],
+      ["submitting", "failed", later, false],
+      ["pending_issuance", "awaiting_issuer", later, false],
+      ["installing", "orphaned_unknown_effect", null, true],
+      // The scheduler never replaces a lost job, whatever date is still planned.
+      ["installing", "orphaned_unknown_effect", later, true],
+      ["submission_uncertain", "orphaned_unknown_effect", later, true],
+      ["cancelled", "orphaned_unknown_effect", later, false],
+      ["requested", "failed", null, true],
+      ["requested", "blocked", null, true],
+      ["install_failed", "failed", null, true],
+      ["submission_uncertain", "failed", null, true],
+      ["installed", "succeeded", null, false],
+      ["denied", "failed", null, false],
+      ["cancelled", "failed", null, false],
+    ];
+    for (const [state, latest, next, expected] of cases) {
+      // The first job keeps the status it had when the CA took over.
+      const row = { job_id: jobId, agent_id: jobId, issuer_id: jobId, enrollment_id: "e", certificate_id: "c", job_status: "awaiting_issuer",
+        enrollment_state: state, latest_job_status: latest, next_poll_at: next, certificate_status: "provisioning", fingerprint_sha256: null };
+      const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [row] }];
+      const result = await loadAdcsReality({ query: async () => answers.shift() }, "workspace", { issueJobId: jobId, agentId: jobId, issuerId: jobId });
+      assert.equal(result.storeIssuance.stalled, expected, `${state} ${latest}`);
+      assert.equal(result.storeIssuance.awaitingApproval, latest === "pending_approval", `${state} ${latest}`);
+    }
+  });
+
   it("does not adopt a store issue outside the selected agent or issuer", async () => {
     const answers = [{ rows: [] }, { rows: [{ n: 0 }] }, { rows: [{ installed: 0 }] }, { rows: [] }, { rows: [] }];
     const id = "11111111-1111-4111-8111-111111111111";
@@ -299,6 +366,7 @@ describe("loadOverdueEnrollments", () => {
     assert.ok(!seen.params[1].includes("installed"));
     assert.equal(seen.params[2].toISOString(), minutesAgo(5));
     assert.ok(seen.params[3].includes("pending_approval"));
+    assert.ok(seen.params[3].includes("orphaned_unknown_effect"), "a lost job waits for an operator");
     assert.match(seen.sql, /e\.workspace_id = \$1/);
     assert.match(seen.sql, /next_poll_at <= \$3/);
     assert.match(seen.sql, /operator_request_id IS NOT NULL/);

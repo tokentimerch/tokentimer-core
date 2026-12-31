@@ -40,6 +40,7 @@ import { sharedDestinationFor } from './certopsMatrix.js';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { LocalStoreFields, materialActionError } from './materialStoreStep.jsx';
 import {
+  WINDOWS_STORE_CONNECTOR,
   agentRequirements,
   canManageMaterial,
   featureReady,
@@ -263,7 +264,8 @@ function VerificationRequest({
   );
 }
 
-function IisConsumerEvidence({ ctx, groupId, enabled }) {
+/** What each Windows server of this group last reported, with its job. */
+function WindowsConsumerEvidence({ ctx, groupId, enabled, storeOnly = false }) {
   const [state, setState] = useState({ rows: [], error: '' });
   useEffect(() => {
     if (!enabled) return undefined;
@@ -282,7 +284,7 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
             rows: result.consumers.filter(
               row =>
                 row.agent_platform === 'win32' &&
-                row.connector !== 'windows-material-store-only-v1'
+                (row.connector === WINDOWS_STORE_CONNECTOR) === storeOnly
             ),
             error: '',
           });
@@ -304,56 +306,73 @@ function IisConsumerEvidence({ ctx, groupId, enabled }) {
       abort.abort();
       clearInterval(timer);
     };
-  }, [ctx.workspaceId, groupId, enabled]);
+  }, [ctx.workspaceId, groupId, enabled, storeOnly]);
   if (!enabled) return null;
+  // The store path says nothing before a server is authorized.
+  if (storeOnly && !state.rows.length && !state.error) return null;
+  const serverName = row => {
+    const agent = (ctx.summary?.certops?.agents?.items || []).find(
+      a => a.id === row.assigned_agent_id
+    );
+    return row.agent_name || agent?.name || agent?.hostname || row.binding_id;
+  };
   return (
     <VStack align='stretch' spacing={3}>
       {state.error && <StatusPanel status='error'>{state.error}</StatusPanel>}
       {state.rows.map(row => (
-        <StatusPanel
-          key={row.binding_id}
-          status={
-            row.stale ||
-            ['failed', 'orphaned_unknown_effect'].includes(
-              row.latest_deployment?.stage
-            )
-              ? 'warning'
-              : 'info'
-          }
-          title={`IIS consumer: ${row.agent_name || row.binding_id}`}
-        >
-          <Text fontSize='sm'>
-            {row.stale
-              ? 'Evidence is stale'
-              : row.converged === true
-                ? 'Backend reports current convergence'
-                : verificationStages[row.latest_deployment?.stage] ||
-                  'Waiting for deployment evidence'}
-            . Profile revision {row.profile_revision}, authorization revision{' '}
-            {row.authorization_revision}.
-          </Text>
-          {row.latest_deployment?.failureCode && (
-            <Text fontSize='sm'>
-              {/^(material_[a-z_]+|CERTOPS_[A-Z_]+)$/.test(
-                row.latest_deployment.failureCode
+        <VStack key={row.binding_id} align='stretch' spacing={3}>
+          <StatusPanel
+            status={
+              row.stale ||
+              ['failed', 'orphaned_unknown_effect'].includes(
+                row.latest_deployment?.stage
               )
-                ? row.latest_deployment.failureCode
-                : 'Review the deployment job for its safe diagnostic code.'}
+                ? 'warning'
+                : row.converged === true
+                  ? 'success'
+                  : 'info'
+            }
+            title={`${storeOnly ? 'Windows store' : 'IIS consumer'}: ${serverName(row)}`}
+          >
+            <Text fontSize='sm'>
+              {row.stale
+                ? 'Evidence is stale'
+                : row.converged === true
+                  ? 'Backend reports current convergence'
+                  : verificationStages[row.latest_deployment?.stage] ||
+                    'Waiting for deployment evidence'}
+              . Profile revision {row.profile_revision}, authorization revision{' '}
+              {row.authorization_revision}.
             </Text>
-          )}
+            {row.latest_deployment?.failureCode && (
+              <Text fontSize='sm'>
+                {/^(material_[a-z_]+|CERTOPS_[A-Z_]+)$/.test(
+                  row.latest_deployment.failureCode
+                )
+                  ? row.latest_deployment.failureCode
+                  : 'Review the deployment job for its safe diagnostic code.'}
+              </Text>
+            )}
+          </StatusPanel>
           {row.latest_deployment?.jobId && (
             <JobActivity
               workspaceId={ctx.workspaceId}
               jobId={row.latest_deployment.jobId}
-              title='IIS consumer deployment'
+              title={
+                storeOnly
+                  ? 'Windows store installation'
+                  : 'IIS consumer deployment'
+              }
             />
           )}
-        </StatusPanel>
+        </VStack>
       ))}
       <Text fontSize='sm'>
         Use the deployment job in Certificate Management to retry after local
-        reconciliation. A coordinator job finishing is not proof that IIS is
-        serving the certificate.
+        reconciliation. A coordinator job finishing is not proof that{' '}
+        {storeOnly
+          ? 'the certificate is installed.'
+          : 'IIS is serving the certificate.'}
       </Text>
     </VStack>
   );
@@ -590,7 +609,7 @@ function IisBindingGuide({ ctx, setup, agents, enabled, soloConfirmation }) {
         />
       )}
       {error && <StatusPanel status='error'>{error}</StatusPanel>}
-      <IisConsumerEvidence
+      <WindowsConsumerEvidence
         ctx={ctx}
         groupId={setup.groupId}
         enabled={enabled}
@@ -975,17 +994,33 @@ function MaterialConsumerForm({ ctx }) {
             )}
           </>
         ) : storeOnly ? (
-          <WindowsStoreBindingGuide
-            key={setup.groupId}
-            ctx={ctx}
-            setup={setup}
-            agents={consumers}
-            enabled={storeEnabled}
-            group={group}
-            names={config.names}
-            keyAlgorithm={config.keyAlgorithm}
-            store={{ address, setAddress, mount, setMount, caFile, setCaFile }}
-          />
+          <>
+            <WindowsStoreBindingGuide
+              key={setup.groupId}
+              ctx={ctx}
+              setup={setup}
+              agents={consumers}
+              enabled={storeEnabled}
+              group={group}
+              names={config.names}
+              keyAlgorithm={config.keyAlgorithm}
+              store={{
+                address,
+                setAddress,
+                mount,
+                setMount,
+                caFile,
+                setCaFile,
+              }}
+            />
+            <WindowsConsumerEvidence
+              key={`store/${setup.groupId}`}
+              ctx={ctx}
+              groupId={setup.groupId}
+              enabled={storeEnabled}
+              storeOnly
+            />
+          </>
         ) : (
           <IisBindingGuide
             key={setup.groupId}

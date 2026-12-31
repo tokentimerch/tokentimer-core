@@ -829,6 +829,41 @@ describe('Connect and validate consumers', () => {
       expect(requestRollout).not.toHaveBeenCalled();
     });
 
+    it('shows the installation job of the server live', async () => {
+      const row = (extra = {}) => ({
+        binding_id: '66666666-6666-4666-8666-666666666666',
+        binding_state: 'active',
+        assigned_agent_id: CONSUMER,
+        agent_platform: 'win32',
+        connector,
+        profile_revision: 1,
+        authorization_revision: 1,
+        ...extra,
+      });
+      mockDistribution([
+        row({ latest_deployment: { jobId: 'install-1', stage: 'running' } }),
+        // An IIS consumer of the same group belongs to the IIS path.
+        row({
+          binding_id: '77777777-7777-4777-8777-777777777777',
+          agent_name: 'iis-01',
+          connector: null,
+          latest_deployment: { jobId: 'iis-1', stage: 'running' },
+        }),
+      ]);
+      const ctx = windowsContext();
+      Object.assign(ctx.summary.certops.agents.items[1], {
+        name: '',
+        hostname: 'web-win-01',
+      });
+      show(ctx);
+      expect(
+        await screen.findByText('Windows store: web-win-01')
+      ).toBeInTheDocument();
+      expect(screen.getByText('Windows store installation')).toBeVisible();
+      expect(screen.queryByText(/iis-01/)).toBeNull();
+      expect(screen.queryByText('IIS consumer deployment')).toBeNull();
+    });
+
     it('names the server and uses the names and key type of an existing publication', async () => {
       const id = '66666666-6666-4666-8666-666666666666';
       const ctx = windowsContext();

@@ -8,6 +8,7 @@ import {
 import { ChakraProvider } from '@chakra-ui/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AdcsPostPinCheck from '../../src/components/onboarding/AdcsPostPinCheck.jsx';
+import AdcsStep from '../../src/components/onboarding/certopsAdcsStep.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
   dispatchIssuerPreflight,
@@ -21,6 +22,16 @@ vi.mock('../../src/components/certops/certopsEnrollmentsApi.js', () => ({
 }));
 vi.mock('../../src/components/certops/certopsJobsApi.js', () => ({
   getJob: vi.fn(),
+}));
+// It reads the job on its own; onboardingJobActivity covers its content.
+vi.mock('../../src/components/onboarding/JobActivity.jsx', () => ({
+  default: ({ workspaceId, jobId }) => (
+    <div data-testid='live-job'>{`${workspaceId}/${jobId}`}</div>
+  ),
+  JobTimelineList: () => null,
+}));
+vi.mock('../../src/components/certops/certopsApi.js', () => ({
+  getWorkspaceCertOpsPauseState: async () => ({ certOpsPaused: false }),
 }));
 
 const issuer = {
@@ -86,6 +97,34 @@ describe('inline AD CS post-pin check', () => {
     expect(
       await screen.findByText('Post-pin CA and template checks passed.')
     ).toBeVisible();
+    // The job stays readable, and the finished check is not offered again.
+    expect(screen.getByTestId('live-job')).toHaveTextContent('ws-b/fresh-job');
+    expect(
+      screen.queryByRole('button', { name: 'Run post-pin check' })
+    ).toBeNull();
+  });
+
+  it('shows its job live from the start and says when it starts', async () => {
+    getJob.mockResolvedValue({ job: { id: 'fresh-job', status: 'running' } });
+    const onStarted = vi.fn();
+    const { unmount } = show({ onStarted });
+    expect(screen.queryByTestId('live-job')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Run post-pin check' }));
+    expect(await screen.findByTestId('live-job')).toHaveTextContent(
+      'ws-b/fresh-job'
+    );
+    expect(onStarted).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/You can follow it below/)).toBeVisible();
+    unmount();
+  });
+
+  it('offers the check again when the issuer needs one after all', async () => {
+    show({ issuer: { ...issuer, confirmed: true, checkedAfterPin: false } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run post-pin check' }));
+    await screen.findByText('Post-pin CA and template checks passed.');
+    expect(
+      screen.getByRole('button', { name: 'Run post-pin check' })
+    ).toBeEnabled();
   });
 
   it('does not accept an older safe result for a different job', async () => {
@@ -100,6 +139,32 @@ describe('inline AD CS post-pin check', () => {
       screen.getByRole('button', { name: 'Run post-pin check' })
     ).toBeDisabled();
     unmount();
+  });
+
+  it('stops waiting when another check has replaced it', async () => {
+    listIssuers.mockResolvedValue({
+      items: [{ ...safe, lastPreflightJobId: 'newer-job' }],
+    });
+    vi.useFakeTimers();
+    try {
+      const { onChanged } = show();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Run post-pin check' })
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'no longer the latest one'
+      );
+      expect(
+        screen.getByRole('button', { name: 'Run post-pin check' })
+      ).toBeEnabled();
+      expect(onChanged).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -196,5 +261,58 @@ describe('inline AD CS post-pin check', () => {
     unmount();
     await act(async () => finish({ job: { status: 'succeeded' } }));
     expect(onChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('the check inside the Microsoft CA step', () => {
+  const step = checkedAfterPin => {
+    const ctx = {
+      workspaceId: 'ws-b',
+      docs: () => [],
+      refresh: vi.fn().mockResolvedValue(undefined),
+      session: {
+        intent: { goal: 'certops_adcs' },
+        progress: {
+          certops: { objective: 'adcs', infrastructure: 'windows' },
+        },
+      },
+      summary: {
+        certops: {
+          agents: { items: [agent], live: 1 },
+          adcs: {
+            issuers: [
+              {
+                ...issuer,
+                name: 'Corp CA',
+                confirmed: true,
+                safe: true,
+                checkedAfterPin,
+                profileCount: 0,
+              },
+            ],
+            profiles: 0,
+          },
+        },
+      },
+    };
+    return (
+      <ChakraProvider>
+        <DashboardThemeProvider>
+          <AdcsStep ctx={ctx} />
+        </DashboardThemeProvider>
+      </ChakraProvider>
+    );
+  };
+
+  it('stays readable once the summary counts it as passed', async () => {
+    const view = render(step(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Run post-pin check' }));
+    await screen.findByTestId('live-job');
+    view.rerender(step(true));
+    expect(
+      await screen.findByText('Post-pin CA and template checks passed.')
+    ).toBeVisible();
+    expect(screen.getByText('The pinned CA is ready')).toBeVisible();
+    expect(screen.getByTestId('live-job')).toHaveTextContent('ws-b/fresh-job');
   });
 });

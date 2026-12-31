@@ -2,6 +2,8 @@
 // issuer wizard needs. Pure. The guide cannot verify enrollment; it prepares
 // exactly what the documented sequence asks for and says what is left.
 
+import { isJobFinal } from './jobTimeline.js';
+
 const LABEL = '[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
 const DNS_NAME = new RegExp(`^(?=.{1,253}$)${LABEL}(\\.${LABEL})*$`);
 
@@ -278,6 +280,40 @@ export function scopeStoreIssuance(
     issue.issuerId === chosenIssuerId
     ? issue
     : null;
+}
+
+// The request is over: nothing it started can still install a certificate.
+// Only `denied` proves that the CA issued none.
+export const CLOSED_STORE_STATES = new Set([
+  'cancelled',
+  'refused',
+  'denied',
+  'abandoned',
+  'expired',
+  'rejected_invalid',
+  'validation_expired',
+]);
+
+/**
+ * Where the store installation of this setup stands:
+ * - installed;
+ * - closed: over without an installed certificate, so it can be asked again;
+ * - unsent: stopped before anything reached the CA. It can be asked again once
+ *   the server has cancelled it;
+ * - open: nothing moves it on any more, but the CA may have the request.
+ *   Asking again could issue a second certificate;
+ * - waiting: the CA has the request and has not issued the certificate;
+ * - retrying: the job failed and the server plans another attempt;
+ * - running: anything else, including a server that does not know it yet.
+ */
+export function storeIssuanceStage(issuance) {
+  if (issuance?.installed === true) return 'installed';
+  if (CLOSED_STORE_STATES.has(issuance?.enrollmentState)) return 'closed';
+  if (issuance?.neverSubmitted === true) return 'unsent';
+  if (issuance?.stalled === true) return 'open';
+  if (issuance?.enrollmentState === 'pending_issuance') return 'waiting';
+  const status = issuance?.jobStatus;
+  return isJobFinal(status) && status !== 'succeeded' ? 'retrying' : 'running';
 }
 
 /**

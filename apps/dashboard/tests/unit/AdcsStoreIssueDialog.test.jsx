@@ -25,6 +25,10 @@ vi.mock('../../src/components/certops/certopsAgentsApi', () => ({
 vi.mock('../../src/components/certops/certopsJobsApi', () => ({
   createJob: createJobMock,
 }));
+// It reads the job on its own; onboardingJobActivity covers its content.
+vi.mock('../../src/components/onboarding/JobActivity.jsx', () => ({
+  default: ({ jobId }) => <div data-testid='live-job'>{jobId}</div>,
+}));
 
 const issuer = { id: 'issuer-1', name: 'CA', kind: 'adcs', currentVersion: 1 };
 const requiredCapabilities = [
@@ -140,6 +144,7 @@ it('issues only on a qualified agent with an explicit store and renewal off', as
     },
   });
   expect(await screen.findByText(/Issuance requested/)).toBeInTheDocument();
+  expect(screen.getByTestId('live-job')).toHaveTextContent('job-1');
   expect(screen.queryByLabelText('IIS site')).toBeNull();
 });
 

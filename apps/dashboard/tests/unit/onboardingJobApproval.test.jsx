@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VaultStep } from '../../src/components/onboarding/certopsFinalSteps.jsx';
@@ -337,11 +343,15 @@ describe('Dry run approval', () => {
     expect(document.body.textContent).not.toMatch(/has not passed/);
   });
 
-  it('keeps the existing warning for other unfinished states', async () => {
+  it('warns once the job ended without passing, not while it runs', async () => {
     policy(false);
-    getJob.mockResolvedValue({ job: { id: 'd1', status: 'pending' } });
+    getJob.mockResolvedValue({ job: { id: 'd1', status: 'running' } });
     await showExec();
     expect(screen.queryByTestId('approval-wait')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/has not passed/);
+    cleanup();
+    getJob.mockResolvedValue({ job: { id: 'd1', status: 'failed' } });
+    await showExec();
     expect(document.body.textContent).toMatch(/The test job has not passed/);
   });
 });

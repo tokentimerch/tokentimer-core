@@ -413,6 +413,11 @@ function enrollmentIsParked(enrollment) {
   return PARKED_ENROLLMENT_STATES.has(enrollment?.state);
 }
 
+/** Only the server can prove that no attempt reached the CA. */
+function caMayHaveRequest(enrollment) {
+  return enrollment?.nothingSent !== true;
+}
+
 function actionProps(busyKey, key, blocked) {
   return {
     isLoading: busyKey === key,
@@ -1034,8 +1039,9 @@ function EnrollmentRow({
           {enrollment.state === 'requested' ||
           enrollment.state === 'prepared' ? (
             <Notice>
-              The CA has not accepted this request, so the 14-day limit has not
-              started. Cancel the enrollment to take it off this list.
+              {caMayHaveRequest(enrollment)
+                ? 'Your CA may already have this request. Check there before you cancel the enrollment.'
+                : 'The CA has not accepted this request, so the 14-day limit has not started. Cancel the enrollment to take it off this list.'}
             </Notice>
           ) : null}
           <OrphanedInstallationRecovery
@@ -1059,7 +1065,7 @@ function EnrollmentRow({
             variant='outline'
             {...actionProps(busyKey, `cancel:${enrollment.id}`, paused)}
             aria-label={`Cancel enrollment ${shortId(enrollment.id)}`}
-            onClick={() => onCancel(enrollment.id)}
+            onClick={() => onCancel(enrollment)}
           >
             Cancel enrollment
           </DashboardActionButton>
@@ -1561,11 +1567,15 @@ export default function CertOpsAdcs({
     }
   }
 
-  async function handleCancel(enrollmentId) {
-    setBusyKey(`cancel:${enrollmentId}`);
+  async function handleCancel(enrollment) {
+    setBusyKey(`cancel:${enrollment.id}`);
     try {
-      await cancelEnrollment(workspaceId, enrollmentId);
-      showSuccess('Enrollment cancelled. The CA was not contacted.');
+      await cancelEnrollment(workspaceId, enrollment.id);
+      showSuccess(
+        caMayHaveRequest(enrollment)
+          ? 'Enrollment cancelled. Check on your CA that it did not issue a certificate for this request.'
+          : 'Enrollment cancelled.'
+      );
       await reload();
     } catch (err) {
       showError(errorText(err, 'Could not cancel the enrollment.'));

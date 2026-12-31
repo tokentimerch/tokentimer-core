@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FiRefreshCw } from 'react-icons/fi';
 import { Link as RouterLink, useInRouterContext } from 'react-router';
-import { HStack, Text, VStack } from '@chakra-ui/react';
+import { Box, HStack, Text, VStack } from '@chakra-ui/react';
 import { DashboardActionButton } from '../DashboardPrimitives';
 import { useDashboardTheme } from '../../hooks/useDashboardTheme';
 import StepFrame from './StepFrame.jsx';
@@ -11,6 +11,7 @@ import { WAIT_POLL_MS, useSummaryPolling } from './useSummaryPolling.js';
 import {
   chooseIssuer,
   reopenGuide,
+  reopenStoreRequest,
   restoreWindowsIssueRequest,
   stashWindowsIssueRequest,
 } from './certopsScope.js';
@@ -28,22 +29,29 @@ import {
   adcsFailureAdvice,
   adcsIssuerState,
   buildCaConfig,
+  issuerExistedBefore,
   issuerNeedsRecheck,
   scopeAdcs,
   scopeStoreIssuance,
+  storeIssuanceStage,
 } from './adcsModel.js';
 import {
   WORKER_NOTE,
   overdueEnrollmentsMessage,
 } from './certopsWorkerMessages.js';
 import WorkerWarning from './WorkerWarning.jsx';
-import { JobTimelineList } from './JobActivity.jsx';
+import { ApprovalWaitPanel } from './approvalPolicy.jsx';
+import JobActivity, { JobTimelineList } from './JobActivity.jsx';
 import { Callout, StatusPanel, StatusTag, StepCard } from './panels.jsx';
 import AdcsIssuerWizard from '../certops/AdcsIssuerWizard.jsx';
 import AdcsProfileWizard from '../certops/AdcsProfileWizard.jsx';
 import AdcsStoreIssueDialog from '../certops/AdcsStoreIssueDialog.jsx';
 import { useAdcsStoreIssueAttempts } from '../certops/AdcsStoreIssueAttempts.jsx';
-import { listIssuers } from '../certops/certopsEnrollmentsApi.js';
+import {
+  cancelEnrollment,
+  enrollmentStateLabel,
+  listIssuers,
+} from '../certops/certopsEnrollmentsApi.js';
 import { getWorkspaceCertOpsPauseState } from '../certops/certopsApi.js';
 import { listAllIssuers } from '../certops/certopsFormat.js';
 import { adcsRecheckLink } from '../certops/adcsIssuerLink.js';
@@ -106,19 +114,146 @@ function Row({ n, done, label, hint, children }) {
 }
 
 // The router is absent in some isolated renders; the link is only a shortcut.
+// It takes its own line, also under the text of a panel.
 function PageLink({ to, children }) {
   const inRouter = useInRouterContext();
   if (!inRouter) return null;
   return (
-    <DashboardActionButton
-      as={RouterLink}
-      to={to}
-      variant='outline'
-      size='sm'
-      mt={2}
-    >
-      {children}
-    </DashboardActionButton>
+    <Box mt={2}>
+      <DashboardActionButton
+        as={RouterLink}
+        to={to}
+        variant='outline'
+        size='sm'
+      >
+        {children}
+      </DashboardActionButton>
+    </Box>
+  );
+}
+
+/** What the panel says for each stage of the store installation. */
+function storeIssuancePanel(stage, issuance) {
+  const state = issuance?.enrollmentState;
+  switch (stage) {
+    case 'installed':
+      return {
+        status: 'success',
+        title: 'Installed in Windows store',
+        text: 'The certificate and key were verified in LocalMachine\\My. Service activation is separate. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.',
+      };
+    case 'closed':
+      return {
+        status: 'warning',
+        title: 'The certificate is not installed',
+        text: `The request is closed (${enrollmentStateLabel(state)}). Read what happened below and fix the cause. ${
+          state === 'denied'
+            ? ''
+            : 'If the request reached your CA, check there that it did not issue a certificate. '
+        }Then request again.`,
+      };
+    case 'unsent':
+      return issuance.jobStatus === 'blocked'
+        ? {
+            status: 'warning',
+            title: 'The agent is still in dry run',
+            text: 'The agent refused the request and sent nothing to your CA. Turn on real enrollment as shown above, restart the agent, then request again.',
+          }
+        : {
+            status: 'warning',
+            title: 'The request was not approved',
+            text: 'Nothing was sent to your CA. Read the reason below, then request again.',
+          };
+    case 'open':
+      return {
+        status: 'warning',
+        title: 'Check this request before you ask again',
+        text: `This request stopped, but its enrollment is still open (${enrollmentStateLabel(state)}). Your CA may already have the request, so asking again could issue a second certificate. Open Renewals to see what you can do: the request is under AD CS issuers, in the Enrollments list. Before you cancel it, check that your CA did not issue a certificate. Then come back here.`,
+      };
+    case 'waiting':
+      return {
+        status: 'info',
+        title: 'Waiting for your CA',
+        text: 'The CA has the request and has not issued the certificate yet. If the template needs a CA manager to approve it, approve it on the CA. TokenTimer then installs the certificate.',
+      };
+    case 'retrying':
+      return {
+        status: 'info',
+        title: 'TokenTimer will try again',
+        text: 'The job below did not finish. TokenTimer continues this request on its own, with a new job. You can wait here.',
+      };
+    default:
+      return {
+        status: 'info',
+        title: 'Issuance requested',
+        text: 'The agent requests the certificate from your CA and installs it. You can follow the job here.',
+      };
+  }
+}
+
+/** The store installation of this setup: its state and its job, live. */
+function StoreIssuance({
+  workspaceId,
+  jobId,
+  issuance,
+  onFinal,
+  onAgain,
+  againBusy,
+  againError,
+}) {
+  const stage = storeIssuanceStage(issuance);
+  const panel = storeIssuancePanel(stage, issuance);
+  const status = issuance?.jobStatus;
+  // Job approval holds the later attempts of a request too.
+  const needsApproval =
+    ['running', 'waiting', 'retrying'].includes(stage) &&
+    (status === 'pending_approval' || issuance?.awaitingApproval === true);
+  return (
+    <>
+      {needsApproval ? (
+        <ApprovalWaitPanel job={{ status: 'pending_approval' }} />
+      ) : (
+        <StatusPanel
+          status={panel.status}
+          title={panel.title}
+          testId='adcs-store-issuance'
+        >
+          {panel.text}
+          {stage === 'open' ? (
+            <PageLink
+              to={adcsRecheckLink({
+                workspaceId,
+                issuerId: issuance.issuerId,
+              })}
+            >
+              Open Renewals
+            </PageLink>
+          ) : null}
+        </StatusPanel>
+      )}
+      {againError ? (
+        <StatusPanel status='error' testId='adcs-store-again-error'>
+          {againError}
+        </StatusPanel>
+      ) : null}
+      {stage === 'closed' || stage === 'unsent' ? (
+        <PrimaryButton onClick={onAgain} isLoading={againBusy}>
+          Request again
+        </PrimaryButton>
+      ) : null}
+      <JobActivity
+        workspaceId={workspaceId}
+        jobId={jobId}
+        title='What happened to this request'
+        knownStatus={status}
+        onFinal={stage === 'installed' ? undefined : onFinal}
+      />
+      <PageLink
+        to={`/certops/jobs?workspace=${encodeURIComponent(workspaceId)}&job=${encodeURIComponent(jobId)}`}
+      >
+        Open issuance job
+      </PageLink>
+    </>
   );
 }
 
@@ -135,6 +270,8 @@ function IssuerBody({
   onChanged,
 }) {
   const { muted } = useDashboardTheme();
+  // A check started here stays on screen once it passed, with its job.
+  const [checkedId, setCheckedId] = useState('');
   if (ready) {
     const i = state.issuer;
     const pair =
@@ -145,13 +282,14 @@ function IssuerBody({
           {i.name} passed the CA check and its CA certificate is pinned.
           {pair ? ` ${pair}.` : ''}
         </Text>
-        {issuerNeedsRecheck(i) ? (
+        {issuerNeedsRecheck(i) || checkedId === i.id ? (
           <AdcsPostPinCheck
             key={`${workspaceId}:${i.id}:${agent?.id || ''}`}
             workspaceId={workspaceId}
             issuer={i}
             agent={agent}
             disabledReason={disabledReason}
+            onStarted={() => setCheckedId(i.id)}
             onChanged={onChanged}
           />
         ) : null}
@@ -235,9 +373,8 @@ function IssuerBody({
 
 export default function AdcsStep({ ctx }) {
   const { muted } = useDashboardTheme();
-  const { attempt: storeIssueAttempt } = useAdcsStoreIssueAttempts(
-    ctx.workspaceId
-  );
+  const { attempts: storeIssueAttempts, attempt: storeIssueAttempt } =
+    useAdcsStoreIssueAttempts(ctx.workspaceId);
   const saved = certopsProgress(ctx);
   const certops = ctx.summary?.certops;
   // Only agents on a Windows host can enroll; a Linux agent of the same
@@ -259,6 +396,10 @@ export default function AdcsStep({ ctx }) {
     ),
   });
   const reusable = reusableIssuers(certops?.adcs);
+  // A request saves its issuer as the chosen one, also one made in this guide.
+  const issuerMadeHere = (certops?.adcs?.issuers || []).some(
+    i => i.id === chosenIssuerId && !issuerExistedBefore(i)
+  );
   const [reuseTicked, setReuseTicked] = useState(Boolean(chosenIssuerId));
   const [choiceError, setChoiceError] = useState('');
   const state = adcsIssuerState(adcs);
@@ -341,13 +482,16 @@ export default function AdcsStep({ ctx }) {
   // The agent, the CA check and the attachment all show up on the server
   // without a click here: keep reading until every row is done. Dialogs read
   // on their own when they close.
+  const storeIssuance = scopeStoreIssuance(adcs, saved);
+  const lastRowDone = storeOnly
+    ? storeIssuance?.installed === true
+    : status.profile && status.attached !== false;
   useSummaryPolling(
     ctx.refresh,
     !issuerOpen &&
       !profileOpen &&
       !storeIssueOpen &&
-      (!(status.agent && status.issuer && status.profile) ||
-        status.attached === false),
+      !(status.agent && status.issuer && lastRowDone),
     WAIT_POLL_MS
   );
   const check = async () => {
@@ -377,6 +521,8 @@ export default function AdcsStep({ ctx }) {
   };
   const confirmIssuer = async () => {
     setChoiceError('');
+    // This click finishes the step, so the page must not wait for another.
+    ctx.release?.();
     try {
       await saveCertops(ctx, { chosenIssuerConfirmed: chosenIssuerId });
     } catch (e) {
@@ -386,10 +532,52 @@ export default function AdcsStep({ ctx }) {
   const confirmed =
     Boolean(chosenIssuerId) && saved.chosenIssuerConfirmed === chosenIssuerId;
   const scopedIds = new Set((adcs?.issuers || []).map(i => i.id));
-  const storeIssuance = scopeStoreIssuance(adcs, saved);
   const storeAgentLive =
     chosen?.livenessState === 'live' &&
     agentFitsSetup(chosen, 'adcs', 'windows', 'store');
+  const [againBusy, setAgainBusy] = useState(false);
+  const [againError, setAgainError] = useState('');
+  // The stopped request is closed on the server first, so it can never install
+  // a certificate next to the one of the new request.
+  const requestStoreAgain = async () => {
+    const issuance = storeIssuance;
+    if (againBusy || !issuance) return;
+    setAgainBusy(true);
+    setAgainError('');
+    try {
+      if (storeIssuanceStage(issuance) === 'unsent') {
+        await cancelEnrollment(ctx.workspaceId, issuance.enrollmentId);
+      }
+      const keepIssuer = (certops?.adcs?.issuers || []).some(
+        i => i.id === issuance.issuerId && issuerExistedBefore(i)
+      );
+      await saveCertops(ctx, current => {
+        if (current.storeIssueJobId !== issuance.jobId) {
+          throw new Error('The request changed. Choose Check again first.');
+        }
+        return reopenStoreRequest(current, { keepIssuer });
+      });
+      // The dialog keeps an accepted request until it is closed. Without this,
+      // leaving the page with it open would show the old request again.
+      if (storeIssueAttempts?.get(ctx.workspaceId)?.status === 'accepted') {
+        storeIssueAttempts.set(ctx.workspaceId, null);
+      }
+      setReuseTicked(keepIssuer);
+      // Otherwise the row says what is missing before a new request.
+      if (storeAgentLive && status.issuer && !profileDisabled) {
+        setStoreIssueOpen(true);
+      }
+    } catch (e) {
+      setAgainError(
+        e?.response?.data?.error ||
+          e.message ||
+          'Could not prepare a new request.'
+      );
+      await refreshQuietly();
+    } finally {
+      setAgainBusy(false);
+    }
+  };
   const certificatesPath = `/certops/certificates${ctx.workspaceId ? `?workspace=${encodeURIComponent(ctx.workspaceId)}` : ''}`;
 
   const issuerDisabled = blocker
@@ -424,10 +612,11 @@ export default function AdcsStep({ ctx }) {
           >
             Check again
           </DashboardActionButton>
-          {chosenIssuerId && !confirmed ? (
+          {/* For the store, the installation confirms the issuer. */}
+          {chosenIssuerId && !confirmed && !storeOnly ? (
             <PrimaryButton
               onClick={confirmIssuer}
-              isDisabled={!(status.issuer && (storeOnly || status.profile))}
+              isDisabled={!(status.issuer && status.profile)}
               data-testid='adcs-use-issuer'
             >
               Continue
@@ -457,7 +646,7 @@ export default function AdcsStep({ ctx }) {
           n={2}
           done={status.issuer}
           label={
-            chosenIssuerId
+            chosenIssuerId && !issuerMadeHere
               ? 'Issuer chosen and CA certificate pinned'
               : 'Issuer created and CA certificate pinned'
           }
@@ -506,6 +695,34 @@ export default function AdcsStep({ ctx }) {
             onChanged={ctx.refresh}
           />
         </Row>
+        {/* Before the request: an agent in dry run refuses it. */}
+        {status.issuer && !storeIssuance?.installed ? (
+          <Callout
+            kind='next'
+            title='Turn on real enrollment'
+            testId='adcs-real-enrollment'
+          >
+            <VStack align='stretch' spacing={2}>
+              <Text fontSize='sm'>
+                The agent starts in dry run: the CA check works, but real
+                enrollment is refused. Now that the issuer has passed its check,
+                merge this into the execution block of{' '}
+                <code>{agentConfigPathFor('windows')}</code> and restart the
+                agent.
+              </Text>
+              <CopyBlock
+                label='execution block (merge into config.json, do not replace the file)'
+                text={ADCS_REAL_ENROLLMENT_BLOCK}
+                language='json'
+              />
+              <CopyBlock
+                label='Restart the agent'
+                text={agentRestartCommandFor('windows')}
+                prompt
+              />
+            </VStack>
+          </Callout>
+        ) : null}
         <Row
           n={3}
           done={storeOnly ? storeIssuance?.installed === true : status.profile}
@@ -520,24 +737,16 @@ export default function AdcsStep({ ctx }) {
               : 'For IIS, choose the confirmed issuer, site binding and certificate name.'
           }
         >
-          {storeOnly && storeIssuance?.requested ? (
-            <StatusPanel
-              status={storeIssuance.installed ? 'success' : 'info'}
-              title={
-                storeIssuance.installed
-                  ? 'Installed in Windows store'
-                  : 'Issuance requested'
-              }
-            >
-              {storeIssuance.installed
-                ? 'The certificate and key were verified in LocalMachine\\My. Service activation is separate. Automatic renewal is off. To turn it on, open this certificate in Certificate Management and choose Set up automatic renewal.'
-                : `Job status: ${storeIssuance.jobStatus}. Follow the job for its result.`}
-              <PageLink
-                to={`/certops/jobs?workspace=${encodeURIComponent(ctx.workspaceId)}&job=${encodeURIComponent(storeIssuance.jobId)}`}
-              >
-                Open issuance job
-              </PageLink>
-            </StatusPanel>
+          {storeOnly && saved.storeIssueJobId && !storeIssueOpen ? (
+            <StoreIssuance
+              workspaceId={ctx.workspaceId}
+              jobId={saved.storeIssueJobId}
+              issuance={storeIssuance}
+              onFinal={refreshQuietly}
+              onAgain={requestStoreAgain}
+              againBusy={againBusy}
+              againError={againError}
+            />
           ) : null}
           {storeOnly &&
           !storeAgentLive &&
@@ -556,11 +765,7 @@ export default function AdcsStep({ ctx }) {
             ) : storeAgentLive ? (
               <PrimaryButton
                 onClick={() => setStoreIssueOpen(true)}
-                isDisabled={
-                  !status.issuer ||
-                  Boolean(profileDisabled) ||
-                  (Boolean(chosenIssuerId) && !confirmed)
-                }
+                isDisabled={!status.issuer || Boolean(profileDisabled)}
               >
                 Issue into Windows store
               </PrimaryButton>
@@ -605,33 +810,6 @@ export default function AdcsStep({ ctx }) {
               </PageLink>
             </HStack>
           </Row>
-        ) : null}
-        {status.issuer ? (
-          <Callout
-            kind='next'
-            title='Turn on real enrollment'
-            testId='adcs-real-enrollment'
-          >
-            <VStack align='stretch' spacing={2}>
-              <Text fontSize='sm'>
-                The agent starts in dry run: the CA check works, but real
-                enrollment is refused. Now that the issuer has passed its check,
-                merge this into the execution block of{' '}
-                <code>{agentConfigPathFor('windows')}</code> and restart the
-                agent.
-              </Text>
-              <CopyBlock
-                label='execution block (merge into config.json, do not replace the file)'
-                text={ADCS_REAL_ENROLLMENT_BLOCK}
-                language='json'
-              />
-              <CopyBlock
-                label='Restart the agent'
-                text={agentRestartCommandFor('windows')}
-                prompt
-              />
-            </VStack>
-          </Callout>
         ) : null}
         {agentEvents.length > 0 ? (
           <JobTimelineList label='Agent timeline' events={agentEvents} />

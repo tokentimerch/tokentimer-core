@@ -11,6 +11,7 @@ import {
   buildCaConfig,
   namesCoveredByScopes,
   normalizeAdcsNames,
+  storeIssuanceStage,
 } from '../../src/components/onboarding/adcsModel.js';
 
 const good = {
@@ -309,5 +310,59 @@ describe('agent contract', () => {
         agentTemplate.test(t)
       );
     }
+  });
+});
+
+describe('where a store installation stands', () => {
+  it.each([
+    // The server does not know the job yet, or it is still at work.
+    [null, 'running'],
+    [
+      { jobStatus: 'pending_approval', enrollmentState: 'requested' },
+      'running',
+    ],
+    [{ jobStatus: 'running', enrollmentState: 'submitting' }, 'running'],
+    [{ jobStatus: 'succeeded', enrollmentState: 'installed' }, 'running'],
+    [{ installed: true, enrollmentState: 'installed' }, 'installed'],
+    [
+      { jobStatus: 'awaiting_issuer', enrollmentState: 'pending_issuance' },
+      'waiting',
+    ],
+    [{ jobStatus: 'awaiting_issuer', enrollmentState: 'issued' }, 'running'],
+    [{ jobStatus: 'failed', enrollmentState: 'submitting' }, 'retrying'],
+    // Over, whatever the job says.
+    [{ jobStatus: 'failed', enrollmentState: 'denied' }, 'closed'],
+    [{ jobStatus: 'rejected', enrollmentState: 'refused' }, 'closed'],
+    [{ jobStatus: 'awaiting_issuer', enrollmentState: 'expired' }, 'closed'],
+    [
+      { jobStatus: 'orphaned_unknown_effect', enrollmentState: 'cancelled' },
+      'closed',
+    ],
+    [
+      {
+        jobStatus: 'rejected',
+        enrollmentState: 'requested',
+        neverSubmitted: true,
+        stalled: true,
+      },
+      'unsent',
+    ],
+    // Nothing moves it on, and the CA may have the request.
+    ...[
+      ['rejected', 'requested'],
+      ['blocked', 'requested'],
+      ['failed', 'submission_uncertain'],
+      ['failed', 'install_failed'],
+      ['orphaned_unknown_effect', 'requested'],
+      // A later attempt failed after the CA had answered.
+      ['awaiting_issuer', 'install_failed'],
+      ['awaiting_issuer', 'installing'],
+      ['awaiting_issuer', 'pending_issuance'],
+    ].map(([jobStatus, enrollmentState]) => [
+      { jobStatus, enrollmentState, neverSubmitted: false, stalled: true },
+      'open',
+    ]),
+  ])('%j is %s', (issuance, stage) => {
+    expect(storeIssuanceStage(issuance)).toBe(stage);
   });
 });

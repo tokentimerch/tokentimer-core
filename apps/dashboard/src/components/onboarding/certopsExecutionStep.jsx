@@ -6,6 +6,7 @@ import StepFrame from './StepFrame.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
 import { CopyBlock } from './blocks.jsx';
 import JobActivity from './JobActivity.jsx';
+import { isJobFinal } from './jobTimeline.js';
 import { Callout, StatusPanel, StatusTag, StepCard } from './panels.jsx';
 import { GOALS } from './modules.js';
 import {
@@ -22,6 +23,7 @@ import {
 import { certopsProgress, saveCertops } from './certopsSetupSteps.jsx';
 import { useSummaryPolling } from './useSummaryPolling.js';
 import { createJob, getJob } from '../certops/certopsJobsApi.js';
+import { jobStatusLabel } from '../certops/certopsJobsFormat.js';
 import {
   ApprovalPolicyNote,
   ApprovalWaitPanel,
@@ -49,7 +51,7 @@ export const EXECUTION_STAGES = [
   {
     id: 'dryrun',
     label: 'Signed dry run completed',
-    hint: 'A signed test job ended as dry_run_complete.',
+    hint: `A signed test job ended as ${jobStatusLabel('dry_run_complete')}.`,
   },
 ];
 
@@ -78,6 +80,8 @@ export function ExecutionStep({ ctx }) {
   const agents = agentsFor(allAgents, agent);
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
+  // Kept apart: the next successful read clears it, not the error of an action.
+  const [readError, setReadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [attemptId] = useState(() => globalThis.crypto.randomUUID());
   const { required: approvalRequired } = useJobApprovalPolicy(ctx.workspaceId);
@@ -88,13 +92,17 @@ export function ExecutionStep({ ctx }) {
   // the polling effect below.
   const latest = useRef(ctx);
   latest.current = ctx;
+  const shownJobId = useRef(null);
 
   const loadJob = useCallback(async () => {
     if (!saved.dryRunJobId) return;
     try {
       const res = await getJob(ctx.workspaceId, saved.dryRunJobId);
+      // A new test may have replaced this one while the answer was on its way.
+      if (shownJobId.current !== saved.dryRunJobId) return;
       const next = res.job || res;
       setJob(next);
+      setReadError('');
       // The journey is planned from the workspace summary, so it has to be
       // re-read once the test job reaches its final state or the guide would
       // keep showing this step after it passed.
@@ -106,11 +114,15 @@ export function ExecutionStep({ ctx }) {
         await current.refresh();
       }
     } catch (e) {
-      setError(e.message);
+      if (shownJobId.current !== saved.dryRunJobId) return;
+      setReadError(e.message);
     }
   }, [ctx.workspaceId, saved.dryRunJobId]);
 
   useEffect(() => {
+    shownJobId.current = saved.dryRunJobId || null;
+    setJob(shown => (shown?.id === saved.dryRunJobId ? shown : null));
+    setReadError('');
     loadJob();
     if (!saved.dryRunJobId) return undefined;
     const t = setInterval(loadJob, 5000);
@@ -149,15 +161,24 @@ export function ExecutionStep({ ctx }) {
     );
   }
 
+  const testStopped =
+    isJobFinal(job?.status) && job.status !== 'dry_run_complete';
+
   const createDryRun = async () => {
-    if (busy || !agent || saved.dryRunJobId) return;
+    // A test job changes nothing on the server, so one that stopped can
+    // always be sent again, as a new job.
+    const stoppedId = testStopped ? saved.dryRunJobId : null;
+    if (busy || !agent || (saved.dryRunJobId && !stoppedId)) return;
     setBusy(true);
     setError('');
     try {
       const assignedAgentId =
-        (os === 'windows' && saved.dryRunRequestAgentId) || agent.id;
-      const requestKey =
-        saved.dryRunRequestAgentId === assignedAgentId && saved.dryRunRequestKey
+        (os === 'windows' && !stoppedId && saved.dryRunRequestAgentId) ||
+        agent.id;
+      const requestKey = stoppedId
+        ? `wizard-dryrun-${assignedAgentId}-${globalThis.crypto.randomUUID()}`
+        : saved.dryRunRequestAgentId === assignedAgentId &&
+            saved.dryRunRequestKey
           ? saved.dryRunRequestKey
           : `wizard-dryrun-${assignedAgentId}-${attemptId}`;
       // Save before submission: retries after a lost response recover the
@@ -165,6 +186,7 @@ export function ExecutionStep({ ctx }) {
       const preparation = {
         dryRunRequestKey: requestKey,
         dryRunRequestAgentId: assignedAgentId,
+        ...(stoppedId ? { dryRunJobId: null } : {}),
       };
       await saveCertops(
         ctx,
@@ -175,8 +197,9 @@ export function ExecutionStep({ ctx }) {
                 windowsDestinationFor(current) !==
                   windowsDestinationFor(saved) ||
                 current.chosenAgentId !== saved.chosenAgentId ||
-                current.dryRunJobId ||
-                (current.dryRunRequestKey &&
+                (current.dryRunJobId || null) !== stoppedId ||
+                (!stoppedId &&
+                  current.dryRunRequestKey &&
                   current.dryRunRequestKey !== requestKey)
               ) {
                 throw new Error(
@@ -232,19 +255,21 @@ export function ExecutionStep({ ctx }) {
         'Dry-run guide'
       )}
       actions={
-        agent && !saved.dryRunJobId ? (
+        agent && (!saved.dryRunJobId || testStopped) ? (
           <PrimaryButton
             onClick={createDryRun}
             isLoading={busy}
             isDisabled={!state.done.includes('enabled')}
           >
-            Send a test job
+            {testStopped ? 'Send a new test job' : 'Send a test job'}
           </PrimaryButton>
         ) : null
       }
     >
       <VStack align='stretch' spacing={4}>
-        {error ? <DashboardErrorAlert>{error}</DashboardErrorAlert> : null}
+        {error || readError ? (
+          <DashboardErrorAlert>{error || readError}</DashboardErrorAlert>
+        ) : null}
         <VStack
           as='ol'
           align='stretch'
@@ -307,12 +332,11 @@ export function ExecutionStep({ ctx }) {
           job={job}
           title='The test job is waiting for approval'
         />
-        {job &&
-        job.status !== 'dry_run_complete' &&
-        job.status !== 'pending_approval' ? (
+        {testStopped ? (
           <StatusPanel status='warning' title='The test job has not passed'>
-            The test job is {job.status}. A passing dry run ends as
-            dry_run_complete, not as succeeded.
+            The test job ended as {jobStatusLabel(job.status)}. A passing test
+            ends as {jobStatusLabel('dry_run_complete')}. Fix the cause shown
+            below, then send a new test job.
           </StatusPanel>
         ) : null}
         {saved.dryRunJobId ? (
