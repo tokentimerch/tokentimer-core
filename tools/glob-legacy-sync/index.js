@@ -1,6 +1,6 @@
 "use strict";
 
-const { glob: glob14, globSync, hasMagic } = require("glob14");
+const { glob: glob15, globSync, hasMagic } = require("glob15");
 
 const KEPT = new Set(["cwd", "ignore", "dot", "nodir", "absolute", "follow", "mark", "realpath", "signal"]);
 
@@ -18,14 +18,14 @@ function glob(pattern, options, callback) {
     callback = options;
     options = {};
   }
-  const promise = glob14(pattern, optionsFor(options));
+  const promise = glob15(pattern, optionsFor(options));
   if (typeof callback !== "function") return promise;
   promise.then((matches) => callback(null, matches), (error) => callback(error));
 }
 
 glob.sync = (pattern, options) => globSync(pattern, optionsFor(options));
 glob.hasMagic = (pattern, options) => hasMagic(pattern, optionsFor(options));
-glob.glob = glob14;
+glob.glob = glob15;
 glob.globSync = globSync;
 
 module.exports = glob;
