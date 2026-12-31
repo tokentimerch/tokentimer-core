@@ -442,6 +442,23 @@ describe('Distribution Management',()=>{
     fireEvent.change(screen.getByLabelText('Customer-local deployment profile'),{target:{value:'web_secondary'}});fireEvent.click(screen.getByRole('button',{name:'Save consumer'}));
     await waitFor(()=>expect(api.consumer).toHaveBeenCalledWith('workspace','group',expect.any(String),expect.objectContaining({agentId:'agent',deploymentProfileRef:'web_secondary',required:true,wave:0,verificationPolicy:'served'})));
   });
+  it('adds a Windows Certificate Store consumer on an agent that supports it',async()=>{
+    // The management API returns the agent rows as the database names them.
+    const connector='windows-material-store-only-v1';
+    data.agents.push({id:'windows',name:'Windows host',status:'active',platform:'win32',declared_capabilities:[connector]},
+      {id:'older',name:'Older Windows host',status:'active',platform:'win32',declared_capabilities:[]});
+    page();await openView('Destinations');fireEvent.click(await screen.findByRole('button',{name:'Add consumer'}));
+    fireEvent.change(screen.getByLabelText('Customer-local deployment profile'),{target:{value:'machine_store'}});
+    fireEvent.change(screen.getByLabelText('Registered agent'),{target:{value:'older'}});
+    const store=screen.getByRole('option',{name:'Installed in Windows Certificate Store'});
+    expect(store).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Registered agent'),{target:{value:'windows'}});
+    expect(store).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Verification assurance'),{target:{value:'installed'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save consumer'}));
+    await waitFor(()=>expect(api.consumer).toHaveBeenCalledWith('workspace','group',expect.any(String),
+      expect.objectContaining({agentId:'windows',deploymentProfileRef:'machine_store',verificationPolicy:'installed',connector})));
+  });
   it('opens the selected consumer in a dismissible edit dialog',async()=>{
     page();await openView('Destinations');await openDestinationActions();
     fireEvent.click(await screen.findByRole('menuitem',{name:'Edit consumer'}));
