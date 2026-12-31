@@ -71,14 +71,14 @@
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "b4978af30dd882902b3245aa3413e677289a61e4fcb0bef3fbf5b0002ac13879"
+          "sha256": "0f5b439cbe10bc40bced1ea15209947e65f8630ac16b98daed1b87afcbbf400c"
         },
         {
           "id": "integration-openapi-spec",
           "kind": "spec",
           "path": "packages/contracts/openapi/openapi.yaml",
           "status": "existing",
-          "sha256": "b4978af30dd882902b3245aa3413e677289a61e4fcb0bef3fbf5b0002ac13879"
+          "sha256": "0f5b439cbe10bc40bced1ea15209947e65f8630ac16b98daed1b87afcbbf400c"
         },
         {
           "id": "auth-route-compat-contract",
@@ -509,7 +509,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/AssistantConnectionsPanel.jsx",
           "status": "existing",
-          "sha256": "60e455367545bb778a39521190c3680abb57c7cc7e610c60513d4a9b61191cc9"
+          "sha256": "08a44226485feba809974e5ce027b9e62c1473852c591e2ab58b095dfa96fce2"
         },
         {
           "id": "mcp-workspace-policy",
@@ -530,7 +530,7 @@
           "kind": "module",
           "path": "apps/dashboard/src/components/certops/AssistantConnectionsModal.jsx",
           "status": "existing",
-          "sha256": "629720236b855fb8a3aab3ae7c5f81bd8bd601c2d761be4935bacdcb206d9ed4"
+          "sha256": "960811c06ac65992af18031f6c0f954cb07ce50292282f11de8ca2f11b414a2e"
         },
         {
           "id": "mcp-workspace-controls",

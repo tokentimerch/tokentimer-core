@@ -18125,6 +18125,12 @@ components:
           type: string
           maxLength: 128
           nullable: true
+        subjectName:
+          type: string
+          description: >-
+            Common name or first DNS name of the certificate, or the name of
+            the trust anchor. Absent when the job has no such subject or the
+            name is unknown.
         requestedViaAutomationToken:
           type: boolean
           description: True when an automation token requested this renewal.
@@ -18641,6 +18647,12 @@ components:
           type: string
           maxLength: 128
           nullable: true
+        subjectName:
+          type: string
+          description: >-
+            Common name or first DNS name of the certificate, or the name of
+            the trust anchor. Absent when the job has no such subject or the
+            name is unknown.
         requestedViaAutomationToken:
           type: boolean
           description: True when an automation token requested this renewal.

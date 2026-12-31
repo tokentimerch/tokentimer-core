@@ -1575,6 +1575,7 @@ function jobSummary(job) {
     source: job.source,
     subjectType: job.subjectType,
     subjectId: job.subjectId,
+    ...(job.subjectName ? { subjectName: job.subjectName } : {}),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     queuedAt: job.queuedAt,
