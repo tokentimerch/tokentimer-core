@@ -596,6 +596,17 @@ describe('ExecutorJobsPanel approvals', () => {
     expect(screen.getByRole('button', { name: 'Reject' })).not.toBeDisabled();
   });
 
+  it('says that an approved job waits while the workspace is paused', async () => {
+    useCertOpsJobsMock.mockReturnValue(jobsState({ jobs: [pendingJob] }));
+
+    renderPanel({ certOpsPaused: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    const dialog = await screen.findByRole('dialog', { name: /Approve job/ });
+    expect(dialog).toHaveTextContent('Once approved, this job waits.');
+    expect(dialog).not.toHaveTextContent('next check-in');
+  });
+
   it('labels an approved job as not executable while the workspace is paused', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({ jobs: [job({ status: 'approved' })] })

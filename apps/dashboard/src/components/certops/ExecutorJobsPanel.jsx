@@ -653,6 +653,7 @@ export default function ExecutorJobsPanel({
         agentsById={agentsById}
         decision={decisionTarget?.decision}
         onDecide={handleDecision}
+        certOpsPaused={certOpsPaused}
       />
     </DashboardPanel>
   );

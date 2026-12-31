@@ -25,11 +25,19 @@ export function agentShortName(agentId, agentsById) {
 }
 
 /** What happens once a pending job is decided, for the approval dialog. */
-export function decisionOutcomeText({ approving, confirming, agentLabel }) {
+export function decisionOutcomeText({
+  approving,
+  confirming,
+  agentLabel,
+  paused = false,
+}) {
   if (!approving) {
     return 'The job never runs and is marked Rejected. This cannot be undone. To do this work later, create a new job.';
   }
   const lead = confirming ? 'Once you confirm,' : 'Once approved,';
+  if (paused) {
+    return `${lead} this job waits. Certificate operations are paused for this workspace, so ${agentLabel || 'an agent'} runs it only after someone resumes them.`;
+  }
   return agentLabel
     ? `${lead} ${agentLabel} runs this job at its next check-in.`
     : `${lead} the first agent able to run this job picks it up.`;

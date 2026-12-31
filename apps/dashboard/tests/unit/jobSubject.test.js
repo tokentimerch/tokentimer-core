@@ -47,4 +47,21 @@ describe('job subject', () => {
     );
     expect(decisionOutcomeText({ approving: false })).toMatch(/never runs/);
   });
+
+  it('does not promise a run while certificate operations are paused', () => {
+    const paused = decisionOutcomeText({
+      approving: true,
+      agentLabel: 'web-01',
+      paused: true,
+    });
+    expect(paused).toBe(
+      'Once approved, this job waits. Certificate operations are paused for this workspace, so web-01 runs it only after someone resumes them.'
+    );
+    expect(decisionOutcomeText({ approving: true, paused: true })).toContain(
+      'so an agent runs it only after'
+    );
+    expect(decisionOutcomeText({ approving: false, paused: true })).toMatch(
+      /never runs/
+    );
+  });
 });

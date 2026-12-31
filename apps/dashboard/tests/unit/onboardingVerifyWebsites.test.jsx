@@ -104,10 +104,10 @@ describe('VerifyStep with several websites', () => {
     });
     await screen.findByText('https://a.example.com');
     expect(
-      within(row('https://a.example.com')).getByText(/Expires 2027-03-04/)
+      within(row('https://a.example.com')).getByText(/Expires Mar 4, 2027/)
     ).toBeTruthy();
     expect(
-      within(row('https://c.example.com')).getByText(/Expires 2028-01-02/)
+      within(row('https://c.example.com')).getByText(/Expires Jan 2, 2028/)
     ).toBeTruthy();
     const bad = row('https://b.example.com');
     expect(within(bad).getByText(NO_CERT)).toBeTruthy();
@@ -128,7 +128,7 @@ describe('VerifyStep with several websites', () => {
     });
     await screen.findByText('https://second.example.com');
     expect(
-      within(row('https://second.example.com')).getByText(/Expires 2027-03-04/)
+      within(row('https://second.example.com')).getByText(/Expires Mar 4, 2027/)
     ).toBeTruthy();
     expect(
       within(row('https://first.example.com')).getByText(NO_CERT)
@@ -155,7 +155,7 @@ describe('VerifyStep with several websites', () => {
       items: [site('mine'), noCert('other')],
       refs: { monitorIds: ['m-mine'], monitorUrl: 'https://mine.example.com' },
     });
-    await screen.findByText(/Expires 2027-03-04/);
+    await screen.findByText(/Expires Mar 4, 2027/);
     expect(screen.queryByText('https://other.example.com')).toBeNull();
     expect(screen.queryByText(NO_CERT)).toBeNull();
   });

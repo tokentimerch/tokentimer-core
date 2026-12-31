@@ -50,6 +50,7 @@ export default function ApprovalDecisionModal({
   decision,
   onDecide,
   workspaceId,
+  certOpsPaused = false,
 }) {
   const {
     overlayProps,
@@ -237,7 +238,12 @@ export default function ApprovalDecisionModal({
                 : 'Reject job'}
           </DashboardModalTitle>
           <DashboardModalDescription>
-            {decisionOutcomeText({ approving, confirming, agentLabel })}
+            {decisionOutcomeText({
+              approving,
+              confirming,
+              agentLabel,
+              paused: certOpsPaused,
+            })}
           </DashboardModalDescription>
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} isDisabled={submitting} />

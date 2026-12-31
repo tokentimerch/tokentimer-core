@@ -78,6 +78,9 @@ describe('renewalDescriptor', () => {
     expect(overdue.scheme).toBe('red');
     expect(overdue.isWarning).toBe(true);
     expect(overdue.help).toContain(`expired on ${formatDate(expiredAt)}`);
+    // Viewers read this text too, and only managers can open Jobs.
+    expect(overdue.help).not.toMatch(/open jobs/i);
+    expect(overdue.help).toContain('workspace managers');
 
     // Inside the renewal window, before expiry, nothing is late yet.
     const valid = renewalDescriptor(

@@ -332,14 +332,23 @@ describe('AlertLifecycleTimeline', () => {
     ).toBeVisible();
   });
 
-  it('uses a date-only label for threshold reached events', () => {
-    expect(
-      formatAlertLifecycleEventTime({
-        type: 'threshold_reached',
-        occurred_at: '2026-09-07T12:00:00.000Z',
-      })
-    ).toBe('Sep 7, 2026');
-  });
+  it.each(['UTC', 'America/New_York', 'Asia/Tokyo'])(
+    'keeps the day of a reached threshold for a reader in %s',
+    timeZone => {
+      vi.stubEnv('TZ', timeZone);
+      try {
+        expect(
+          formatAlertLifecycleEventTime({
+            type: 'threshold_reached',
+            // The API sends a calendar day as midnight UTC.
+            occurred_at: '2026-09-07T00:00:00.000Z',
+          })
+        ).toBe('Sep 7, 2026');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
   it('orders grouped thresholds from widest to nearest', () => {
     const groups = groupAlertLifecycleEvents([

@@ -62,7 +62,7 @@ describe('PagerDuty token actions', () => {
       data: { incidents: [incident], canManage: false },
     });
     show();
-    await screen.findByText('Expiration 2026-11-03 · open');
+    await screen.findByText('Expiration Nov 3, 2026 · open');
     expect(
       screen.queryByRole('button', { name: 'Acknowledge' })
     ).not.toBeInTheDocument();

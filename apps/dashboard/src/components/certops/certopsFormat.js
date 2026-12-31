@@ -399,7 +399,7 @@ export function renewalDescriptor(renewal, notAfter) {
         state,
         label: 'Renewal overdue',
         scheme: 'red',
-        help: `This certificate expired on ${formatDate(notAfter)} and was not renewed. Open Jobs to see why.`,
+        help: `This certificate expired on ${formatDate(notAfter)} and was not renewed in time. If a renewal job ran, workspace managers can see its result in Jobs.`,
         isWarning: true,
       };
     }

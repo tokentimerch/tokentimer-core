@@ -28,7 +28,13 @@ export default function PasswordRules({ password = '' }) {
       {RULES.map(([label, test]) => {
         const met = test(password);
         return (
-          <Text as='li' key={label} color={met ? 'green.400' : undefined}>
+          <Text
+            as='li'
+            key={label}
+            color={met ? 'status.okText' : undefined}
+            // The light theme sets its own text color, which wins over `color`.
+            _light={met ? { color: 'status.okText' } : undefined}
+          >
             <span aria-hidden='true'>{met ? '✓' : '○'}</span>{' '}
             <VisuallyHidden>{met ? 'Met: ' : 'Not yet met: '}</VisuallyHidden>
             {label}

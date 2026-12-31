@@ -5,6 +5,7 @@
 
 import { TOKEN_CATEGORIES } from '../../constants/tokenCategories.js';
 import { NEVER_EXPIRES_DATE_VALUE } from '../../utils/dateUtils.js';
+import { displayDay } from '../../utils/displayDates.js';
 import { canonicalContactGroupFields } from '../../utils/contactGroupAssignment.js';
 
 export { TOKEN_CATEGORIES };
@@ -52,7 +53,7 @@ export function describeAsset(asset) {
   const expiry =
     asset?.neverExpires || !String(asset?.expiresAt || '').trim()
       ? 'no expiry date'
-      : `expires ${asset.expiresAt}`;
+      : `expires ${displayDay(asset.expiresAt) || asset.expiresAt}`;
   return {
     title: String(asset?.name || '').trim(),
     detail: [kind, expiry].filter(Boolean).join(', '),

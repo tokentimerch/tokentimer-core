@@ -32,7 +32,11 @@ import {
   formatChannelLabel,
 } from './AlertStateDisplay.jsx';
 import { useIsSystemAdmin } from '../utils/SessionContext.js';
-import { displayDay, displayDayTime } from '../utils/displayDates.js';
+import {
+  displayCalendarDay,
+  displayDay,
+  displayDayTime,
+} from '../utils/displayDates.js';
 
 const EVENT_META = {
   threshold_reached: {
@@ -166,7 +170,7 @@ export function formatAlertLifecycleEventTime(event) {
   if (event.type === 'threshold_reached') {
     const date = new Date(event.occurred_at);
     if (Number.isNaN(date.getTime())) return String(event.occurred_at);
-    return displayDay(date);
+    return displayCalendarDay(event.occurred_at);
   }
   return formatAlertLifecycleTime(event.occurred_at);
 }
