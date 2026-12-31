@@ -27,9 +27,7 @@ describe('dateUtils', () => {
       'Never expires'
     );
     expect(formatExpirationDate('invalid-date')).toBe('Invalid date');
-    expect(
-      formatExpirationDate('2026-12-24T00:00:00Z', { shortFormat: true })
-    ).toMatch(/Dec/);
+    expect(formatExpirationDate('2026-12-24T00:00:00Z')).toMatch(/Dec/);
   });
 
   it('computes days and relative expiration strings', () => {

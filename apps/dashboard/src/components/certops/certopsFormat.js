@@ -1,5 +1,7 @@
 /** Shared formatting helpers for the CertOps inventory UI. */
 
+import { displayDay, displayDayTime } from '../../utils/displayDates.js';
+
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const CERT_TOKEN_TYPES = new Set([
@@ -17,14 +19,7 @@ export function isCertToken(token) {
 }
 
 export function formatDate(value) {
-  if (!value) return '--';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  return displayDay(value) || '--';
 }
 
 /**
@@ -36,17 +31,7 @@ export function formatDate(value) {
  * should use this instead.
  */
 export function formatDateTime(value) {
-  if (!value) return '--';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return displayDayTime(value, { seconds: true }) || '--';
 }
 
 // The same names as in the certificate details, where a manager acts on them.
@@ -375,9 +360,13 @@ const RENEWAL_STATE_FALLBACK_HELP =
  * predates the field) is also shown as a caution rather than silently as
  * "fine", so a stale server never renders a reassuring badge.
  *
+ * `notAfter` is the certificate's expiry. A certificate that has expired was
+ * not renewed in time, whatever its profile says, so it must not keep a green
+ * "Auto-renews from" badge with a date in the past.
+ *
  * @returns {{ state: string, label: string, scheme: string, help: string, isWarning: boolean }}
  */
-export function renewalDescriptor(renewal) {
+export function renewalDescriptor(renewal, notAfter) {
   const state = renewal?.state ? String(renewal.state) : null;
   const workspacePaused = renewal?.workspacePaused === true;
 
@@ -402,6 +391,15 @@ export function renewalDescriptor(renewal) {
         label: 'Auto-renew on (workspace paused)',
         scheme: 'yellow',
         help: 'Automatic renewal is configured, but new renewal work is paused for this workspace. Already-leased jobs can finish.',
+        isWarning: true,
+      };
+    }
+    if (notAfter && new Date(notAfter).getTime() < Date.now()) {
+      return {
+        state,
+        label: 'Renewal overdue',
+        scheme: 'red',
+        help: `This certificate expired on ${formatDate(notAfter)} and was not renewed. Open Jobs to see why.`,
         isWarning: true,
       };
     }

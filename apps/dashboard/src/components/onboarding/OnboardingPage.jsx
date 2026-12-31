@@ -146,7 +146,7 @@ export function nextSteps(goalId, certops, summary = null, saved = {}) {
         issued
           ? 'Check renewals in the Certificates page: the issued certificate is listed there.'
           : null,
-        'Set up renewal-failure alerts for the contact group.',
+        'A failed renewal alerts the contact group of the certificate by email and webhook. Check that this group has recipients.',
       ].filter(Boolean);
     case 'certops_adcs':
       if (windowsDestinationFor(saved) === 'store') {
@@ -598,7 +598,7 @@ export function DoneCard({
               to='/workspace-preferences'
               variant='outline'
             >
-              Alert Preferences
+              Workspace preferences
             </DashboardActionButton>
           ) : null}
           <PrimaryButton as={RouterLink} to='/dashboard'>

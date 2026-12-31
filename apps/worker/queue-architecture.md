@@ -103,7 +103,7 @@ The scheduled Auto Sync worker also handles saved requests that have yet to star
 and recovers runs with expired leases.
 
 The scheduler checks at the start of each hour by default. Each workspace chooses a delivery day
-in **Alert Preferences** (Monday by default). The weekday and weekly
+in **Workspace preferences** (Monday by default). The weekday and weekly
 deduplication use the scheduler timezone: `TZ` for Compose or
 `worker.cronjobs.weeklyDigest.timeZone` for Helm (UTC by default).
 The delivery window uses the workspace timezone. For a window shorter than an hour,

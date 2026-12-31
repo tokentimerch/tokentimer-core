@@ -23,11 +23,12 @@ import {
   DashboardModalTitle,
   useDashboardModalProps,
 } from '../DashboardModalFrame.jsx';
+import { jobOperationLabel, truncateId } from './certopsJobsFormat';
 import {
-  jobOperationLabel,
-  subjectTypeLabel,
-  truncateId,
-} from './certopsJobsFormat';
+  agentShortName,
+  decisionOutcomeText,
+  jobSubjectText,
+} from './jobSubject.js';
 import JobApprovalScope, {
   cleanupScopeAvailable,
   RenewalTargetSummary,
@@ -152,6 +153,7 @@ export default function ApprovalDecisionModal({
   }, [isOpen, jobId, workspaceId, reviewKey]);
 
   const approving = decision === 'approve' || confirming;
+  const agentLabel = agentShortName(job?.assignedAgentId, agentsById);
   const currentScope = scopeState?.key === scopeKey ? scopeState : null;
   const scopeJob = currentScope?.job;
   const loadingScope = !currentScope || currentScope.loading;
@@ -235,9 +237,7 @@ export default function ApprovalDecisionModal({
                 : 'Reject job'}
           </DashboardModalTitle>
           <DashboardModalDescription>
-            {approving
-              ? 'The job moves to "Pending" and becomes claimable by an agent.'
-              : 'The job moves directly to the terminal "Rejected" status. This cannot be undone.'}
+            {decisionOutcomeText({ approving, confirming, agentLabel })}
           </DashboardModalDescription>
         </ModalHeader>
         <ModalCloseButton {...closeButtonProps} isDisabled={submitting} />
@@ -325,15 +325,19 @@ export default function ApprovalDecisionModal({
               </Checkbox>
             ) : null}
             {job ? (
-              <Text fontSize='sm'>
-                {jobOperationLabel(job.operation)} job{' '}
-                <Text as='span' fontFamily='mono' fontSize='xs'>
-                  {truncateId(job.id)}
+              <Box fontSize='sm' data-testid='approval-job'>
+                <Text fontWeight='semibold' overflowWrap='anywhere'>
+                  {[jobOperationLabel(job.operation), jobSubjectText(job)]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </Text>
-                {job.subjectId
-                  ? ` (${subjectTypeLabel(job.subjectType) || 'Subject'}: ${truncateId(job.subjectId)})`
-                  : ''}
-              </Text>
+                <Text fontSize='xs'>
+                  {agentLabel ? `Agent: ${agentLabel} · ` : ''}Job{' '}
+                  <Text as='span' fontFamily='mono'>
+                    {truncateId(job.id)}
+                  </Text>
+                </Text>
+              </Box>
             ) : null}
             {loadingScope ? (
               <Text fontSize='sm'>Loading approval scope...</Text>

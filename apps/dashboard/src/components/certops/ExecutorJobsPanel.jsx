@@ -32,14 +32,13 @@ import {
   jobListAdvisory,
   jobOperationLabel,
   jobStatusLabel,
-  subjectTypeLabel,
-  truncateId,
   userFacingName,
 } from './certopsJobsFormat';
 import { useCertOpsCanManage } from './useCertOps.js';
 import { useCertOpsJobs } from './useCertOpsJobs.js';
 import { useCertOpsAgents } from './useCertOpsAgents.js';
 import { formatAgentLabel, indexAgentsByAnyId } from './certopsAgentLabel.js';
+import { agentShortName, jobSubjectText } from './jobSubject.js';
 import DashboardPagination from '../DashboardPagination.jsx';
 import {
   CERTOPS_JOB_FILTERS,
@@ -134,7 +133,7 @@ export default function ExecutorJobsPanel({
 }) {
   const location = useLocation();
   const linkedJobId = new URLSearchParams(location.search).get('job');
-  const { muted, border, dashboard, inputBg } = useDashboardTheme();
+  const { text, muted, border, dashboard, inputBg } = useDashboardTheme();
   const rowHoverBg = dashboard.table.rowHover;
   const expandedBg = dashboard.bg.nested;
   const canManage = useCertOpsCanManage();
@@ -253,7 +252,7 @@ export default function ExecutorJobsPanel({
     <DashboardPanel>
       <DashboardPanelHeader
         title='Jobs'
-        description='Executor-reported certificate jobs from agents and the API'
+        description='Certificate work done by your agents or reported through the API'
         action={
           <HStack spacing={2}>
             {canManage ? (
@@ -434,22 +433,19 @@ export default function ExecutorJobsPanel({
               soloConfirmation && job.soloConfirmationEligible === true;
             const stalledByPause =
               certOpsPaused && AWAITING_EXECUTION_STATUSES.has(job.status);
-            const agentLabel = formatAgentLabel(
-              job.assignedAgentId || job.claimedByAgentId,
-              agentsById
-            );
-            const subject = job.subjectId
-              ? `${subjectTypeLabel(job.subjectType) || 'Subject'}: ${truncateId(job.subjectId)}`
-              : job.source
-                ? `Source: ${job.source}`
-                : '';
+            const agentId = job.assignedAgentId || job.claimedByAgentId;
+            const agentName = agentShortName(agentId, agentsById);
+            const agentLabel = formatAgentLabel(agentId, agentsById);
+            const subject =
+              jobSubjectText(job) ||
+              (job.source ? `Source: ${job.source}` : '');
             const advisory = jobListAdvisory(job);
             const selfRequested =
               job.isAutomationTokenCreator ||
               (currentUserId != null &&
                 job.requestedByUserId != null &&
                 String(job.requestedByUserId) === String(currentUserId));
-            const targetLine = [agentLabel, subject]
+            const targetLine = [subject, agentLabel && `Agent: ${agentLabel}`]
               .filter(Boolean)
               .join(' · ');
             return (
@@ -583,7 +579,11 @@ export default function ExecutorJobsPanel({
                       noOfLines={1}
                       title={targetLine}
                     >
-                      {targetLine}
+                      <Text as='span' color={text} fontWeight='medium'>
+                        {subject}
+                      </Text>
+                      {subject && agentName ? ' · ' : ''}
+                      {agentName ? `Agent: ${agentName}` : ''}
                     </Text>
                   ) : null}
                   {canManage &&

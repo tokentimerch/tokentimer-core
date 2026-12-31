@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
 
@@ -184,13 +190,20 @@ describe('Core provider administration', () => {
 
   it('offers every enabled provider during a cross-protocol conflict', async () => {
     const providers = [
-      { slug: 'openid', displayName: 'OpenID', type: 'oidc', enabled: true },
+      {
+        slug: 'openid',
+        displayName: 'OpenID',
+        type: 'oidc',
+        enabled: true,
+        runtime: { signInReady: true },
+      },
       { slug: 'backup', displayName: 'Backup', type: 'saml', enabled: false },
       {
         slug: 'assertion',
         displayName: 'Assertion',
         type: 'saml',
         enabled: true,
+        runtime: { signInReady: true },
       },
     ];
     const reloadWarning =
@@ -219,6 +232,16 @@ describe('Core provider administration', () => {
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Select OpenID' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Select Backup' })).toBeNull();
+    // The cards say the same thing as the banner above them.
+    for (const [slug, tag] of [
+      ['openid', 'Sign-in paused'],
+      ['assertion', 'Sign-in paused'],
+      ['backup', 'Not ready'],
+    ]) {
+      const card = within(screen.getByTestId(`sso-provider-${slug}`));
+      expect(card.getByText(tag)).toBeTruthy();
+      expect(card.queryByText('Sign-in ready')).toBeNull();
+    }
     click('Select Assertion');
     await waitFor(() =>
       expect(showWarning).toHaveBeenCalledWith(reloadWarning)

@@ -131,6 +131,7 @@ import {
 } from '../constants/tourMockData.js';
 import { isValidEmail } from '../utils/emailAddress.js';
 import { assertGroupPersisted } from '../components/onboarding/alertGroups.js';
+import { describeGroupDelete } from './contactGroupDelete.js';
 
 function normalizeContactPhoneE164(raw) {
   const phoneNorm = String(raw || '').trim();
@@ -964,6 +965,8 @@ export default function AlertPreferences({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const previousWorkspaceId = useRef(null);
   const [deleteTargetId, setDeleteTargetId] = useState('');
+  // Fixed when the dialog opens, so its text stays while the group goes away.
+  const [deletePlan, setDeletePlan] = useState({});
   const [deletingGroup, setDeletingGroup] = useState(false);
   // Group thresholds override (CSV string). Empty means inherit workspace defaults
   const [groupThresholdsCsv, setGroupThresholdsCsv] = useState('');
@@ -1553,7 +1556,7 @@ export default function AlertPreferences({
         if (!mounted) return;
         setGroupLoadError(true);
         if (e?.response?.status !== 403) {
-          showError('Failed to load alert preferences');
+          showError('Failed to load workspace preferences');
         }
       } finally {
         if (mounted) setLoading(false);
@@ -3080,8 +3083,8 @@ export default function AlertPreferences({
   const pageContent = (
     <>
       <SEO
-        title='Alert Preferences'
-        description='Configure your alert preferences and notification channels'
+        title='Workspace preferences'
+        description='Set the alerts and notification channels of your workspace'
         noindex
       />
       <DashboardPageLayout
@@ -3972,6 +3975,13 @@ export default function AlertPreferences({
                         onClick={() => {
                           if (!selectedGroupId) return;
                           setDeleteTargetId(selectedGroupId);
+                          setDeletePlan(
+                            describeGroupDelete({
+                              groupId: selectedGroupId,
+                              groups: contactGroups,
+                              defaultId: defaultContactGroupId,
+                            })
+                          );
                           setDeleteDialogOpen(true);
                         }}
                       >
@@ -5444,17 +5454,22 @@ export default function AlertPreferences({
         >
           <AlertDialogHeader {...headerProps}>
             <DashboardModalTitle color={modalTokens.text}>
-              Delete this contact group?
+              {`Delete "${deletePlan.name}"?`}
             </DashboardModalTitle>
             <DashboardModalDescription>
-              Remove this group permanently.
+              This cannot be undone.
             </DashboardModalDescription>
           </AlertDialogHeader>
           <AlertDialogBody {...bodyProps}>
-            <Text color={modalTokens.subtleText}>
-              Assets and agents with no other groups will use the workspace
-              default if one is available. This action cannot be undone.
-            </Text>
+            {deletePlan.isDefault ? (
+              <Alert status='warning' borderRadius='md' mb={3}>
+                <AlertIcon />
+                <AlertDescription>
+                  This is the default group of the workspace.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            <Text color={modalTokens.subtleText}>{deletePlan.effect}</Text>
           </AlertDialogBody>
           <AlertDialogFooter {...footerProps}>
             <Flex

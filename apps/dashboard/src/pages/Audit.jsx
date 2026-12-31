@@ -52,6 +52,7 @@ import {
   formatAgentAuditParts,
   indexAgentsByAnyId,
 } from '../components/certops/certopsAgentLabel.js';
+import { displayDayTime } from '../utils/displayDates.js';
 
 function _download(filename, text, type = 'text/plain') {
   const element = document.createElement('a');
@@ -64,12 +65,9 @@ function _download(filename, text, type = 'text/plain') {
 }
 
 function formatDateTime(dateString) {
-  try {
-    const d = new Date(dateString);
-    return d.toLocaleString();
-  } catch (_) {
-    return String(dateString || '');
-  }
+  return (
+    displayDayTime(dateString, { seconds: true }) || String(dateString || '')
+  );
 }
 
 const AUDIT_FILTER_VALUE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/;

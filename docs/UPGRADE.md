@@ -64,7 +64,7 @@ If you adopt a database with SSO, verify local administrator access and select a
 
 ### Weekly digest schedules
 
-**Operator action:** Existing workspaces default to Monday after upgrading. If a custom cron previously sent your digest on another day, select the previous **Weekly digest day** in **Alert Preferences**. The worker checks hourly by default. For narrower windows, set `WORKER_WEEKLY_DIGEST_CRON` in Compose or `worker.cronjobs.weeklyDigest.schedule` in Helm to `*/15 * * * *` and make sure a check falls inside the window. [Worker schedules](../apps/worker/queue-architecture.md#default-schedules)
+**Operator action:** Existing workspaces default to Monday after upgrading. If a custom cron previously sent your digest on another day, select the previous **Weekly digest day** in **Workspace preferences**. The worker checks hourly by default. For narrower windows, set `WORKER_WEEKLY_DIGEST_CRON` in Compose or `worker.cronjobs.weeklyDigest.schedule` in Helm to `*/15 * * * *` and make sure a check falls inside the window. [Worker schedules](../apps/worker/queue-architecture.md#default-schedules)
 
 ## Recover a failed upgrade
 

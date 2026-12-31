@@ -12,11 +12,11 @@ import { renewalDescriptor } from './certopsFormat';
  * The explanation is duplicated onto the badge's aria-label because a Chakra
  * tooltip only mounts its text while hovered, and the reason a certificate
  * will never renew must not be reachable by mouse alone. Callers with room for
- * it should also render `renewalDescriptor(renewal).help` as visible helper
+ * it should also render `renewalDescriptor(...).help` as visible helper
  * text (see the token detail panel).
  */
-export default function RenewalBadge({ renewal, fontSize = 'xs' }) {
-  const descriptor = renewalDescriptor(renewal);
+export default function RenewalBadge({ renewal, notAfter, fontSize = 'xs' }) {
+  const descriptor = renewalDescriptor(renewal, notAfter);
 
   return (
     <Tooltip label={descriptor.help} hasArrow placement='top' openDelay={250}>

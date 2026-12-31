@@ -81,7 +81,7 @@ describe('onboarding webhook save recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send test and save' }));
     await screen.findByText(/Test passed, but saving was not confirmed/);
     fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
-    await screen.findByText(/already exists. Check Alert Preferences/);
+    await screen.findByText(/already exists. Check Workspace preferences/);
     expect(api.test).toHaveBeenCalledTimes(1);
     expect(api.put).toHaveBeenCalledTimes(1);
     expect(onSaved).not.toHaveBeenCalled();

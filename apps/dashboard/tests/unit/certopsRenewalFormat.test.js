@@ -25,8 +25,14 @@ describe('renewalDescriptor', () => {
 
   it('shows the time of day for a fractional-day renewal window', () => {
     const renewsFrom = '2026-08-12T12:00:00.000Z';
-    const descriptor = renewalDescriptor({ state: 'auto', renewsFrom, renewBeforeDays: 0.5 });
-    expect(descriptor.label).toBe(`Auto-renews from ${formatDateTime(renewsFrom)}`);
+    const descriptor = renewalDescriptor({
+      state: 'auto',
+      renewsFrom,
+      renewBeforeDays: 0.5,
+    });
+    expect(descriptor.label).toBe(
+      `Auto-renews from ${formatDateTime(renewsFrom)}`
+    );
   });
 
   it('falls back to a dateless auto label when no window was computed', () => {
@@ -55,6 +61,31 @@ describe('renewalDescriptor', () => {
     expect(descriptor.scheme).toBe('yellow');
     expect(descriptor.isWarning).toBe(true);
     expect(descriptor.help).toMatch(/paused/i);
+  });
+
+  it('flags an expired certificate instead of promising a past renewal', () => {
+    const renewal = {
+      state: RENEWAL_STATES.auto,
+      renewsFrom: new Date(Date.now() - 38 * 86400000).toISOString(),
+      renewBeforeDays: 30,
+      detail: 'Renewal is attempted automatically from 30 days before expiry.',
+    };
+    const expiredAt = new Date(Date.now() - 8 * 86400000).toISOString();
+    const overdue = renewalDescriptor(renewal, expiredAt);
+
+    expect(overdue.state).toBe('auto');
+    expect(overdue.label).toBe('Renewal overdue');
+    expect(overdue.scheme).toBe('red');
+    expect(overdue.isWarning).toBe(true);
+    expect(overdue.help).toContain(`expired on ${formatDate(expiredAt)}`);
+
+    // Inside the renewal window, before expiry, nothing is late yet.
+    const valid = renewalDescriptor(
+      renewal,
+      new Date(Date.now() + 5 * 86400000).toISOString()
+    );
+    expect(valid.label).toMatch(/^Auto-renews from /);
+    expect(valid.scheme).toBe('green');
   });
 
   it('does not warn about a pause when the workspace is not paused', () => {

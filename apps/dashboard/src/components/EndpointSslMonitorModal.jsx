@@ -79,6 +79,7 @@ import { DashboardSortButton } from './DashboardPrimitives.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme.js';
 import ContactGroupCheckboxGroup from './ContactGroupCheckboxGroup.jsx';
 import { canonicalContactGroupFields } from '../utils/contactGroupAssignment.js';
+import { displayDayTime, displayTime } from '../utils/displayDates.js';
 
 const DOMAIN_CHECKER_PAGE_SIZE = 50;
 const ENDPOINT_MONITORS_PAGE_SIZE = 40;
@@ -91,10 +92,8 @@ function ManualCheckResult({ result }) {
   return (
     <Text role='status' fontSize='xs' mt={1}>
       Manual check
-      {result.checkedAt
-        ? ` at ${new Date(result.checkedAt).toLocaleTimeString()}`
-        : ''}{' '}
-      · {result.status}
+      {result.checkedAt ? ` at ${displayTime(result.checkedAt)}` : ''} ·{' '}
+      {result.status}
       {result.statusCode ? ` · HTTP ${result.statusCode}` : ''}
       {result.responseMs != null ? ` · ${result.responseMs}ms` : ''}. Health and
       alerts follow scheduled checks.
@@ -1287,9 +1286,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                 {!d.outbound_policy_blocked &&
                                   d.last_health_check_at && (
                                     <Text>
-                                      {new Date(
-                                        d.last_health_check_at
-                                      ).toLocaleString()}
+                                      {displayDayTime(d.last_health_check_at)}
                                     </Text>
                                   )}
                               </HStack>
@@ -1409,9 +1406,7 @@ const EndpointSslMonitorModal = memo(function EndpointSslMonitorModal({
                                 <Td fontSize='xs' whiteSpace='nowrap'>
                                   {!d.outbound_policy_blocked &&
                                   d.last_health_check_at
-                                    ? new Date(
-                                        d.last_health_check_at
-                                      ).toLocaleString()
+                                    ? displayDayTime(d.last_health_check_at)
                                     : '-'}
                                 </Td>
                                 <Td whiteSpace='nowrap'>

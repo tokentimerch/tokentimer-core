@@ -45,7 +45,7 @@ describe('validateWebhookDraft', () => {
     expect(r.problems.join(' ')).toMatch(/already exists/);
   });
 
-  it('accepts any non-empty name, like Alert Preferences and the server', () => {
+  it('accepts any non-empty name, like Workspace preferences and the server', () => {
     for (const name of ['On-call (EU)', 'Équipe Sécurité', 'x'.repeat(60)]) {
       expect(validateWebhookDraft({ ...hook, name }).ok).toBe(true);
     }
@@ -81,7 +81,7 @@ describe('stored webhook', () => {
 
 describe('buildGroup', () => {
   it('stores no override when the days equal the workspace defaults, in any order', () => {
-    // The Alert Preferences page compares normalized lists, so the wizard must too.
+    // The Workspace preferences page compares normalized lists, so the wizard must too.
     const same = buildGroup({
       name: 'Ops',
       emailContactIds: ['a'],

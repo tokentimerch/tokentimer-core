@@ -46,9 +46,18 @@ describe('NextStepsList', () => {
     expect(
       within(rows[1]).getByRole('link', { name: 'Open Certificates' })
     ).toHaveAttribute('href', '/certops/certificates');
+    // The page has no renewal alert to switch on: the contact group is what
+    // decides who hears about a failed renewal.
     expect(
-      within(rows[2]).getByRole('link', { name: 'Workspace preferences' })
-    ).toHaveAttribute('href', '/workspace-preferences');
+      within(rows[2]).getByRole('link', { name: 'Check the contact groups' })
+    ).toHaveAttribute('href', '/workspace-preferences#contact-groups');
+  });
+
+  it('opens the page that assigns consumers', () => {
+    show(['Assign more consumers and request a rollout for each.']);
+    expect(
+      screen.getByRole('link', { name: 'Open Distribution' })
+    ).toHaveAttribute('href', '/certops/distribution');
   });
 
   it('has a heading, the All optional tag and list semantics', () => {

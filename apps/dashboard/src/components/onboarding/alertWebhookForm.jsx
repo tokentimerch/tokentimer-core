@@ -76,7 +76,7 @@ export default function WebhookForm({
       );
       if (!freshCheck.ok) {
         throw new Error(
-          `${freshCheck.problems.join(' ')} Check Alert Preferences before retrying.`
+          `${freshCheck.problems.join(' ')} Check Workspace preferences before retrying.`
         );
       }
       await onboardingActions.putAlertSettings(workspaceId, {
@@ -97,7 +97,7 @@ export default function WebhookForm({
       const detail =
         e?.message ||
         (testPassed
-          ? 'Check Alert Preferences before retrying.'
+          ? 'Check Workspace preferences before retrying.'
           : 'Check the URL and that the receiver is reachable.');
       setError(
         testPassed

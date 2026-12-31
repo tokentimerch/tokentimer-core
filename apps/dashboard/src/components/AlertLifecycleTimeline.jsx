@@ -32,6 +32,7 @@ import {
   formatChannelLabel,
 } from './AlertStateDisplay.jsx';
 import { useIsSystemAdmin } from '../utils/SessionContext.js';
+import { displayDay, displayDayTime } from '../utils/displayDates.js';
 
 const EVENT_META = {
   threshold_reached: {
@@ -146,7 +147,7 @@ export function formatAlertLifecycleEvent(
 export function formatAlertLifecycleTime(value, relative = false) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value || '');
-  if (!relative) return date.toLocaleString();
+  if (!relative) return displayDayTime(date, { seconds: true });
   const diffSeconds = Math.max(
     0,
     Math.floor((Date.now() - date.getTime()) / 1000)
@@ -157,7 +158,7 @@ export function formatAlertLifecycleTime(value, relative = false) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  return days < 7 ? `${days}d ago` : date.toLocaleDateString();
+  return days < 7 ? `${days}d ago` : displayDay(date);
 }
 
 export function formatAlertLifecycleEventTime(event) {
@@ -165,7 +166,7 @@ export function formatAlertLifecycleEventTime(event) {
   if (event.type === 'threshold_reached') {
     const date = new Date(event.occurred_at);
     if (Number.isNaN(date.getTime())) return String(event.occurred_at);
-    return date.toLocaleDateString();
+    return displayDay(date);
   }
   return formatAlertLifecycleTime(event.occurred_at);
 }

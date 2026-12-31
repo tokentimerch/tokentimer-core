@@ -1,6 +1,6 @@
 // Builds contact groups and webhooks for the setup guide. Pure, so the rules
 // are testable without a browser. The shapes match what the alert-settings
-// endpoint and the existing Alert Preferences page read and write.
+// endpoint and the existing Workspace preferences page read and write.
 
 import { groupThresholdsOverrideForSave } from '../../utils/alertThresholds.js';
 import { parseThresholds } from './thresholds.js';
@@ -20,7 +20,7 @@ export function validateWebhookDraft(draft, existing = []) {
   const url = String(draft?.url || '').trim();
   const kind = draft?.kind || 'generic';
   if (!WEBHOOK_KINDS[kind]) problems.push('Choose a webhook type.');
-  // Same as Alert Preferences: a name is required, nothing more. The server
+  // Same as Workspace preferences: a name is required, nothing more. The server
   // stores any name, so a stricter rule here would only block valid ones.
   if (!name) problems.push('Give the webhook a name.');
   if (
@@ -123,7 +123,7 @@ export function buildGroup({
   if (String(thresholdsText || '').trim()) {
     const parsed = parseThresholds(thresholdsText);
     if (parsed.problems.length) problems.push(...parsed.problems);
-    // Same rule as Alert Preferences: no override when it equals the defaults.
+    // Same rule as Workspace preferences: no override when it equals the defaults.
     else
       thresholds =
         groupThresholdsOverrideForSave(

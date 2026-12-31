@@ -29,7 +29,7 @@ export function AlertPreferencesLink() {
       color={dashboard.accent.interactiveForeground}
       textDecoration='underline'
     >
-      Open Alert Preferences
+      Open Workspace preferences
     </Link>
   );
 }

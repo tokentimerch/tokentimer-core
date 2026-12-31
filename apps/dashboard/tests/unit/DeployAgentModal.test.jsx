@@ -13,6 +13,7 @@ import { ChakraProvider } from '@chakra-ui/react';
 import DeployAgentModal from '../../src/components/certops/DeployAgentModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 import {
+  buildPackageCommand,
   buildWindowsPackageLinks,
   buildWindowsPackageSteps,
   WINDOWS_INSTALLER,
@@ -148,14 +149,35 @@ describe('DeployAgentModal', () => {
     renderModal();
 
     expect(
-      screen.getByText('Step 1: Run the installer on the target host')
-    ).toBeInTheDocument();
+      screen.getAllByText(/^Step \d:/).map(step => step.textContent)
+    ).toEqual([
+      'Step 1: Create a bootstrap token',
+      'Step 2: Install the agent on the server',
+    ]);
     expect(screen.getByText(/install-agent\.sh/)).toBeInTheDocument();
-    expect(
-      screen.getByText('Step 2: Create a bootstrap token')
-    ).toBeInTheDocument();
     expect(screen.getByLabelText(/^Name/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Expires/)).toBeInTheDocument();
+  });
+
+  it('says where the Linux package comes from before the install command', () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+
+    renderModal();
+
+    const download = screen
+      .getByRole('group', {
+        name: 'Download, verify and extract the agent package (command)',
+      })
+      .querySelector('pre');
+    expect(download.textContent).toBe(buildPackageCommand('linux'));
+    expect(download.textContent).toContain('sha256sum -c');
+    expect(screen.getByText(/Node\.js 22 or 24/)).toBeInTheDocument();
+    // The command starts in the extracted folder, so no other path is named.
+    expect(screen.queryByText(/packages\/agent/)).toBeNull();
+    expect(
+      download.compareDocumentPosition(screen.getByText(/install-agent\.sh/)) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   it('creates a token, shows the one-time secret, and keeps it out of the install command', async () => {

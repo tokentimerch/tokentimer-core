@@ -419,7 +419,6 @@ export default function IntegrationImportTable({
                             ? item.kvRetainedDeadline.date
                             : item.expiration,
                           {
-                            shortFormat: true,
                             neverExpiresText:
                               item.kvDeadline === 'needed' &&
                               !item.kvRetainedDeadline

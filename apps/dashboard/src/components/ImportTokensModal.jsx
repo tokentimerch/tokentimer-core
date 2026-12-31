@@ -129,6 +129,7 @@ function toKey(s) {
 }
 
 import { dashboardModalInlineActionButtonProps } from '../styles/theme.js';
+import { displayDay, displayDayTime } from '../utils/displayDates.js';
 
 // Parse error message and extract commands for copyable display
 function parseErrorMessage(errorMsg) {
@@ -2561,7 +2562,7 @@ function ImportTokensModalContent({
         remaining: quota.remaining,
       });
       const resetDate = quota.resetsAt
-        ? new Date(quota.resetsAt).toLocaleDateString()
+        ? displayDay(quota.resetsAt)
         : 'next month';
       return `Monthly scan limit reached (${quota.used}/${quota.limit}). Resets on ${resetDate}.`;
     }
@@ -3430,9 +3431,7 @@ function ImportTokensModalContent({
                       {autoSyncConfig.last_sync_at ? (
                         <Text fontSize='sm'>
                           Last sync:{' '}
-                          {new Date(
-                            autoSyncConfig.last_sync_at
-                          ).toLocaleString()}
+                          {displayDayTime(autoSyncConfig.last_sync_at)}
                           {autoSyncConfig.last_sync_status
                             ? ` (${autoSyncConfig.last_sync_status})`
                             : ''}
@@ -4615,7 +4614,7 @@ function ImportTokensModalContent({
                       <Text as='span' fontWeight='semibold'>
                         Last sync:
                       </Text>{' '}
-                      {new Date(autoSyncConfig.last_sync_at).toLocaleString()}
+                      {displayDayTime(autoSyncConfig.last_sync_at)}
                     </Text>
                   )}
                 </Box>

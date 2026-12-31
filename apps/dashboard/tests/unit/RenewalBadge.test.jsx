@@ -31,6 +31,24 @@ describe('RenewalBadge', () => {
     expect(screen.getByText(/^Auto-renews from /)).toBeInTheDocument();
   });
 
+  it('shows an overdue renewal once the certificate has expired', () => {
+    render(
+      <ChakraProvider>
+        <RenewalBadge
+          renewal={{
+            state: RENEWAL_STATES.auto,
+            renewsFrom: '2026-08-12T00:00:00.000Z',
+            renewBeforeDays: 30,
+          }}
+          notAfter='2026-09-11T00:00:00.000Z'
+        />
+      </ChakraProvider>
+    );
+
+    expect(screen.getByText('Renewal overdue')).toBeInTheDocument();
+    expect(screen.queryByText(/^Auto-renews from /)).toBeNull();
+  });
+
   it('exposes the not-configured warning to assistive tech without a hover', () => {
     renderBadge({ state: RENEWAL_STATES.notConfigured });
 

@@ -12,9 +12,9 @@ export function groupReaches(group, webhookNames, emailIds) {
 }
 
 /**
- * Whether a group can be deleted from the guide. Alert Preferences lets the
+ * Whether a group can be deleted from the guide. Workspace preferences lets the
  * default be deleted and silently promotes another group. Here the default
- * must be handed over first (in Alert Preferences, since this step no longer
+ * must be handed over first (in Workspace preferences, since this step no longer
  * changes it), so the default never moves behind the operator's back. Any
  * other group can go: the server drops it from assets and websites, and those
  * fall back to the default.
@@ -26,8 +26,8 @@ export function planGroupDelete({ group, groups, defaultId }) {
   let reason = '';
   if (isDefault) {
     reason = remaining.length
-      ? 'It is the default group. Make another group the default in Alert Preferences first.'
-      : 'It is the default and only group. Create another group, then make it the default in Alert Preferences.';
+      ? 'It is the default group. Make another group the default in Workspace preferences first.'
+      : 'It is the default and only group. Create another group, then make it the default in Workspace preferences.';
   }
   return { allowed: !reason, reason, remaining, isDefault };
 }

@@ -1172,7 +1172,10 @@ export default function CertOpsCertificates() {
                           Renewal
                         </MobileFieldLabel>
                         <VStack align='flex-start' spacing={1}>
-                          <RenewalBadge renewal={certificate.renewal} />
+                          <RenewalBadge
+                            renewal={certificate.renewal}
+                            notAfter={certificate.notAfter}
+                          />
                           <RenewalScheduleFacts renewal={certificate.renewal} />
                           <RenewalPathBadge certificate={certificate} />
                           <RenewalSetupStatus

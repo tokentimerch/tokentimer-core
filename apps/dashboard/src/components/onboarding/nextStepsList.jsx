@@ -91,10 +91,13 @@ const KNOWN = [
     action: { to: '/certops/certificates', label: 'Open Certificates' },
   },
   {
-    starts: 'Set up renewal-failure alerts',
+    starts: 'A failed renewal alerts',
     title: 'Get told when a renewal fails',
     icon: FiBell,
-    action: { to: '/workspace-preferences', label: 'Workspace preferences' },
+    action: {
+      to: '/workspace-preferences#contact-groups',
+      label: 'Check the contact groups',
+    },
   },
   {
     starts: 'Attach the profile to your certificate',
@@ -111,7 +114,7 @@ const KNOWN = [
     starts: 'Assign more consumers',
     title: 'Roll the certificate out to more hosts',
     icon: FiServer,
-    action: { to: '/certops/renewals', label: 'Open Renewals' },
+    action: { to: '/certops/distribution', label: 'Open Distribution' },
   },
   {
     starts: 'Run a verified rollout',

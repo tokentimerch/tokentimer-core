@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Text, VStack } from '@chakra-ui/react';
+import { displayDayTime } from '../../utils/displayDates.js';
 
 export function preflightReadinessLabel(check, now = Date.now()) {
   if (check.state === 'fresh') {
@@ -66,10 +67,10 @@ export default function AdcsPreflightReadiness({ issuer }) {
               ? ` — agent ${check.agentId}.`
               : '. No eligible renewal agent is available.'}
             {check.checkedAt
-              ? ` Checked ${new Date(check.checkedAt).toLocaleString()}.`
+              ? ` Checked ${displayDayTime(check.checkedAt)}.`
               : ''}
             {check.nextRefreshAt
-              ? ` Next attempt: ${new Date(check.nextRefreshAt).toLocaleString()} when renewal is due.`
+              ? ` Next attempt: ${displayDayTime(check.nextRefreshAt)} when renewal is due.`
               : ''}
             {check.code ? ` ${check.code}.` : ''}
             {check.failureCode ? ` Last failure: ${check.failureCode}.` : ''}

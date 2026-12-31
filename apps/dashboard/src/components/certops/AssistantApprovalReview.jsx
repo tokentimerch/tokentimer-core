@@ -5,17 +5,13 @@ import {
   DashboardModalDetailRow,
 } from '../DashboardModalDetails.jsx';
 import { useDashboardModalProps } from '../DashboardModalFrame.jsx';
+import { displayDayTime } from '../../utils/displayDates.js';
 
 const label = value =>
   value
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/^./, char => char.toUpperCase());
-const date = value => {
-  const time = new Date(value);
-  return Number.isFinite(time.getTime())
-    ? time.toLocaleString()
-    : 'Unavailable';
-};
+const date = value => displayDayTime(value) || 'Unavailable';
 
 // Preserve every projected field, including unfamiliar fields from a newer API.
 // Flat, labelled rows avoid an increasingly indented payload tree on mobile.
