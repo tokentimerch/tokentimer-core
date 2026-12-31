@@ -24,9 +24,9 @@ import {
   useDashboardModalProps,
 } from '../DashboardModalFrame.jsx';
 import { INFO_NOTE_PROPS } from '../LearnMorePanel.jsx';
+import { displayDayTime } from '../../utils/displayDates.js';
 
-const dateLabel = value =>
-  value ? new Date(value).toLocaleString() : 'Not used yet';
+const dateLabel = value => displayDayTime(value) || 'Not used yet';
 
 export default function AssistantConnectionsModal({
   isOpen,

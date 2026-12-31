@@ -132,15 +132,21 @@ describe('closing card after an import', () => {
     );
 
   it.each(['import_file', 'import_integration'])(
-    '%s points at the inventory and Alert Preferences',
+    '%s points at the inventory and Workspace preferences',
     goal => {
       show(goal, false);
       expect(
         screen.getByText(/Review your assets in the asset inventory/)
       ).toBeInTheDocument();
+      const links = screen.getAllByRole('link', {
+        name: 'Workspace preferences',
+      });
+      for (const link of links) {
+        expect(link).toHaveAttribute('href', '/workspace-preferences');
+      }
       expect(
-        screen.getByRole('link', { name: 'Alert Preferences' })
-      ).toHaveAttribute('href', '/workspace-preferences');
+        links.some(link => !screen.getByTestId('next-steps').contains(link))
+      ).toBe(true);
       expect(
         screen.getByRole('link', { name: 'Open the asset inventory' })
       ).toHaveAttribute('href', '/dashboard');
@@ -150,8 +156,11 @@ describe('closing card after an import', () => {
   it('keeps the original card on the parked path and for other goals', () => {
     show('import_file', true);
     expect(screen.getByText(/alerts have somewhere to go/)).toBeInTheDocument();
-    expect(
-      screen.queryByRole('link', { name: 'Alert Preferences' })
-    ).toBeNull();
+    // Only the suggestions link to the page; the card has no button for it.
+    for (const link of screen.queryAllByRole('link', {
+      name: 'Workspace preferences',
+    })) {
+      expect(screen.getByTestId('next-steps')).toContainElement(link);
+    }
   });
 });

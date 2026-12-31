@@ -30,6 +30,7 @@ const {
   markAdcsJob,
 } = require("./jobPendingReason");
 const { attachUserDisplayNames } = require("./userDisplayNames");
+const { attachJobSubjectNames } = require("./jobSubjectNames");
 const { normalizeCertificateSearchQuery } = require("./certificateIdentity");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
@@ -2734,7 +2735,12 @@ async function getCertificateJobById(options) {
     idKey: "approvedByUserId",
     nameKey: "approvedByDisplayName",
   });
-  return decorated;
+  const [named] = await attachJobSubjectNames({
+    db,
+    workspaceId: job.workspaceId,
+    jobs: [decorated],
+  });
+  return named;
 }
 
 /**
@@ -2984,11 +2990,16 @@ async function listCertificateJobs(options) {
     jobs: result.rows.map(row => jobFromRow(row, options.viewerUserId)),
     env: options.env,
   });
-  const items = await attachUserDisplayNames({
+  const withApprovers = await attachUserDisplayNames({
     db,
     records: withPending,
     idKey: "approvedByUserId",
     nameKey: "approvedByDisplayName",
+  });
+  const items = await attachJobSubjectNames({
+    db,
+    workspaceId,
+    jobs: withApprovers,
   });
 
   return {

@@ -13,6 +13,7 @@ import {
 } from './certopsMatrix.js';
 import { scopeAdcs, scopeStoreIssuance } from './adcsModel.js';
 import { scopeDistribution } from './distributionModel.js';
+import { displayCalendarDay } from '../../utils/displayDates.js';
 
 export const CHECK_STATUS = { PASS: 'pass', FAIL: 'fail', WARN: 'warn' };
 
@@ -23,7 +24,8 @@ function check(id, status, label, detail) {
 export const NO_CERTIFICATE_YET =
   'No certificate could be read yet. TokenTimer keeps checking it.';
 
-const expiryDay = m => String(m.certificateExpiresAt).slice(0, 10);
+const expiryDay = m =>
+  displayCalendarDay(m.certificateExpiresAt) || m.certificateExpiresAt;
 
 // Several websites: one line each. The step passes when at least one has a
 // readable certificate, because a batch can mix reachable and unreachable
@@ -147,7 +149,7 @@ export function evaluateVerification({
           'certificate',
           CHECK_STATUS.PASS,
           'Certificate was read from the website',
-          `Expires ${String(monitor.certificateExpiresAt).slice(0, 10)}`
+          `Expires ${expiryDay(monitor)}`
         )
       );
     }

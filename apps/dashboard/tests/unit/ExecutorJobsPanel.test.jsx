@@ -596,6 +596,17 @@ describe('ExecutorJobsPanel approvals', () => {
     expect(screen.getByRole('button', { name: 'Reject' })).not.toBeDisabled();
   });
 
+  it('says that an approved job waits while the workspace is paused', async () => {
+    useCertOpsJobsMock.mockReturnValue(jobsState({ jobs: [pendingJob] }));
+
+    renderPanel({ certOpsPaused: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    const dialog = await screen.findByRole('dialog', { name: /Approve job/ });
+    expect(dialog).toHaveTextContent('Once approved, this job waits.');
+    expect(dialog).not.toHaveTextContent('next check-in');
+  });
+
   it('labels an approved job as not executable while the workspace is paused', () => {
     useCertOpsJobsMock.mockReturnValue(
       jobsState({ jobs: [job({ status: 'approved' })] })
@@ -1061,7 +1072,7 @@ describe('ExecutorJobsPanel list states', () => {
     );
   });
 
-  it('shows the assigned agent hostname on the job row, not only the id', () => {
+  it('names the certificate or trust anchor and the agent on the job row', () => {
     useCertOpsAgentsMock.mockReturnValue({
       enabled: true,
       agents: [
@@ -1084,6 +1095,7 @@ describe('ExecutorJobsPanel list states', () => {
             assignedAgentId: 'agent-row-1',
             subjectType: 'trust_anchor',
             subjectId: 'anchor-1',
+            subjectName: 'Corporate root',
           }),
         ],
       })
@@ -1091,7 +1103,13 @@ describe('ExecutorJobsPanel list states', () => {
 
     renderPanel();
 
-    expect(screen.getByText(/tt-trustvfy \(agent-row-1\)/)).toBeInTheDocument();
+    const line = screen.getByText('Corporate root').parentElement;
+    expect(line).toHaveTextContent('Corporate root · Agent: tt-trustvfy');
+    // The ids stay available on hover for support.
+    expect(line).toHaveAttribute(
+      'title',
+      'Corporate root · Agent: tt-trustvfy (agent-row-1)'
+    );
   });
 });
 

@@ -2,6 +2,8 @@
  * Utility functions for date formatting and handling
  */
 
+import { displayDay } from './displayDates.js';
+
 const NEVER_EXPIRES_DATE = '2099-12-31';
 
 // A date-only expiry is a calendar date, not midnight UTC. Timestamp expiries
@@ -44,12 +46,11 @@ export function isNeverExpires(date) {
  * Format a date for display, showing "Never expires" for far-future dates
  * @param {string|Date} date - Date to format
  * @param {object} options - Formatting options
- * @param {boolean} options.shortFormat - Use short date format (default: false)
  * @param {string} options.neverExpiresText - Custom text for never-expiring tokens (default: "Never expires")
  * @returns {string} Formatted date string
  */
 export function formatExpirationDate(date, options = {}) {
-  const { shortFormat = false, neverExpiresText = 'Never expires' } = options;
+  const { neverExpiresText = 'Never expires' } = options;
 
   if (!date || String(date) === 'N/A' || isNeverExpires(date)) {
     return neverExpiresText;
@@ -59,20 +60,7 @@ export function formatExpirationDate(date, options = {}) {
     const d = expirationDate(date);
     if (isNaN(d.getTime())) return 'Invalid date';
 
-    if (shortFormat) {
-      // Short format: MMM DD, YYYY
-      return d.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
-    }
-    // Full format: Month DD, YYYY
-    return d.toLocaleDateString('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    });
+    return displayDay(d);
   } catch (e) {
     return 'Invalid date';
   }

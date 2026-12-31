@@ -417,7 +417,10 @@ export default function CertificateDetailsModal({
   const type = category?.types.find(item => item.value === token?.type);
   const categoryLabel = category?.label || token?.category || 'Certificate';
   const typeLabel = type?.label || token?.type || 'Unknown type';
-  const renewal = renewalDescriptor(certificate?.renewal);
+  const renewal = renewalDescriptor(
+    certificate?.renewal,
+    certificate?.notAfter
+  );
   // The managed certificate's parsed X.509 validity drives lifecycle state.
   // The token's manually tracked asset date remains visible in Basic
   // information and is still editable, but must not override `notAfter`.
@@ -536,7 +539,7 @@ export default function CertificateDetailsModal({
       ? {
           label: 'Suggested alert thresholds',
           value: suggestedAlertThresholds.join(', '),
-          help: 'Days before expiry. Set thresholds in Alert Preferences.',
+          help: 'Days before expiry. Set thresholds in Workspace preferences.',
         }
       : null,
     hasRenewalData
@@ -673,7 +676,10 @@ export default function CertificateDetailsModal({
                     <ObservedRevocationBadge result={observation} />
                   ) : null}
                   {hasRenewalData ? (
-                    <RenewalBadge renewal={certificate.renewal} />
+                    <RenewalBadge
+                      renewal={certificate.renewal}
+                      notAfter={certificate.notAfter}
+                    />
                   ) : null}
                   {hasRenewalData ? (
                     <RenewalScheduleFacts

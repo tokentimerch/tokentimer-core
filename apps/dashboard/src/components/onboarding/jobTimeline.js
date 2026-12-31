@@ -8,6 +8,7 @@ import {
   eventTypeLabel,
   jobStatusLabel,
 } from '../certops/certopsJobsFormat.js';
+import { displayDayTime, displayTime } from '../../utils/displayDates.js';
 
 export const FINAL_JOB_STATUSES = new Set([
   'succeeded',
@@ -225,29 +226,12 @@ export function buildJobTimeline({
     .map(entry => entry.event);
 }
 
-/** HH:MM:SS in the viewer's locale, for a compact per-row time. */
+/** Time with seconds, for a compact per-row time. */
 export function formatClock(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return displayTime(value);
 }
 
 /** Full date and time for the row's tooltip and screen readers. */
 export function formatStamp(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return displayDayTime(value, { seconds: true });
 }

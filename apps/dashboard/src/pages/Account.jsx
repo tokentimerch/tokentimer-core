@@ -51,6 +51,8 @@ import { showSuccess } from '../utils/toast.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { Link as RouterLink } from 'react-router';
 import { trackEvent } from '../utils/analytics.js';
+import { displayDay } from '../utils/displayDates.js';
+import PasswordRules from '../components/PasswordRules.jsx';
 
 function resolveLoginMethodDisplay(session) {
   const providerSlug = session?.ssoProviderSlug;
@@ -275,6 +277,8 @@ function Account({
   onSessionUpdate,
 }) {
   const loginMethodDisplay = resolveLoginMethodDisplay(session);
+  // The session does not always carry this date; today's date would be wrong.
+  const accountCreated = displayDay(session?.created_at);
   const { selectWorkspace: _selectWorkspace } = useWorkspace();
   const { border, text, bodySecondary, dashboard } = useDashboardTheme();
   const {
@@ -610,19 +614,19 @@ function Account({
                 label='Installation role'
                 muted={bodySecondary}
                 text={text}
-                showDivider
+                showDivider={Boolean(accountCreated)}
               >
                 {session.isAdmin ? 'System administrator' : 'Standard user'}
               </AccountDetailRow>
-              <AccountDetailRow
-                label='Account created'
-                muted={bodySecondary}
-                text={text}
-              >
-                {new Date(
-                  session.created_at || Date.now()
-                ).toLocaleDateString()}
-              </AccountDetailRow>
+              {accountCreated ? (
+                <AccountDetailRow
+                  label='Account created'
+                  muted={bodySecondary}
+                  text={text}
+                >
+                  {accountCreated}
+                </AccountDetailRow>
+              ) : null}
             </Box>
           </DashboardPanel>
 
@@ -664,7 +668,7 @@ function Account({
                   >
                     <AccountSecuritySection
                       title='Change password'
-                      description='Use at least 8 characters with uppercase, lowercase, and a number.'
+                      description='Use at least 12 characters with uppercase, lowercase, a number and a special character.'
                       text={text}
                       muted={bodySecondary}
                       showDivider
@@ -730,8 +734,9 @@ function Account({
                                 autoComplete='new-password'
                                 value={newPassword}
                                 onChange={e => setNewPassword(e.target.value)}
-                                placeholder='At least 8 chars, include Aa1!'
+                                placeholder='Enter new password'
                               />
+                              <PasswordRules password={newPassword} />
                             </FormControl>
                             <FormControl>
                               <FormLabel {...formLabelProps}>

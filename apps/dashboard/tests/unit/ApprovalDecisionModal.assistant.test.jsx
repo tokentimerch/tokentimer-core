@@ -9,7 +9,11 @@ import { ChakraProvider } from '@chakra-ui/react';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import ApprovalDecisionModal from '../../src/components/certops/ApprovalDecisionModal.jsx';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
-import { getApprovalReview, getJob } from '../../src/components/certops/certopsJobsApi.js';
+import {
+  getApprovalReview,
+  getJob,
+} from '../../src/components/certops/certopsJobsApi.js';
+import { displayDayTime } from '../../src/utils/displayDates.js';
 
 vi.mock('../../src/components/certops/certopsJobsApi.js', () => ({
   getApprovalReview: vi.fn(),
@@ -73,16 +77,32 @@ afterEach(() => {
 describe('independent assistant request review', () => {
   it('requires both the exact job scope and an acknowledged assistant review', async () => {
     let finishScope;
-    getJob.mockReturnValueOnce(new Promise(resolve => { finishScope = resolve; }));
+    getJob.mockReturnValueOnce(
+      new Promise(resolve => {
+        finishScope = resolve;
+      })
+    );
     const decide = show();
     fireEvent.click(await screen.findByRole('checkbox'));
-    const approve = screen.getByRole('button', { name: 'Approve', exact: true });
+    const approve = screen.getByRole('button', {
+      name: 'Approve',
+      exact: true,
+    });
     expect(approve).toBeDisabled();
 
-    finishScope({ job: { id: 'job-1', workspaceId: 'ws', status: 'pending_approval', operation: 'renew' } });
+    finishScope({
+      job: {
+        id: 'job-1',
+        workspaceId: 'ws',
+        status: 'pending_approval',
+        operation: 'renew',
+      },
+    });
     await waitFor(() => expect(approve).toBeEnabled());
     fireEvent.click(approve);
-    await waitFor(() => expect(decide).toHaveBeenCalledWith(undefined, 'a'.repeat(64)));
+    await waitFor(() =>
+      expect(decide).toHaveBeenCalledWith(undefined, 'a'.repeat(64))
+    );
   });
   it('shows issuance names, issuer and destination to the independent approver', async () => {
     const value = review();
@@ -125,7 +145,7 @@ describe('independent assistant request review', () => {
     show();
     await screen.findByText('Connection expires first');
     expect(screen.getByLabelText('Important summary')).toHaveTextContent(
-      new Date(value.connection.expiresAt).toLocaleString()
+      displayDayTime(value.connection.expiresAt)
     );
     expect(screen.getByText('Approval window ends :')).toBeInTheDocument();
   });

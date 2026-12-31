@@ -48,6 +48,7 @@ import { useCertOpsCanManage } from './useCertOps.js';
 import { useCertOpsAgents } from './useCertOpsAgents.js';
 import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
+  buildPackageCommand,
   buildWindowsPackageSteps,
   WINDOWS_INSTALLER,
 } from '../onboarding/certopsConfig.js';
@@ -152,10 +153,10 @@ function createErrorMessage(err) {
  * inline on the tab, since they are ongoing state rather than a one-time
  * task; this modal only carries the install/create/wait steps.
  *
- *  1. copy a pre-filled install command (CopyableCodeBlock) and run it on the
- *     target host; the installer pauses at a hidden prompt asking for a
+ *  1. create a bootstrap token (show-once secret), which stays on screen,
+ *  2. download and check the package, then run a pre-filled install command on
+ *     the target host; the installer pauses at a hidden prompt asking for the
  *     bootstrap token, which is never embedded in the command,
- *  2. create a bootstrap token (show-once secret) and paste it at that prompt,
  *  3. wait for the agent to register (polls GET /certops/agents and reports
  *     an agent whose id was not known when the token was created, or whose
  *     registration timestamp is at or after token creation).
@@ -423,99 +424,7 @@ export default function DeployAgentModal({
           <VStack align='stretch' spacing={4}>
             <Box>
               <Text fontSize='sm' fontWeight='semibold' mb={2}>
-                Step 1: Run the installer on the target host
-              </Text>
-              <VStack align='stretch' spacing={2}>
-                <ButtonGroup size='xs' isAttached variant='outline'>
-                  <Button
-                    colorScheme={targetOs === 'linux' ? 'blue' : undefined}
-                    variant={targetOs === 'linux' ? 'solid' : 'outline'}
-                    onClick={() => setTargetOs('linux')}
-                  >
-                    Linux
-                  </Button>
-                  <Button
-                    colorScheme={targetOs === 'windows' ? 'blue' : undefined}
-                    variant={targetOs === 'windows' ? 'solid' : 'outline'}
-                    onClick={() => setTargetOs('windows')}
-                  >
-                    Windows
-                  </Button>
-                </ButtonGroup>
-                {targetOs === 'windows' ? (
-                  <>
-                    <Text fontSize='sm' color={muted}>
-                      {WINDOWS_DOWNLOAD_NOTE}
-                    </Text>
-                    <WindowsPackageDownloads steps={windowsPackages} />
-                    {windowsPackageChecks(windowsPackages).map(check => (
-                      <Fragment key={check.label}>
-                        <Text fontSize='sm'>{check.text}</Text>
-                        <WindowsPackageCheck check={check} />
-                      </Fragment>
-                    ))}
-                    <Text fontSize='sm'>
-                      Run the dry run and review its result. It does not use a
-                      bootstrap token.
-                    </Text>
-                    <CopyBlock
-                      label='Dry-run command'
-                      text={`${installCommand} --dry-run`}
-                    />
-                    <Text fontSize='sm'>
-                      After the checks and dry run pass, create a token below
-                      and run the installation command.
-                    </Text>
-                    <CopyBlock label='Install command' text={installCommand} />
-                  </>
-                ) : (
-                  <>
-                    <Text fontSize='sm' color={muted}>
-                      From the unpacked agent package directory (
-                      <Code fontSize='xs'>packages/agent/scripts</Code>) on a
-                      Linux host with Node 22+:
-                    </Text>
-                    <CopyableCodeBlock
-                      code={installCommand}
-                      label='Install command'
-                      copyable
-                      monospace
-                    />
-                  </>
-                )}
-                <VStack align='stretch' spacing={1} fontSize='sm'>
-                  <Text>
-                    <Text as='span' fontWeight='semibold'>
-                      1.
-                    </Text>{' '}
-                    Create a bootstrap token in step 2 below.
-                  </Text>
-                  <Text>
-                    <Text as='span' fontWeight='semibold'>
-                      2.
-                    </Text>{' '}
-                    Run the command and paste the token at the hidden prompt.
-                  </Text>
-                  <Text fontSize='xs' color={muted}>
-                    Alternatively, set TOKENTIMER_AGENT_BOOTSTRAP_TOKEN before
-                    running. The command itself does not include the token.
-                  </Text>
-                </VStack>
-                <LearnMorePanel
-                  variant='compact'
-                  links={[
-                    {
-                      label: `Install guide (${targetOs === 'windows' ? 'Windows' : 'Linux'})`,
-                      url: buildInstallDocsUrl(targetOs),
-                    },
-                  ]}
-                />
-              </VStack>
-            </Box>
-
-            <Box>
-              <Text fontSize='sm' fontWeight='semibold' mb={2}>
-                Step 2: Create a bootstrap token
+                Step 1: Create a bootstrap token
               </Text>
               <VStack align='stretch' spacing={3}>
                 <FormControl isRequired isDisabled={hasUnacknowledgedSecret}>
@@ -625,8 +534,8 @@ export default function DeployAgentModal({
                     <VStack align='stretch' spacing={3} flex='1'>
                       <AlertDescription fontSize='sm'>
                         This token is shown only once and registers exactly one
-                        agent. The installer will ask for it at a hidden prompt;
-                        copy it now, or store it in your secret manager.
+                        agent. Copy it now, or store it in your secret manager:
+                        the installer asks for it in step 2.
                       </AlertDescription>
                       <CopyableCodeBlock
                         code={plaintextToken}
@@ -647,13 +556,98 @@ export default function DeployAgentModal({
                     </VStack>
                   </Alert>
                 ) : null}
+              </VStack>
+            </Box>
 
-                {plaintextToken && secretAcknowledged ? (
-                  <Text fontSize='xs' color={muted}>
-                    Paste the token at the installer's hidden prompt in step 1,
-                    then watch for the agent to register:
-                  </Text>
-                ) : null}
+            <Box>
+              <Text fontSize='sm' fontWeight='semibold' mb={2}>
+                Step 2: Install the agent on the server
+              </Text>
+              <VStack align='stretch' spacing={2}>
+                <ButtonGroup size='xs' isAttached variant='outline'>
+                  <Button
+                    colorScheme={targetOs === 'linux' ? 'blue' : undefined}
+                    variant={targetOs === 'linux' ? 'solid' : 'outline'}
+                    onClick={() => setTargetOs('linux')}
+                  >
+                    Linux
+                  </Button>
+                  <Button
+                    colorScheme={targetOs === 'windows' ? 'blue' : undefined}
+                    variant={targetOs === 'windows' ? 'solid' : 'outline'}
+                    onClick={() => setTargetOs('windows')}
+                  >
+                    Windows
+                  </Button>
+                </ButtonGroup>
+                {targetOs === 'windows' ? (
+                  <>
+                    <Text fontSize='sm' color={muted}>
+                      {WINDOWS_DOWNLOAD_NOTE}
+                    </Text>
+                    <WindowsPackageDownloads steps={windowsPackages} />
+                    {windowsPackageChecks(windowsPackages).map(check => (
+                      <Fragment key={check.label}>
+                        <Text fontSize='sm'>{check.text}</Text>
+                        <WindowsPackageCheck check={check} />
+                      </Fragment>
+                    ))}
+                    <Text fontSize='sm'>
+                      Run the dry run and review its result. It does not use a
+                      bootstrap token.
+                    </Text>
+                    <CopyBlock
+                      label='Dry-run command'
+                      text={`${installCommand} --dry-run`}
+                    />
+                    <Text fontSize='sm'>
+                      After the checks and dry run pass, run the installation
+                      command.
+                    </Text>
+                    <CopyBlock label='Install command' text={installCommand} />
+                  </>
+                ) : (
+                  <>
+                    <Text fontSize='sm' color={muted}>
+                      Use a systemd server with Node.js 22 or 24 and root
+                      access. Download the agent package, check it and extract
+                      it:
+                    </Text>
+                    <CopyBlock
+                      label='Download, verify and extract the agent package'
+                      text={buildPackageCommand('linux')}
+                    />
+                    <Text fontSize='sm'>
+                      In the same terminal, which is now in the extracted
+                      folder, run the installer. Add{' '}
+                      <Code fontSize='xs'>--dry-run</Code> first to see what it
+                      will change.
+                    </Text>
+                    <CopyableCodeBlock
+                      code={installCommand}
+                      label='Install command'
+                      copyable
+                      monospace
+                    />
+                  </>
+                )}
+                <Text fontSize='sm'>
+                  The installer asks for the token at a hidden prompt: paste the
+                  token from step 1 there.
+                </Text>
+                <Text fontSize='xs' color={muted}>
+                  Alternatively, set TOKENTIMER_AGENT_BOOTSTRAP_TOKEN before
+                  running. The command itself does not include the token.
+                </Text>
+                <LearnMorePanel
+                  variant='compact'
+                  links={[
+                    {
+                      label: `Install guide (${targetOs === 'windows' ? 'Windows' : 'Linux'})`,
+                      url: buildInstallDocsUrl(targetOs),
+                    },
+                  ]}
+                />
                 {plaintextToken && secretAcknowledged ? (
                   <Button
                     size='sm'

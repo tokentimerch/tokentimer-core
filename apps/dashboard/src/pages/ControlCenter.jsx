@@ -81,6 +81,8 @@ import { useDashboardTheme } from '../hooks/useDashboardTheme';
 import { useDashboardShellProps } from '../hooks/useDashboardShellProps';
 import { formatDate, API_ENDPOINTS } from '../utils/apiClient';
 import { formatProviderLabel } from '../utils/formatProviderLabel.js';
+import { healthChartGradient, healthSlices } from '../utils/healthChart.js';
+import { displayCalendarDay, displayDay } from '../utils/displayDates.js';
 
 const EMPTY_BUCKETS = Object.freeze({});
 const EMPTY_LIST = Object.freeze([]);
@@ -112,33 +114,6 @@ function formatPercent(count, total) {
   if (!total) return '0.0%';
   return `${((count / total) * 100).toFixed(1)}%`;
 }
-
-function buildHealthChartGradient(totalAssets, buckets) {
-  const total = Math.max(totalAssets, 1);
-  const healthyPercent = ((buckets.healthy || 0) / total) * 100;
-  const duePercent = ((buckets.expiring8To30 || 0) / total) * 100;
-  const criticalCount = Math.max(
-    (buckets.critical || 0) - (buckets.expired || 0),
-    0
-  );
-  const criticalPercent = (criticalCount / total) * 100;
-  return `conic-gradient(#22c55e 0 ${healthyPercent}%, #f97316 ${healthyPercent}% ${
-    healthyPercent + duePercent
-  }%, #ef4444 ${healthyPercent + duePercent}% ${
-    healthyPercent + duePercent + criticalPercent
-  }%, #64748b ${healthyPercent + duePercent + criticalPercent}% 100%)`;
-}
-
-const HEALTH_LEGEND_ROWS = buckets => [
-  ['Healthy', buckets.healthy || 0, '#22c55e'],
-  ['Due soon', buckets.expiring8To30 || 0, '#f97316'],
-  [
-    'Critical',
-    Math.max((buckets.critical || 0) - (buckets.expired || 0), 0),
-    '#ef4444',
-  ],
-  ['Expired', buckets.expired || 0, '#64748b'],
-];
 
 function formatAttentionDays(daysLeft) {
   if (daysLeft == null) return 'No expiry';
@@ -275,7 +250,7 @@ function formatRelativeTime(dateStr) {
   if (diffMins < 60) return `${diffMins}m ago`;
   if (diffHours < 24) return `${diffHours}h ago`;
   if (diffDays < 7) return `${diffDays}d ago`;
-  return date.toLocaleDateString();
+  return displayDay(date);
 }
 
 function getAlertChannelAttempts(alert) {
@@ -569,6 +544,7 @@ function InsightListRow({
 
 function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
   const { text, muted } = useDashboardTheme();
+  const slices = healthSlices(buckets);
 
   return (
     <Stack
@@ -579,7 +555,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
     >
       <Circle
         size='112px'
-        bg={buildHealthChartGradient(totalAssets, buckets)}
+        bg={healthChartGradient(slices)}
         boxShadow='0 0 0 1px rgba(148, 163, 184, 0.12) inset'
         flex='0 0 auto'
       >
@@ -590,7 +566,7 @@ function AssetHealthPieChart({ totalAssets, buckets, chartInnerBg }) {
         </Circle>
       </Circle>
       <VStack align='stretch' spacing={2} flex='1' w='100%'>
-        {HEALTH_LEGEND_ROWS(buckets).map(([label, count, color]) => (
+        {slices.map(({ label, count, color }) => (
           <Flex key={label} justify='space-between' gap={3} fontSize='sm'>
             <HStack spacing={2} minW={0}>
               <Circle size='8px' bg={color} flexShrink={0} />
@@ -799,9 +775,7 @@ function AlertQueueMobileCard({ alert, channelAttempts }) {
               Due
             </Text>
             <Text color={text} fontSize='sm' fontWeight='medium'>
-              {alert.due_date
-                ? new Date(alert.due_date).toISOString().slice(0, 10)
-                : '-'}
+              {displayCalendarDay(alert.due_date) || '-'}
             </Text>
           </Box>
           <Box>
@@ -1722,7 +1696,8 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                                       cert.notAfter
                                     );
                                     const renewal = renewalDescriptor(
-                                      cert.renewal
+                                      cert.renewal,
+                                      cert.notAfter
                                     );
                                     return (
                                       <InsightListRow
@@ -2120,11 +2095,9 @@ export default function ControlCenter({ session, onLogout, onAccountClick }) {
                                                 {alert.threshold_days}
                                               </Td>
                                               <Td>
-                                                {alert.due_date
-                                                  ? new Date(alert.due_date)
-                                                      .toISOString()
-                                                      .slice(0, 10)
-                                                  : '-'}
+                                                {displayCalendarDay(
+                                                  alert.due_date
+                                                ) || '-'}
                                               </Td>
                                               <Td>
                                                 {getStatusBadge(alert.status)}

@@ -20,7 +20,7 @@ for (const timezone of ['Africa/Cairo', 'America/St_Johns', 'Europe/Berlin']) {
       assert.equal(getDaysUntilExpiration('2026-10-26'), 0);
       assert.equal(getDaysUntilExpiration('2026-10-25'), -1);
       assert.equal(formatRelativeExpiration('2026-10-27'), 'Expires tomorrow');
-      assert.equal(formatExpirationDate('2026-11-02'), 'November 2, 2026');
+      assert.equal(formatExpirationDate('2026-11-02'), 'Nov 2, 2026');
       assert.equal(getDaysUntilExpiration(new Date(2026, 10, 2, 23).toISOString()), 7);
       assert.equal(getDaysUntilExpiration('invalid'), null);
       assert.equal(getDaysUntilExpiration('2099-12-31'), null);

@@ -231,7 +231,7 @@ describe('staging several assets', () => {
   it('describes a draft in plain words', () => {
     expect(describeAsset(base)).toEqual({
       title: 'Payments API key',
-      detail: 'Key/Secret, API Key, expires 2030-01-01',
+      detail: 'Key/Secret, API Key, expires Jan 1, 2030',
     });
     expect(describeAsset({ ...base, neverExpires: true }).detail).toMatch(
       /no expiry date/

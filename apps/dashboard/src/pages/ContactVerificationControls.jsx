@@ -16,6 +16,7 @@ import {
   channelStatus,
   verificationWaitCopy,
 } from './contactVerificationStatus';
+import { displayDayTime } from '../utils/displayDates.js';
 
 const COLORS = {
   pending: 'orange',
@@ -33,13 +34,8 @@ function ChannelLine({
   disabled,
   expanded,
 }) {
-  const expiry = entry.invitation?.expires_at
-    ? new Date(entry.invitation.expires_at)
-    : null;
-  const expiryLabel =
-    expiry && !Number.isNaN(expiry.getTime())
-      ? `Invitation open until ${expiry.toLocaleString()}`
-      : null;
+  const expiry = displayDayTime(entry.invitation?.expires_at);
+  const expiryLabel = expiry ? `Invitation open until ${expiry}` : null;
   return (
     <HStack spacing={2} align='center' flexWrap='wrap'>
       <Text fontSize='xs' color='inherit'>

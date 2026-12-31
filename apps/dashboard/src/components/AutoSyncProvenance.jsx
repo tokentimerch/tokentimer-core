@@ -17,6 +17,7 @@ import {
   useDashboardModalProps,
 } from './DashboardModalFrame.jsx';
 import { DashboardModalDetailRow } from './DashboardModalDetails.jsx';
+import { displayDayTime } from '../utils/displayDates.js';
 
 export default function AutoSyncProvenance({ tokenId, ownership }) {
   const { tokens } = useDashboardModalProps();
@@ -200,7 +201,7 @@ export default function AutoSyncProvenance({ tokenId, ownership }) {
                         {event.config_name}
                       </Text>
                       <Text fontSize='xs' color={tokens.muted}>
-                        {new Date(event.occurred_at).toLocaleString()}
+                        {displayDayTime(event.occurred_at)}
                       </Text>
                       {event.reason === 'configuration_deleted' ? (
                         <Text fontSize='xs' color={tokens.muted}>

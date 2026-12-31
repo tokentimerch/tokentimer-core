@@ -222,7 +222,7 @@ export function NotificationsStep({ ctx }) {
             isExternal
             textDecoration='underline'
           >
-            Open Alert Preferences in a new tab
+            Open Workspace preferences in a new tab
           </Link>
         </VStack>
       </VStack>

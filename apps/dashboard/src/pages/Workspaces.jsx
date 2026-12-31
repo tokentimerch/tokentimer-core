@@ -67,6 +67,7 @@ import {
   FORMER_SYSTEM_ADMIN_DOCS,
   SYSTEM_ADMIN_DOCS,
 } from '../utils/docsUrls.js';
+import { displayDayTime } from '../utils/displayDates.js';
 
 const MEMBER_ROLE_LABELS = {
   admin: 'Workspace owner',
@@ -293,7 +294,7 @@ function WorkspaceActionConfirmModal({
                 {!member && invitation?.created_at ? (
                   <WorkspaceConfirmFieldCard label='Sent' tokens={tokens}>
                     <WorkspaceConfirmValue tokens={tokens}>
-                      {new Date(invitation.created_at).toLocaleString()}
+                      {displayDayTime(invitation.created_at)}
                     </WorkspaceConfirmValue>
                   </WorkspaceConfirmFieldCard>
                 ) : null}
@@ -1505,11 +1506,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                           <Tr key={inv.id}>
                             <Td>{inv.email}</Td>
                             <Td>{inv.role}</Td>
-                            <Td>
-                              {inv.created_at
-                                ? new Date(inv.created_at).toLocaleString()
-                                : ''}
-                            </Td>
+                            <Td>{displayDayTime(inv.created_at)}</Td>
                             <Td>
                               <Button
                                 size='sm'
@@ -1557,9 +1554,7 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               Sent
                             </Text>
                             <Text fontSize='sm'>
-                              {inv.created_at
-                                ? new Date(inv.created_at).toLocaleString()
-                                : ''}
+                              {displayDayTime(inv.created_at)}
                             </Text>
                           </Box>
                           <Button

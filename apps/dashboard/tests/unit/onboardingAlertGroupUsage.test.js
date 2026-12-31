@@ -33,7 +33,7 @@ describe('planGroupDelete', () => {
     expect(plan.remaining.map(g => g.id)).toEqual(['ops']);
   });
 
-  it('blocks the default group and points to Alert Preferences', () => {
+  it('blocks the default group and points to Workspace preferences', () => {
     const plan = planGroupDelete({
       group: ops,
       groups: [ops, billing],
@@ -41,7 +41,7 @@ describe('planGroupDelete', () => {
     });
     expect(plan.allowed).toBe(false);
     expect(plan.reason).toBe(
-      'It is the default group. Make another group the default in Alert Preferences first.'
+      'It is the default group. Make another group the default in Workspace preferences first.'
     );
   });
 
@@ -53,7 +53,7 @@ describe('planGroupDelete', () => {
     });
     expect(plan.allowed).toBe(false);
     expect(plan.reason).toMatch(/only group/);
-    expect(plan.reason).toMatch(/in Alert Preferences/);
+    expect(plan.reason).toMatch(/in Workspace preferences/);
   });
 
   it('compares ids as text', () => {

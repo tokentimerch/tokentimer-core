@@ -17,6 +17,7 @@ import {
   useColorModeValue,
 } from '@chakra-ui/react';
 import { Link as RouterLink } from 'react-router';
+import { displayDay, displayDayTime } from '../utils/displayDates.js';
 
 const ELIGIBILITY_META = {
   outside_threshold: { label: 'Outside threshold', scheme: 'gray' },
@@ -38,22 +39,12 @@ const DELIVERY_META = {
 
 function formatDateTime(value) {
   if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString();
+  return displayDayTime(value) || String(value);
 }
 
 function formatDateOnly(value) {
   if (!value) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
-    const [year, month, day] = String(value).split('-').map(Number);
-    const date = new Date(year, month - 1, day);
-    if (Number.isNaN(date.getTime())) return String(value);
-    return date.toLocaleDateString();
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleDateString();
+  return displayDay(value) || String(value);
 }
 
 export function formatAlertThreshold(threshold) {

@@ -17,6 +17,7 @@ import {
   VStack,
 } from '@chakra-ui/react';
 import apiClient from '../utils/apiClient.js';
+import { displayCalendarDay } from '../utils/displayDates.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 
 export default function PagerDutyIncidentActions({ tokenId, enabled }) {
@@ -105,7 +106,7 @@ export default function PagerDutyIncidentActions({ tokenId, enabled }) {
         {data.incidents.map(incident => (
           <Box key={incident.id} borderWidth='1px' borderRadius='md' p={3}>
             <Text fontSize='sm'>
-              Expiration {String(incident.original_expiration).slice(0, 10)} ·{' '}
+              Expiration {displayCalendarDay(incident.original_expiration)} ·{' '}
               {incident.state.replaceAll('_', ' ')}
             </Text>
             {incident.acknowledge_requested_at && (

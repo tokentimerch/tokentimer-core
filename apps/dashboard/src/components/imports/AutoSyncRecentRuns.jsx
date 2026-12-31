@@ -15,6 +15,7 @@ import {
   useColorModeValue,
 } from '@chakra-ui/react';
 import { useIsSystemAdmin } from '../../utils/SessionContext.js';
+import { displayDayTime } from '../../utils/displayDates.js';
 const states = {
   success: ['Succeeded', 'green'],
   partial: ['Partial', 'orange'],
@@ -37,10 +38,7 @@ const count = value =>
     ? '—'
     : Number(value);
 function started(value) {
-  const date = new Date(value);
-  return value && !Number.isNaN(date.getTime())
-    ? date.toLocaleString()
-    : 'Unknown start';
+  return displayDayTime(value) || 'Unknown start';
 }
 export default function AutoSyncRecentRuns({
   runs = [],

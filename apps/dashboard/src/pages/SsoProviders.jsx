@@ -44,7 +44,16 @@ function secretsText(provider) {
   return provider.type === 'saml' ? 'None required' : 'Missing required secret';
 }
 
-function ProviderCard({ provider: p, testing, testResult, onTest, onEdit }) {
+// `paused`: more than one provider is enabled, so nobody can sign in with any
+// of them until one is selected.
+function ProviderCard({
+  provider: p,
+  paused,
+  testing,
+  testResult,
+  onTest,
+  onEdit,
+}) {
   const { muted, border } = useDashboardTheme();
   const signInReady = p.runtime?.signInReady === true;
   const reasonLabel =
@@ -80,11 +89,15 @@ function ProviderCard({ provider: p, testing, testResult, onTest, onEdit }) {
         </HStack>
 
         <HStack flexWrap='wrap' spacing={0} gap={2}>
-          <StatusTag tone={p.enabled ? 'green' : 'gray'}>
+          <StatusTag tone={paused ? 'orange' : p.enabled ? 'green' : 'gray'}>
             {p.enabled ? 'Enabled' : 'Disabled'}
           </StatusTag>
-          <StatusTag tone={signInReady ? 'green' : 'orange'}>
-            {signInReady ? 'Sign-in ready' : 'Not ready'}
+          <StatusTag tone={signInReady && !paused ? 'green' : 'orange'}>
+            {paused
+              ? 'Sign-in paused'
+              : signInReady
+                ? 'Sign-in ready'
+                : 'Not ready'}
           </StatusTag>
           <StatusTag tone='gray' variant='outline'>
             {managedLabel(p)}
@@ -307,6 +320,7 @@ export default function SsoProviders({ session, onLogout, onAccountClick }) {
             <ProviderCard
               key={p.slug}
               provider={p}
+              paused={enabledProviders.length > 1 && p.enabled}
               testing={testingSlug === p.slug}
               testResult={testPanel?.slug === p.slug ? testPanel.result : null}
               onTest={() => runTest(p.slug)}

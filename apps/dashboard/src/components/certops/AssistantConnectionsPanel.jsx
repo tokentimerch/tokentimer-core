@@ -57,9 +57,10 @@ import {
   loadAssistantConnections,
   revokeAssistantAccess,
 } from './assistantConnectionsApi.js';
+import { displayDayTime } from '../../utils/displayDates.js';
 
 function dateLabel(value) {
-  return value ? new Date(value).toLocaleString() : 'Not used yet';
+  return displayDayTime(value) || 'Not used yet';
 }
 
 function accessError(error) {

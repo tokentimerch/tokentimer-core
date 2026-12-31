@@ -100,17 +100,23 @@ describe('SmtpStep wording', () => {
 describe('NotificationsStep guidance', () => {
   it('explains delivery and verification and opens the current workspace preferences', async () => {
     wrap(<NotificationsStep ctx={{ ...ctxOf(), workspaceId: 'ws/a?' }} />);
-    expect(await screen.findByText(/Choose the hours when alerts may/)).toBeVisible();
-    expect(screen.getByText(/Receive one summary of what expires/)).toBeVisible();
-    expect(screen.getByText(/Recipients may need to confirm their/)).toHaveTextContent(
+    expect(
+      await screen.findByText(/Choose the hours when alerts may/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Receive one summary of what expires/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Recipients may need to confirm their/)
+    ).toHaveTextContent(
       'Recipients may need to confirm their number, depending on verification settings.'
     );
-    expect(screen.getByRole('link', { name: /Open Alert Preferences/ })).toHaveAttribute(
-      'href', '/workspace-preferences?workspace=ws%2Fa%3F'
-    );
-    expect(screen.getByRole('link', { name: /Open Alert Preferences/ })).toHaveAttribute(
-      'target', '_blank'
-    );
+    expect(
+      screen.getByRole('link', { name: /Open Workspace preferences/ })
+    ).toHaveAttribute('href', '/workspace-preferences?workspace=ws%2Fa%3F');
+    expect(
+      screen.getByRole('link', { name: /Open Workspace preferences/ })
+    ).toHaveAttribute('target', '_blank');
   });
 });
 

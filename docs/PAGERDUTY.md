@@ -10,7 +10,7 @@ Already configured? [Trace a missing event](pagerduty/delivery.md), [check why a
 
 **Test sends a real trigger.** Use a test service to avoid paging the on-call team.
 
-1. In the intended workspace, open **Alert Preferences → Webhooks → Add webhook**. Give the webhook a name and select **PagerDuty**.
+1. In the intended workspace, open **Workspace preferences → Webhooks → Add webhook**. Give the webhook a name and select **PagerDuty**.
 2. Enter `https://events.pagerduty.com/v2/enqueue` and the service's 32-character alphanumeric routing key. Keep the key private.
 3. Select **Test**. Check that the event reached the intended service in PagerDuty. Close the test alert there.
 4. Choose **Save webhook**. In the contact group for your asset, select the saved webhook. Check the group's thresholds and the workspace delivery window.

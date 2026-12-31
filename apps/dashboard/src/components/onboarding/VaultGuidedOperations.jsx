@@ -42,6 +42,7 @@ import JobActivity from './JobActivity.jsx';
 import { isJobFinal } from './jobTimeline.js';
 import { DetailsSection, StatusPanel, StatusTag } from './panels.jsx';
 import PrimaryButton from './PrimaryButton.jsx';
+import { displayDay } from '../../utils/displayDates.js';
 
 const label = agent =>
   agent?.name || agent?.hostname || agent?.wireAgentId || 'agent';
@@ -1252,7 +1253,7 @@ export function VaultRolloutGuide({
               {published.map(v => (
                 <option key={v.id} value={v.id}>
                   Provider version {v.provider_version} · expires{' '}
-                  {new Date(v.valid_to).toISOString().slice(0, 10)}
+                  {displayDay(v.valid_to)}
                 </option>
               ))}
             </Select>

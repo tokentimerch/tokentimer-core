@@ -1,3 +1,5 @@
+import { displayDayTime } from '../../utils/displayDates.js';
+
 /** Shared formatting helpers for CertOps job / evidence timeline UI. */
 
 const JOB_STATUS_SCHEMES = {
@@ -341,18 +343,9 @@ function scanForRedactedLiteral(value, depth) {
   );
 }
 
-/** Locale date + time string; '--' when missing or invalid. */
+/** Date and time; '--' when missing or invalid. */
 export function formatDateTime(value) {
-  if (!value) return '--';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return displayDayTime(value) || '--';
 }
 
 /**

@@ -402,7 +402,7 @@ describe('sentences', () => {
 
   it('tells a website without a certificate record which group it uses', () => {
     expect(describeNoToken(1, 'monitor_https', 'Ops')).toBe(
-      '1 website you added has no certificate record yet, so its groups cannot be set here. Until then it uses the workspace default group "Ops"; you can change that in Alert Preferences.'
+      '1 website you added has no certificate record yet, so its groups cannot be set here. Until then it uses the workspace default group "Ops"; you can change that in Workspace preferences.'
     );
   });
 });

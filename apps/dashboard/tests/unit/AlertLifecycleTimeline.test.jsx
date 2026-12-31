@@ -114,7 +114,9 @@ describe('AlertLifecycleTimeline', () => {
       </>
     );
 
-    expect(await screen.findByText(/Delivery failed · Email ·/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Delivery failed · Email ·/)
+    ).toBeInTheDocument();
     expect(screen.getByText('Suppressed')).toBeInTheDocument();
     expect(screen.getByText('Sent')).toBeInTheDocument();
     expect(screen.getByText(/Alert queued ·/)).toBeInTheDocument();
@@ -199,9 +201,9 @@ describe('AlertLifecycleTimeline', () => {
     await waitFor(() => {
       expect(screen.getByText(/SMTP timeout/)).toBeVisible();
     });
-    expect(screen.getAllByRole('button', { name: /Delivery failed/ })).toHaveLength(
-      1
-    );
+    expect(
+      screen.getAllByRole('button', { name: /Delivery failed/ })
+    ).toHaveLength(1);
     expect(screen.queryByText(/Alert reference/)).not.toBeInTheDocument();
   });
 
@@ -330,14 +332,23 @@ describe('AlertLifecycleTimeline', () => {
     ).toBeVisible();
   });
 
-  it('uses a date-only label for threshold reached events', () => {
-    expect(
-      formatAlertLifecycleEventTime({
-        type: 'threshold_reached',
-        occurred_at: '2026-09-07T00:00:00.000Z',
-      })
-    ).toBe(new Date('2026-09-07T00:00:00.000Z').toLocaleDateString());
-  });
+  it.each(['UTC', 'America/New_York', 'Asia/Tokyo'])(
+    'keeps the day of a reached threshold for a reader in %s',
+    timeZone => {
+      vi.stubEnv('TZ', timeZone);
+      try {
+        expect(
+          formatAlertLifecycleEventTime({
+            type: 'threshold_reached',
+            // The API sends a calendar day as midnight UTC.
+            occurred_at: '2026-09-07T00:00:00.000Z',
+          })
+        ).toBe('Sep 7, 2026');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
   it('orders grouped thresholds from widest to nearest', () => {
     const groups = groupAlertLifecycleEvents([
@@ -396,7 +407,9 @@ describe('AlertLifecycleTimeline', () => {
         pagination: { limit: 1, offset: 1, hasMore: false },
       });
 
-    renderTimeline(<AlertLifecycleTimeline tokenId={17} pageSize={1} compact />);
+    renderTimeline(
+      <AlertLifecycleTimeline tokenId={17} pageSize={1} compact />
+    );
     await screen.findByText(/Delivery failed · Email ·/);
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     expect(await screen.findByText(/Alert queued ·/)).toBeInTheDocument();
@@ -426,57 +439,97 @@ describe('AlertLifecycleTimeline', () => {
   });
 
   it('labels discarded alerts separately from successful delivery in both views', () => {
-    renderTimeline(<>
-      <AlertStateDisplay alertState={{ eligibility: { status: 'suppressed',
-        reason: 'retired_certificate' }, delivery: { status: 'discarded',
-        reason: 'retired_certificate' } }} />
-      <AlertLifecycleEventRow event={event({ type: 'alert_discarded',
-        status: 'discarded', reason: 'retired_certificate',
-        error_message: 'Discarded: certificate revoked or decommissioned' })} />
-    </>);
+    renderTimeline(
+      <>
+        <AlertStateDisplay
+          alertState={{
+            eligibility: {
+              status: 'suppressed',
+              reason: 'retired_certificate',
+            },
+            delivery: { status: 'discarded', reason: 'retired_certificate' },
+          }}
+        />
+        <AlertLifecycleEventRow
+          event={event({
+            type: 'alert_discarded',
+            status: 'discarded',
+            reason: 'retired_certificate',
+            error_message: 'Discarded: certificate revoked or decommissioned',
+          })}
+        />
+      </>
+    );
     expect(screen.getByText('Discarded')).toBeInTheDocument();
     expect(screen.getByText(/Alert discarded/)).toBeInTheDocument();
     expect(screen.queryByText('Alert sent')).not.toBeInTheDocument();
   });
 
   it('does not label an unverified closed queue as a sent alert', () => {
-    renderTimeline(<AlertStateDisplay alertState={{
-      eligibility: { status: 'due', reason: 'threshold_reached' },
-      delivery: { status: 'sent_unverified', reason: 'delivery_unverified' },
-    }} />);
+    renderTimeline(
+      <AlertStateDisplay
+        alertState={{
+          eligibility: { status: 'due', reason: 'threshold_reached' },
+          delivery: {
+            status: 'sent_unverified',
+            reason: 'delivery_unverified',
+          },
+        }}
+      />
+    );
     expect(screen.getByText('Delivery unverified')).toBeInTheDocument();
     expect(screen.queryByText('Sent')).not.toBeInTheDocument();
   });
 
   it('shows the audit-log label only for a persisted delivery-log attempt', () => {
     const fallbackDelivery = {
-      status: 'failed', last_attempt_at: '2026-09-13T08:00:00Z',
+      status: 'failed',
+      last_attempt_at: '2026-09-13T08:00:00Z',
       latest_attempt: { id: null, attempted_at: '2026-09-13T08:00:00Z' },
     };
     const eligibility = { status: 'due', reason: 'threshold_reached' };
-    renderTimeline(<>
-      <AlertStateDisplay alertState={{ eligibility, delivery: fallbackDelivery }} />
-      <AlertEligibilityOverview workspaceId='workspace-1' tokens={[{
-        id: 17, name: 'Production key', alert_state: {
-          eligibility, delivery: fallbackDelivery,
-        },
-      }]} />
-    </>);
+    renderTimeline(
+      <>
+        <AlertStateDisplay
+          alertState={{ eligibility, delivery: fallbackDelivery }}
+        />
+        <AlertEligibilityOverview
+          workspaceId='workspace-1'
+          tokens={[
+            {
+              id: 17,
+              name: 'Production key',
+              alert_state: {
+                eligibility,
+                delivery: fallbackDelivery,
+              },
+            },
+          ]}
+        />
+      </>
+    );
     expect(screen.getAllByText(/Last queue attempt/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Last delivery/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/View in audit logs/i))
-      .not.toBeInTheDocument();
+    expect(screen.queryByText(/View in audit logs/i)).not.toBeInTheDocument();
   });
 
   it('omits the audit-log link for a delivery-log ID', () => {
-    renderTimeline(<AlertStateDisplay alertState={{
-      eligibility: { status: 'due', reason: 'threshold_reached' },
-      delivery: { status: 'failed', latest_attempt: {
-        id: 104, attempted_at: '2026-09-13T08:00:00Z', status: 'failed',
-      } },
-    }} />);
-    expect(screen.queryByText(/View in audit logs/i))
-      .not.toBeInTheDocument();
+    renderTimeline(
+      <AlertStateDisplay
+        alertState={{
+          eligibility: { status: 'due', reason: 'threshold_reached' },
+          delivery: {
+            status: 'failed',
+            latest_attempt: {
+              id: 104,
+              attempted_at: '2026-09-13T08:00:00Z',
+              status: 'failed',
+            },
+          },
+        }}
+      />
+    );
+    expect(screen.queryByText(/View in audit logs/i)).not.toBeInTheDocument();
   });
 
   it('expands and focuses the deep-linked delivery lifecycle event', async () => {

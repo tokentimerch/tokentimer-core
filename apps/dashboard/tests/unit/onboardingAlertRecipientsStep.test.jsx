@@ -30,7 +30,7 @@ vi.mock('../../src/utils/contactGroupPluralWrites.jsx', () => ({
   useContactGroupPluralWrites: () => store.plural,
 }));
 
-// The editor is the shared Alert Preferences dialog (needs a router and the
+// The editor is the shared Workspace preferences dialog (needs a router and the
 // full page). The journey test covers it for real; here it is a marker with
 // one button that saves a new group the way the dialog does.
 vi.mock('../../src/components/onboarding/alertGroupEditor.jsx', () => ({
@@ -865,12 +865,12 @@ describe('RecipientsStep delete', () => {
     const button = await screen.findByRole('button', { name: 'Delete Ops' });
     expect(button).toBeDisabled();
     const why = within(row('ops')).getByText(
-      /You cannot delete this group yet\. It is the default group\. Make another group the default in Alert Preferences first\./
+      /You cannot delete this group yet\. It is the default group\. Make another group the default in Workspace preferences first\./
     );
     expect(button).toHaveAttribute('aria-describedby', why.id);
     // The default is managed elsewhere, so the explanation links there.
     const link = within(why).getByRole('link', {
-      name: 'Open Alert Preferences',
+      name: 'Open Workspace preferences',
     });
     expect(link).toHaveAttribute('href', '/workspace-preferences');
     expect(
@@ -885,7 +885,7 @@ describe('RecipientsStep delete', () => {
     expect(button).toBeDisabled();
     expect(
       screen.getByText(
-        /default and only group\. Create another group, then make it the default in Alert Preferences\./
+        /default and only group\. Create another group, then make it the default in Workspace preferences\./
       )
     ).toBeVisible();
   });
@@ -933,7 +933,7 @@ describe('RecipientsStep delete', () => {
       await screen.findByRole('button', { name: 'Delete group' })
     );
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      /It is the default group\. Make another group the default in Alert Preferences first/
+      /It is the default group\. Make another group the default in Workspace preferences first/
     );
     expect(actions.putAlertSettings).not.toHaveBeenCalled();
   });
@@ -1201,7 +1201,7 @@ describe('RecipientsStep websites without a certificate record', () => {
   it('explains why nothing can be ticked and offers the default group', async () => {
     mount(noTokenCtx());
     expect((await screen.findByTestId('tick-sentence')).textContent).toBe(
-      '1 website you added has no certificate record yet, so its groups cannot be set here. Until then it uses the workspace default group "Ops"; you can change that in Alert Preferences.'
+      '1 website you added has no certificate record yet, so its groups cannot be set here. Until then it uses the workspace default group "Ops"; you can change that in Workspace preferences.'
     );
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(

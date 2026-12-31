@@ -470,7 +470,7 @@ export function describeNoToken(
       ? '1 website you added has'
       : `${count} websites you added have`;
   const tail = defaultName
-    ? ` Until then ${count === 1 ? 'it uses' : 'they use'} the workspace default group ${quoted(defaultName)}; you can change that in Alert Preferences.`
+    ? ` Until then ${count === 1 ? 'it uses' : 'they use'} the workspace default group ${quoted(defaultName)}; you can change that in Workspace preferences.`
     : '';
   return `${subject} no certificate record yet, so ${count === 1 ? 'its' : 'their'} groups cannot be set here.${tail}`;
 }

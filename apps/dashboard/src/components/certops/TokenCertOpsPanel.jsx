@@ -114,7 +114,7 @@ function CertOpsPanelBody({ tokenId, workspaceId }) {
   }
   if (!certificate) return null;
 
-  const renewal = renewalDescriptor(certificate.renewal);
+  const renewal = renewalDescriptor(certificate.renewal, certificate.notAfter);
   const sans = Array.isArray(certificate.subjectAltNames)
     ? certificate.subjectAltNames
     : [];
@@ -146,7 +146,10 @@ function CertOpsPanelBody({ tokenId, workspaceId }) {
           {hasObservedRevocationContext(certificate) ? (
             <ObservedRevocationBadge result={certificate.observedRevocation} />
           ) : null}
-          <RenewalBadge renewal={certificate.renewal} />
+          <RenewalBadge
+            renewal={certificate.renewal}
+            notAfter={certificate.notAfter}
+          />
           <RenewalPathBadge certificate={certificate} />
         </HStack>
         {certificateCount > 1 ? (
@@ -187,7 +190,10 @@ function CertOpsPanelBody({ tokenId, workspaceId }) {
 
       <Field label='Automatic renewal'>
         <VStack align='start' spacing={2}>
-          <RenewalBadge renewal={certificate.renewal} />
+          <RenewalBadge
+            renewal={certificate.renewal}
+            notAfter={certificate.notAfter}
+          />
           <Text
             fontSize='xs'
             color={renewal.isWarning ? dashboard.state.warning : muted}
