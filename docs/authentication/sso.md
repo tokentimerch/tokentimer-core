@@ -9,6 +9,8 @@ Before entering a secret, check the [API keyring and network settings](../CONFIG
 - For **OIDC**, register the exact `/auth/oidc/<slug>/callback` URL on a confidential authorization-code client. Enable PKCE S256, request `openid profile email`, and enter the exact discovery issuer, client ID, and client secret. Configure the IdP for `client_secret_basic` and RS256-signed ID tokens. For providers that implement OIDC RP-Initiated Logout, register `${APP_URL}/login` and set `SSO_POST_LOGOUT_REDIRECT=true` if you want the IdP to return users there.
 - For **SAML**, start by registering the SP entity ID and POST ACS shown in the wizard. Import the IdP metadata and configure the IdP to sign the assertion and provide a stable NameID and an email attribute. The metadata can advertise Redirect or POST for sending the AuthnRequest. Once the provider is enabled and ready, get SP metadata at `/auth/saml/<slug>/metadata`. Keep the default `validate_in_response_to=always` to bind the response to the browser that started sign-in. Application logout ends the local session.
 
+If the provider has a SAML decryption key, configure the IdP to sign **both the response and the assertion** before upgrading. This applies even when the IdP sends an unencrypted assertion. Test sign-in in a private window before ending your administrator session.
+
 Select **Save and run test** to save changes and check connectivity. **Test** checks the existing settings. A successful connection does not confirm which workspace a user can open. Review [Default workspace access](roles.md#default-workspace-on-join) and [group mappings](#map-groups-and-recover-access) before enabling sign-in.
 
 ## Map groups and recover access
@@ -16,6 +18,8 @@ Select **Save and run test** to save changes and check connectivity. **Test** ch
 In **Single Sign-On (SSO)**, map a group to Viewer or Workspace Manager for a workspace, or grant System Admin globally. Preview a sample claim in the provider editor’s Group mapping simulator. Removing a mapping revokes unmatched SSO-managed workspace memberships at the next sign-in only when `SSO_STRICT_MEMBERSHIP_SYNC` is enabled. It defaults off. Remove a System Admin grant explicitly in **Workspaces → Members**. That person then loses the Manager access that the role automatically gave them since version 0.24.0. [Older access may stay](administration.md#former-system-administrators). People they invited keep theirs. Take the person out of the mapped IdP group first, or their next sign-in grants the role again.
 
 Changing an SSO member's role in **Workspaces → Members** makes that membership manual. Group mappings then no longer update or remove it, even with strict sync. To return it to SSO, remove the member and ask them to sign in again.
+
+A SAML response that lists more than about 1,000 groups can be refused with the audit reason `message_refused`. Have your identity provider send only the groups that you map.
 
 The provider slug and subject identify a returning user. Keep the slug stable. Local-account email linking is disabled by default, and sign-in then refuses an existing local email with `local_account_exists_auto_link_disabled`.
 

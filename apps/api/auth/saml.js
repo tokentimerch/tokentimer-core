@@ -45,6 +45,7 @@ const {
   bindSamlCacheToBrowser,
   startSamlCacheCleanupTimer,
 } = require("../sso/saml-cache-provider.js");
+const { hasAcceptableSamlMessage } = require("../sso/saml-message-limits.js");
 
 /** @type {Map<string, object>} */
 const samlRuntimes = new Map();
@@ -424,6 +425,9 @@ function ensureMultiSamlStrategy(passport, MultiSamlStrategy) {
             if (!runtime || !runtime.enabled) {
               return done(new Error("unknown_or_disabled_saml_provider"));
             }
+            if (!hasAcceptableSamlMessage(req)) {
+              return done(Object.assign(new Error("SAML message refused"), { code: "message_refused", status: 400 }));
+            }
             return done(null, {
               ...runtime.strategyConfig,
               cacheProvider: req.samlBrowserCache || runtime.cacheProvider,
@@ -436,7 +440,12 @@ function ensureMultiSamlStrategy(passport, MultiSamlStrategy) {
           }
         },
       },
-      (req, profile, done) => handleSamlProfile(req, profile, done),
+      // passport-saml ignores the promise this callback returns, so every outcome
+      // has to end in done(). An unhandled rejection would stop the API.
+      (req, profile, done) => {
+        if (!profile) return done(null, false);
+        return handleSamlProfile(req, profile, done).catch(done);
+      },
       (req, profile, done) => done(null, profile),
     ),
   );
@@ -500,25 +509,16 @@ async function setupSamlStrategy(passport, pool, SamlStrategyModule, deps = {}) 
         try {
           const value = await loadDecryptedSecret(pool, slug, name);
           if (value) secrets[name] = value;
-        } catch (secretErr) {
-          const reason =
-            secretErr?.code === "secret_keyring_missing" ||
-            /secret_keyring_missing/i.test(String(secretErr?.message))
-              ? "secret_keyring_missing"
-              : null;
-          if (reason && name === "signing_key") {
-            continue;
-          }
-          if (reason) {
-            setProviderRuntimeStatus(slug, {
-              type: "saml",
-              registered: false,
-              signInReady: false,
-              reason,
-            });
-            throw secretErr;
+        } catch {
+          // Never register a provider with weaker signature requirements on
+          // a storage error. The builder requires the signing key when used.
+          if (name === "decryption_key") {
+            throw new Error("SAML decryption key unavailable");
           }
         }
+      }
+      if (provider.secrets_set?.includes("decryption_key") && !secrets.decryption_key) {
+        throw new Error("SAML decryption key unavailable");
       }
 
       const strategyConfig = await builders.buildSamlStrategyConfigFromProvider(
@@ -667,7 +667,7 @@ function samlRoutes(passport, express) {
       bindBrowser(req, res, runtime, false);
       const relay = sanitizeNextPath(req.body?.RelayState);
       const landingPath = relay || "/dashboard";
-      passport.authenticate("saml", async (err, user) => {
+      const finish = async (err, user) => {
         if (err || !user) {
           const strictDenial = err?.code === "no_group_mapping_matched";
           let reason =
@@ -678,6 +678,7 @@ function samlRoutes(passport, express) {
                 ? "callback_error"
                 : "no_user";
           if (strictDenial) reason = "no_group_mapping_matched";
+          if (err?.code === "message_refused") reason = "message_refused";
           if (!strictDenial || err.loginAuditRecorded !== true) {
             await safeAudit({
               actorUserId: null,
@@ -729,7 +730,9 @@ function samlRoutes(passport, express) {
           }
           return res.redirect(`${APP_URL}${landingPath}`);
         });
-      })(req, res, next);
+      };
+      // Passport ignores this promise too, and an error can follow the response.
+      passport.authenticate("saml", (err, user) => finish(err, user).catch(next))(req, res, next);
     },
   );
 

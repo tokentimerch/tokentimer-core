@@ -81,6 +81,23 @@ describe("SAML strategy config (multi-provider)", () => {
     assert.strictEqual(cfg.validateInResponseTo, "always");
   });
 
+  it("requires a signed response whenever a decryption key is loaded", async () => {
+    for (const setting of [undefined, false, "false", true]) {
+      const provider = makeSamlProvider({ config: { want_authn_response_signed: setting } });
+      const encrypted = await builders.buildSamlStrategyConfigFromProvider(
+        {}, provider, { decryption_key: "decryption key" },
+      );
+      assert.strictEqual(encrypted.wantAuthnResponseSigned, true);
+      assert.strictEqual(encrypted.wantAssertionsSigned, true);
+      assert.strictEqual(encrypted.decryptionPvk, "decryption key");
+
+      const plain = await builders.buildSamlStrategyConfigFromProvider({}, provider);
+      assert.strictEqual(plain.wantAuthnResponseSigned, setting === true);
+      assert.strictEqual(plain.wantAssertionsSigned, true);
+      assert.strictEqual(plain.decryptionPvk, undefined);
+    }
+  });
+
   it("honours validate_in_response_to overrides", async () => {
     const never = await builders.buildSamlStrategyConfigFromProvider(
       {},
