@@ -36,6 +36,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Create manual job** shows the selected operation’s fields during solo confirmation. **Set up renewal** keeps all recorded DNS names and allows a second manager to approve a discovered file certificate’s first renewal. **Operator guidance:** Reject older requests reporting `CERTOPS_RENEWAL_PROFILE_INCOMPLETE` and repeat setup.
 - **Assistant renewals for the Windows certificate store** can be approved when **Job approval** is on. **Operator guidance:** If an older request reports `CERTOPS_APPROVAL_REQUEST_STALE`, ask the assistant to withdraw it and prepare a new preview.
 - Certificates issued by an agent stay **Active** after the agent scans their file.
+- **ACME certificates in the Windows certificate store** no longer show **Renewal path unavailable** while their agent can renew them.
 - **Jobs and approvals** name the certificate and the agent, and say what happens after **Approve** or **Reject**. The jobs API returns the name in `subjectName`.
 - **Expired certificates** with automatic renewal show **Renewal overdue** in red. Before, a green badge promised a renewal on a past date.
 - **Dashboard wording.** Dates use one format, such as `Dec 31, 2026`, whatever the browser language. The Control center chart shows assets without an expiry on their own line. **Change password** lists the real rules (12 characters or more). Deleting a contact group names the group and who is alerted next. SSO providers show **Sign-in paused** while several are enabled.
