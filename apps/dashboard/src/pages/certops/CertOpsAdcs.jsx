@@ -155,7 +155,7 @@ function EnrollmentNotices({ enrollment }) {
     enrollment.lastErrorCode === 'ADCS_CA_KEY_CHANGED'
   ) {
     notes.push(
-      'The CA key changed. New enrollments wait until an admin confirms a new key.'
+      'The CA key changed. New enrollments wait until a workspace manager or owner confirms a new key.'
     );
   }
   if (enrollment.snapshotStale) {

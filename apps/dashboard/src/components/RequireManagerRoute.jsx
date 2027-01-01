@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Navigate } from 'react-router';
 import { workspaceAPI } from '../utils/apiClient';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
+import { hasManagerRoleAnywhere } from '../utils/workspaceLookup.js';
 
 /**
  * Manager/admin route guard.
@@ -74,11 +75,7 @@ export default function RequireManagerRoute({
         return;
       }
       try {
-        const ws = await workspaceAPI.list(50, 0);
-        const items = ws?.items || [];
-        const roles = items.map(w => String(w.role || '').toLowerCase());
-        const hasManagerOrAdmin =
-          roles.includes('admin') || roles.includes('workspace_manager');
+        const hasManagerOrAdmin = await hasManagerRoleAnywhere();
         if (!cancelled)
           setAuthorization({
             workspaceId: workspaceId ?? null,

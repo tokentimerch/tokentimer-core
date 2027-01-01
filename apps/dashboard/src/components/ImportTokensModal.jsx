@@ -3441,6 +3441,12 @@ function ImportTokensModalContent({
                           No sync run yet
                         </Text>
                       )}
+                      {autoSyncConfig.enabled === false ? (
+                        <Text fontSize='sm' data-testid='auto-sync-disabled'>
+                          Auto-sync is disabled. Scheduled scans and Sync now do
+                          not run for this configuration.
+                        </Text>
+                      ) : null}
                       {autoSyncConfig.enabled && autoSyncConfig.next_sync_at ? (
                         <Text fontSize='sm' data-testid='next-sync'>
                           Next sync:{' '}

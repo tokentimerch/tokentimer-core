@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   autoSyncProgressText,
+  autoSyncRunLogAdvice,
   followAutoSyncRun,
   unfinishedAutoSyncRequest,
 } from '../../src/utils/autoSyncRun.js';
@@ -162,5 +163,36 @@ describe('unfinishedAutoSyncRequest', () => {
     expect(
       unfinishedAutoSyncRequest(idle, [run(7, 'failed', { trigger: 'manual' })])
     ).toBeNull();
+  });
+
+  it('ignores a saved request of a disabled configuration but keeps its active run', () => {
+    const disabled = { ...saved, enabled: false };
+    expect(unfinishedAutoSyncRequest(disabled, [run(7, 'success')])).toBeNull();
+    const manual = run(7, 'running', { trigger: 'manual' });
+    expect(unfinishedAutoSyncRequest({ ...disabled }, [manual])).toEqual({
+      run_generation: '7',
+      active_run: null,
+    });
+    expect(
+      unfinishedAutoSyncRequest({ ...saved, enabled: true }, [run(7, 'success')])
+    ).toEqual({ run_generation: 8, active_run: null });
+  });
+});
+
+describe('autoSyncRunLogAdvice', () => {
+  it('names the API and worker logs for a Sync now run', () => {
+    const text = autoSyncRunLogAdvice({ trigger: 'manual' }, true);
+    expect(text).toBe('Search the API and worker logs for the Run ID.');
+    expect(autoSyncRunLogAdvice({ trigger: 'manual' }, false)).toBe(
+      'Share the Run ID with your administrator to find this run in the API and worker logs.'
+    );
+  });
+
+  it('names only the worker logs for a scheduled or replacement run', () => {
+    for (const trigger of ['schedule', 'replacement']) {
+      expect(autoSyncRunLogAdvice({ trigger }, true)).toBe(
+        'Search the worker logs for the Run ID.'
+      );
+    }
   });
 });

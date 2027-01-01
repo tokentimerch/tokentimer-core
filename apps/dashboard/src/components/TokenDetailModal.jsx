@@ -17,6 +17,7 @@ import {
 import { BadgeCheck, FileText, Info, KeyRound, List } from 'lucide-react';
 import { getExpiryStatus } from '../styles/colors.js';
 import { formatDate, tokenAPI } from '../utils/apiClient';
+import { formatExpirationDate } from '../utils/dateUtils.js';
 import { ROTATION_DATE_LABELS } from '../utils/vaultRotation.js';
 import {
   DashboardDetailsModalFrame,
@@ -224,6 +225,16 @@ function TokenDetailModal({
     return renderFieldShell(label, renderValueText(formatDate(value)));
   };
 
+  // Expiry values are calendar dates, so they must not be read as UTC midnight.
+  const renderExpirationField = (label, value) => {
+    if (!hasDisplayValue(value)) return null;
+
+    return renderFieldShell(
+      label,
+      renderValueText(formatExpirationDate(value))
+    );
+  };
+
   // Inline editable field renderers
   const renderEditable = (
     label,
@@ -413,7 +424,7 @@ function TokenDetailModal({
     ? [
         {
           label: 'Expires',
-          value: formatDate(token.expiresAt),
+          value: formatExpirationDate(token.expiresAt),
           help: (
             <Box
               as='span'
@@ -506,7 +517,7 @@ function TokenDetailModal({
                     )
                   : token.source_dimensions?.kvDeadline === 'needed'
                     ? renderField('Asset expiration', 'Date needed')
-                    : renderDateField(
+                    : renderExpirationField(
                         token.source_dimensions?.kvDeadline ===
                           'rotation_policy'
                           ? 'Rotation deadline'

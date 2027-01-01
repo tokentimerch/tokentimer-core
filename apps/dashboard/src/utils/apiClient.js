@@ -1004,7 +1004,6 @@ export const alertAPI = {
         API_ENDPOINTS.ALERT_REQUEUE,
         payload
       );
-      showSuccessMessage(`Requeued ${response?.data?.updated || 0} alerts`);
       const requestReference = getRequestReference(response.headers);
       return requestReference
         ? { ...response.data, requestReference }
@@ -1286,11 +1285,13 @@ export const workspaceAPI = {
       throw new Error(handleApiError(e));
     }
   },
-  updateAlertSettings: async (id, payload) => {
+  // With `suppressToast`, the caller shows the error itself.
+  updateAlertSettings: async (id, payload, { suppressToast = false } = {}) => {
     try {
       const res = await apiClient.put(
         API_ENDPOINTS.WORKSPACE_ALERT_SETTINGS(id),
-        payload
+        payload,
+        ...(suppressToast ? [{ _suppressToast: true }] : [])
       );
       // Bust cached alert settings for this workspace so future loads are fresh
       invalidateCache(API_ENDPOINTS.WORKSPACE_ALERT_SETTINGS(id));

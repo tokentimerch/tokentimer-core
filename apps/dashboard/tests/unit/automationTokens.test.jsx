@@ -52,6 +52,28 @@ describe('workspace automation token creation', () => {
     expect(panel).not.toBeInTheDocument();
   });
 
+  it('ties cleanup to import in the creation form', async () => {
+    render(page());
+    const cleanup = await screen.findByRole('checkbox', {
+      name: 'Delete obsolete items when requested',
+    });
+    expect(
+      screen.getByText('Requires "Import scan results".')
+    ).toBeInTheDocument();
+    const importScans = screen.getByRole('checkbox', {
+      name: 'Import scan results',
+    });
+    expect(cleanup).toBeEnabled();
+    fireEvent.click(cleanup);
+    expect(cleanup).toBeChecked();
+    fireEvent.click(importScans);
+    expect(cleanup).not.toBeChecked();
+    expect(cleanup).toBeDisabled();
+    expect(importScans).not.toBeChecked();
+    fireEvent.click(importScans);
+    expect(cleanup).toBeEnabled();
+  });
+
   it('counts token names in Unicode characters', async () => {
     render(page());
     const input = await screen.findByRole('textbox', { name: /token name/i });

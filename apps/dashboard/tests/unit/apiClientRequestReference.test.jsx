@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
-const { showErrorMock } = vi.hoisted(() => ({ showErrorMock: vi.fn() }));
+const { showErrorMock, showSuccessMock } = vi.hoisted(() => ({
+  showErrorMock: vi.fn(),
+  showSuccessMock: vi.fn(),
+}));
 vi.mock('../../src/utils/toast.js', () => ({
   showError: showErrorMock,
-  showSuccess: vi.fn(),
+  showSuccess: showSuccessMock,
 }));
 vi.mock('../../src/utils/analytics.js', () => ({
   resetIdentity: vi.fn(),
@@ -20,9 +23,26 @@ const failure = (headers = {}, message = 'Unable to save') => ({
 beforeEach(() => {
   vi.resetModules();
   showErrorMock.mockClear();
+  showSuccessMock.mockClear();
 });
 
 describe('API error request references', () => {
+  it('leaves the requeue confirmation to the caller', async () => {
+    const { default: apiClient, alertAPI } =
+      await import('../../src/utils/apiClient.js');
+    const post = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { updated: 1 }, headers: {} });
+    try {
+      await expect(
+        alertAPI.requeueAlerts({ workspaceId: 'ws-1' })
+      ).resolves.toEqual({ updated: 1 });
+      expect(showSuccessMock).not.toHaveBeenCalled();
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it('keeps the verified reference on a successful requeue', async () => {
     const { default: apiClient, alertAPI } =
       await import('../../src/utils/apiClient.js');

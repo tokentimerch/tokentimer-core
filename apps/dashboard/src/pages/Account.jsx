@@ -46,13 +46,14 @@ import {
 } from '../components/DashboardModalFrame.jsx';
 import { SettingsFormWidth } from '../components/SettingsPageShell.jsx';
 import { useDashboardTheme } from '../hooks/useDashboardTheme';
-import apiClient, { handleApiError, workspaceAPI } from '../utils/apiClient';
+import apiClient, { handleApiError } from '../utils/apiClient';
 import { showSuccess } from '../utils/toast.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import { Link as RouterLink } from 'react-router';
 import { trackEvent } from '../utils/analytics.js';
 import { displayDay } from '../utils/displayDates.js';
 import PasswordRules from '../components/PasswordRules.jsx';
+import { hasManagerRoleAnywhere } from '../utils/workspaceLookup.js';
 
 function resolveLoginMethodDisplay(session) {
   const providerSlug = session?.ssoProviderSlug;
@@ -354,12 +355,8 @@ function Account({
       }
       const isSystemAdmin = session.isAdmin === true;
       try {
-        const ws = await workspaceAPI.list(50, 0);
+        const hasManagerOrAdmin = await hasManagerRoleAnywhere();
         if (cancelled) return;
-        const items = ws?.items || [];
-        const roles = items.map(w => String(w.role || '').toLowerCase());
-        const hasManagerOrAdmin =
-          roles.includes('admin') || roles.includes('workspace_manager');
         setCanSeeManagerNav(isSystemAdmin || hasManagerOrAdmin);
       } catch (_) {
         if (!cancelled) setCanSeeManagerNav(isSystemAdmin);

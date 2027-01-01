@@ -25,6 +25,7 @@ const {
   useCertOpsAgentsMock,
   createBootstrapTokenMock,
   listAgentsMock,
+  listBootstrapTokensMock,
   getAlertSettingsMock,
 } = vi.hoisted(() => ({
   useWorkspaceMock: vi.fn(),
@@ -32,6 +33,7 @@ const {
   useCertOpsAgentsMock: vi.fn(),
   createBootstrapTokenMock: vi.fn(),
   listAgentsMock: vi.fn(),
+  listBootstrapTokensMock: vi.fn(),
   getAlertSettingsMock: vi.fn(),
 }));
 
@@ -55,6 +57,7 @@ vi.mock('../../src/components/certops/certopsAgentsApi.js', async () => {
     ...actual,
     createBootstrapToken: createBootstrapTokenMock,
     listAgents: listAgentsMock,
+    listBootstrapTokens: listBootstrapTokensMock,
   };
 });
 
@@ -101,6 +104,14 @@ function agentListResponse(items = []) {
   };
 }
 
+/** Bootstrap-token list envelope, as the server sends it without a page size. */
+function bootstrapTokenListResponse(items = []) {
+  return {
+    items,
+    pagination: { limit: null, offset: 0, total: items.length },
+  };
+}
+
 /** Runs the step-2 flow: fill the name, create the token, acknowledge it. */
 async function createTokenAndAcknowledge() {
   fireEvent.change(screen.getByLabelText(/^Name/), {
@@ -122,6 +133,7 @@ describe('DeployAgentModal', () => {
     useCertOpsAgentsMock.mockReset();
     createBootstrapTokenMock.mockReset();
     listAgentsMock.mockReset();
+    listBootstrapTokensMock.mockReset();
     getAlertSettingsMock.mockReset();
     getAlertSettingsMock.mockResolvedValue({
       contact_groups: [
@@ -133,6 +145,7 @@ describe('DeployAgentModal', () => {
     useWorkspaceMock.mockReturnValue({ workspaceId: 'ws-1' });
     useCertOpsAgentsMock.mockReturnValue(agentsState());
     listAgentsMock.mockResolvedValue(agentListResponse([]));
+    listBootstrapTokensMock.mockResolvedValue(bootstrapTokenListResponse([]));
   });
 
   it('renders nothing for a viewer without manager permission', () => {
@@ -252,7 +265,7 @@ describe('DeployAgentModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('detects an agent that registered before the first poll via the token-creation baseline', async () => {
+  it('confirms only the agent that the created token records as used', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     useCertOpsAgentsMock.mockReturnValue(
       agentsState({
@@ -263,6 +276,11 @@ describe('DeployAgentModal', () => {
       token: { id: 'bt-1', name: 'dc1-edge' },
       plaintextToken: 'ttboot_secret_value',
     });
+    listBootstrapTokensMock.mockResolvedValue(
+      bootstrapTokenListResponse([
+        { id: 'bt-1', status: 'used', usedByAgentId: 'row-new' },
+      ])
+    );
     listAgentsMock.mockResolvedValue(
       agentListResponse([
         {
@@ -270,14 +288,12 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-existing',
           name: 'old-agent',
           status: 'active',
-          createdAt: new Date(Date.now() - 3600000).toISOString(),
         },
         {
           id: 'row-new',
           agentId: 'agent-new',
           name: 'dc1-edge',
           status: 'active',
-          createdAt: new Date().toISOString(),
         },
       ])
     );
@@ -290,16 +306,134 @@ describe('DeployAgentModal', () => {
     );
 
     expect(await screen.findByText(/is now connected/)).toBeInTheDocument();
-    expect(listAgentsMock).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/dc1-edge/)).toBeInTheDocument();
+    expect(screen.queryByText(/old-agent/)).not.toBeInTheDocument();
   });
 
-  it('calls onAgentRegistered once the fresh agent is detected, so the fleet panel can refetch immediately', async () => {
+  it('does not confirm another agent that registers while the token is unused', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     createBootstrapTokenMock.mockResolvedValue({
       token: { id: 'bt-1', name: 'dc1-edge' },
       plaintextToken: 'ttboot_secret_value',
     });
+    // Our token is still unused; a parallel installation used its own token.
+    listBootstrapTokensMock.mockResolvedValue(
+      bootstrapTokenListResponse([
+        { id: 'bt-1', status: 'active', usedByAgentId: null },
+        { id: 'bt-2', status: 'used', usedByAgentId: 'row-other' },
+      ])
+    );
+    listAgentsMock.mockResolvedValue(
+      agentListResponse([
+        { id: 'row-other', agentId: 'agent-other', name: 'sud-agent' },
+      ])
+    );
+
+    renderModal();
+
+    await createTokenAndAcknowledge();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'I pasted the token, start watching' })
+    );
+
+    await waitFor(() =>
+      expect(listBootstrapTokensMock).toHaveBeenCalledTimes(1)
+    );
+    expect(listAgentsMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/is now connected/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Checking every 10s/)).toBeInTheDocument();
+  });
+
+  it('keeps waiting, and confirms nobody, when the token list cannot be read', async () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    createBootstrapTokenMock.mockResolvedValue({
+      token: { id: 'bt-1', name: 'dc1-edge' },
+      plaintextToken: 'ttboot_secret_value',
+    });
+    listBootstrapTokensMock.mockRejectedValue(new Error('network down'));
+    listAgentsMock.mockResolvedValue(
+      agentListResponse([{ id: 'row-x', agentId: 'agent-x', name: 'other' }])
+    );
+
+    renderModal();
+
+    await createTokenAndAcknowledge();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'I pasted the token, start watching' })
+    );
+
+    await waitFor(() =>
+      expect(listBootstrapTokensMock).toHaveBeenCalledTimes(1)
+    );
+    expect(listAgentsMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/is now connected/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Checking every 10s/)).toBeInTheDocument();
+  });
+
+  it('stops waiting and says why when the token was revoked before use', async () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    createBootstrapTokenMock.mockResolvedValue({
+      token: { id: 'bt-1', name: 'dc1-edge' },
+      plaintextToken: 'ttboot_secret_value',
+    });
+    listBootstrapTokensMock.mockResolvedValue(
+      bootstrapTokenListResponse([
+        { id: 'bt-1', status: 'revoked', usedByAgentId: null },
+      ])
+    );
+
+    renderModal();
+
+    await createTokenAndAcknowledge();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'I pasted the token, start watching' })
+    );
+
+    expect(
+      await screen.findByText(/This token was revoked before any agent used it/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Checking every 10s/)).not.toBeInTheDocument();
+  });
+
+  it('locks the token settings once the token exists and offers a new token', async () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    createBootstrapTokenMock.mockResolvedValue({
+      token: { id: 'bt-1', name: 'dc1-edge' },
+      plaintextToken: 'ttboot_secret_value',
+    });
+
+    renderModal();
+
+    await createTokenAndAcknowledge();
+
+    expect(screen.getByLabelText(/^Name/)).toBeDisabled();
+    expect(screen.getByLabelText(/^Expires/)).toBeDisabled();
+    expect(
+      screen.getByText(
+        /This one stays valid until it expires or you revoke it/
+      )
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Create another token' })
+    );
+
+    expect(screen.getByLabelText(/^Name/)).toBeEnabled();
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('');
+    expect(screen.queryByText(/ttboot_secret_value/)).not.toBeInTheDocument();
+  });
+
+  it('calls onAgentRegistered once the token records its agent, so the fleet panel can refetch immediately', async () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    createBootstrapTokenMock.mockResolvedValue({
+      token: { id: 'bt-1', name: 'dc1-edge' },
+      plaintextToken: 'ttboot_secret_value',
+    });
+    listBootstrapTokensMock.mockResolvedValue(
+      bootstrapTokenListResponse([
+        { id: 'bt-1', status: 'used', usedByAgentId: 'row-1' },
+      ])
+    );
     listAgentsMock.mockResolvedValue(
       agentListResponse([
         {
@@ -307,7 +441,6 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-1',
           name: 'dc1-edge',
           status: 'active',
-          createdAt: new Date(Date.now() + 60000).toISOString(),
         },
       ])
     );
@@ -330,6 +463,11 @@ describe('DeployAgentModal', () => {
       token: { id: 'bt-1', name: 'dc1-edge' },
       plaintextToken: 'ttboot_secret_value',
     });
+    listBootstrapTokensMock.mockResolvedValue(
+      bootstrapTokenListResponse([
+        { id: 'bt-1', status: 'used', usedByAgentId: 'row-1' },
+      ])
+    );
     listAgentsMock.mockResolvedValue(
       agentListResponse([
         {
@@ -337,7 +475,6 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-1',
           name: 'dc1-edge',
           status: 'active',
-          createdAt: new Date(Date.now() + 60000).toISOString(),
         },
       ])
     );
@@ -374,8 +511,10 @@ describe('DeployAgentModal', () => {
       screen.getByRole('button', { name: 'I pasted the token, start watching' })
     );
 
-    await waitFor(() => expect(listAgentsMock).toHaveBeenCalledTimes(1));
-    const callsBeforeUnmount = listAgentsMock.mock.calls.length;
+    await waitFor(() =>
+      expect(listBootstrapTokensMock).toHaveBeenCalledTimes(1)
+    );
+    const callsBeforeUnmount = listBootstrapTokensMock.mock.calls.length;
 
     unmount();
     expect(clearIntervalSpy).toHaveBeenCalled();
@@ -384,7 +523,7 @@ describe('DeployAgentModal', () => {
     // unmounted; a stray tick here would mean the interval outlived the
     // component.
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(listAgentsMock).toHaveBeenCalledTimes(callsBeforeUnmount);
+    expect(listBootstrapTokensMock).toHaveBeenCalledTimes(callsBeforeUnmount);
 
     clearIntervalSpy.mockRestore();
   });
@@ -680,7 +819,7 @@ describe('DeployAgentModal', () => {
 
       // A persistently broken API path (the exact case this hint exists to
       // catch) must still escalate, not spin silently forever.
-      listAgentsMock.mockRejectedValue(new Error('network error'));
+      listBootstrapTokensMock.mockRejectedValue(new Error('network error'));
       for (let i = 0; i < MISSED_CYCLES_WARNING_THRESHOLD; i++) {
         await advanceOnePollTick();
       }
@@ -747,6 +886,11 @@ describe('DeployAgentModal', () => {
       }
       expect(screen.getByText(/Still waiting after/)).toBeInTheDocument();
 
+      listBootstrapTokensMock.mockResolvedValue(
+        bootstrapTokenListResponse([
+          { id: 'bt-1', status: 'used', usedByAgentId: 'row-late' },
+        ])
+      );
       listAgentsMock.mockResolvedValue(
         agentListResponse([
           {
@@ -754,7 +898,6 @@ describe('DeployAgentModal', () => {
             agentId: 'agent-late',
             name: 'dc1-edge',
             status: 'active',
-            createdAt: new Date(Date.now() + 60000).toISOString(),
           },
         ])
       );
@@ -770,6 +913,11 @@ describe('DeployAgentModal', () => {
         token: { id: 'bt-1', name: 'dc1-edge' },
         plaintextToken: 'ttboot_secret_value',
       });
+      listBootstrapTokensMock.mockResolvedValue(
+        bootstrapTokenListResponse([
+          { id: 'bt-1', status: 'used', usedByAgentId: 'row-1' },
+        ])
+      );
       listAgentsMock.mockResolvedValue(
         agentListResponse([
           {
@@ -777,7 +925,6 @@ describe('DeployAgentModal', () => {
             agentId: 'agent-1',
             name: 'dc1-edge',
             status: 'active',
-            createdAt: new Date(Date.now() + 60000).toISOString(),
           },
         ])
       );
@@ -795,6 +942,7 @@ describe('DeployAgentModal', () => {
         screen.getByRole('button', { name: 'Deploy another agent' })
       );
 
+      listBootstrapTokensMock.mockResolvedValue(bootstrapTokenListResponse([]));
       listAgentsMock.mockResolvedValue(agentListResponse([]));
       await createTokenAndAcknowledge();
       fireEvent.click(

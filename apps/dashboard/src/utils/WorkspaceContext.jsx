@@ -10,11 +10,13 @@ import {
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { workspaceAPI } from './apiClient';
 import {
+  isWorkspaceAccessible,
   pickAccessibleWorkspace,
   readLastWorkspaceId,
   readSessionLastWorkspaceId,
   writeLastWorkspaceId,
 } from './lastWorkspacePreference';
+import { lookUpWorkspace } from './workspaceLookup.js';
 import {
   clearInventoryFiltersForWorkspaceSwitch,
   isInventoryDashboardPath,
@@ -47,6 +49,23 @@ function idsEqual(left, right) {
     return false;
   }
   return String(left) === String(right);
+}
+
+// First candidate that the user can use, in order. Candidates on the first
+// page are judged from that page. Others are confirmed with the server.
+async function pickRequestedWorkspace(candidates, items) {
+  const known = new Set(items.map(item => String(item.id)));
+  const usable = new Set(
+    items.filter(isWorkspaceAccessible).map(item => String(item.id))
+  );
+  for (const candidate of candidates) {
+    if (candidate == null || candidate === '') continue;
+    const id = String(candidate);
+    if (usable.has(id)) return id;
+    if (known.has(id)) continue;
+    if ((await lookUpWorkspace(id)).state !== 'gone') return id;
+  }
+  return null;
 }
 
 export function WorkspaceProvider({ children, accountId = null }) {
@@ -154,11 +173,11 @@ export function WorkspaceProvider({ children, accountId = null }) {
 
       const livePending = pendingIdRef.current;
       if (livePending) {
-        const pendingChosen = pickAccessibleWorkspace({
-          urlWorkspaceId: livePending,
-          lastWorkspaceId,
-          workspaces: items,
-        });
+        const pendingChosen = await pickRequestedWorkspace(
+          [livePending],
+          items
+        );
+        if (cancelled) return;
         if (idsEqual(pendingChosen, livePending)) {
           applyChosen(pendingChosen);
           return;
@@ -167,23 +186,20 @@ export function WorkspaceProvider({ children, accountId = null }) {
 
       if (selectionEpochRef.current !== epochAtStart) {
         const liveUrl = searchParamsRef.current.get('workspace');
-        const liveChosen = pickAccessibleWorkspace({
-          urlWorkspaceId: liveUrl,
-          lastWorkspaceId,
-          workspaces: items,
-        });
+        const liveChosen = await pickRequestedWorkspace([liveUrl], items);
+        if (cancelled) return;
         if (idsEqual(liveUrl, liveChosen)) {
           applyChosen(liveChosen);
         }
         return;
       }
 
-      const chosen = pickAccessibleWorkspace({
-        urlWorkspaceId: searchParamsRef.current.get('workspace'),
-        lastWorkspaceId,
-        workspaces: items,
-      });
-      applyChosen(chosen);
+      const requested = await pickRequestedWorkspace(
+        [searchParamsRef.current.get('workspace'), lastWorkspaceId],
+        items
+      );
+      if (cancelled || selectionEpochRef.current !== epochAtStart) return;
+      applyChosen(requested ?? pickAccessibleWorkspace({ workspaces: items }));
     }
 
     restoreAccessibleWorkspace();

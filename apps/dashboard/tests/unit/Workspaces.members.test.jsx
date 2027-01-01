@@ -13,7 +13,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { HelmetProvider } from 'react-helmet-async';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Workspaces from '../../src/pages/Workspaces.jsx';
-import { workspaceAPI } from '../../src/utils/apiClient';
+import apiClient, { workspaceAPI } from '../../src/utils/apiClient';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
 
 const { listWorkspaces, listMembers, listInvitations, setSystemAdmin } =
@@ -530,5 +530,68 @@ describe('system admin switch', () => {
       );
       expect(screen.queryByRole('alertdialog')).toBeNull();
     });
+  });
+});
+
+describe('transfer of automation token reminders', () => {
+  afterEach(cleanup);
+
+  it('disables reminder rows and transfers only the other assets', async () => {
+    listWorkspaces.mockResolvedValue({
+      items: [
+        { id: 'ws-a', name: 'Alpha', role: 'admin' },
+        { id: 'ws-b', name: 'Beta', role: 'admin' },
+      ],
+    });
+    listMembers.mockResolvedValue({ items: [] });
+    workspaceAPI.transferTokens.mockReset().mockResolvedValue({});
+    const original = apiClient.get.getMockImplementation();
+    apiClient.get.mockImplementation(url =>
+      url === '/tokens'
+        ? {
+            data: {
+              items: [
+                {
+                  id: 11,
+                  name: 'Vault scan',
+                  automation_token_expires_on: '2027-04-01',
+                },
+                { id: 12, name: 'Backup rotation' },
+              ],
+            },
+          }
+        : Promise.resolve({
+            data: { plan: 'oss', manualInvitesDisabled: true },
+          })
+    );
+    try {
+      show();
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Transfer tokens' })
+      );
+      const dialog = within(await screen.findByRole('alertdialog'));
+      await dialog.findByText('Vault scan');
+      expect(
+        dialog.getByRole('checkbox', { name: 'Select Vault scan' })
+      ).toBeDisabled();
+      fireEvent.click(
+        dialog.getByRole('checkbox', { name: 'Select all filtered assets' })
+      );
+      expect(
+        dialog.getByRole('checkbox', { name: 'Select Vault scan' })
+      ).not.toBeChecked();
+      fireEvent.click(
+        dialog.getByRole('button', { name: 'Transfer selected' })
+      );
+      await waitFor(() =>
+        expect(workspaceAPI.transferTokens).toHaveBeenLastCalledWith(
+          'ws-b',
+          'ws-a',
+          [12]
+        )
+      );
+    } finally {
+      apiClient.get.mockImplementation(original);
+    }
   });
 });

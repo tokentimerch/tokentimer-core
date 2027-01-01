@@ -87,6 +87,7 @@ import { AccessibleSpinner } from './components/Accessibility';
 import ImportTokensModal from './components/ImportTokensModal.jsx';
 import DashboardTokenDetailModal from './components/DashboardTokenDetailModal.jsx';
 import {
+  isAutomationExpiryReminder,
   TokenDeletionModal,
   TokenRenewModal,
 } from './components/TokenActionModals.jsx';
@@ -144,12 +145,12 @@ import apiClient, {
   API_ENDPOINTS,
   authAPI,
   tokenAPI,
-  formatDate,
   workspaceAPI,
   showSuccessMessage,
 } from './utils/apiClient';
 
 import {
+  formatExpirationDate,
   getDaysUntilExpiration as calendarDaysUntilExpiration,
   NEVER_EXPIRES_DATE_VALUE,
 } from './utils/dateUtils';
@@ -191,11 +192,15 @@ import {
   useAdcsStoreIssueAttemptStore,
 } from './components/certops/AdcsStoreIssueAttempts.jsx';
 import {
-  pickAccessibleWorkspace,
   readLastWorkspaceId,
   readSessionLastWorkspaceId,
   writeLastWorkspaceId,
 } from './utils/lastWorkspacePreference.js';
+import {
+  hasManagerRoleAnywhere,
+  isManagerRole,
+  loadWorkspaceSelection,
+} from './utils/workspaceLookup.js';
 
 function AccountWorkspaceProvider({
   session,
@@ -577,7 +582,7 @@ function DuplicateTokenModal({
                 {existing.expiration && (
                   <DashboardModalFieldCard label='Expires' tokens={tokens}>
                     <DashboardModalValue tokens={tokens}>
-                      {formatDate(existing.expiration)}
+                      {formatExpirationDate(existing.expiration)}
                     </DashboardModalValue>
                   </DashboardModalFieldCard>
                 )}
@@ -1369,6 +1374,10 @@ function App() {
   }, [session, location.search]);
   const didInitialLoadRef = useRef('');
   const reloadTimeoutRef = useRef(null);
+  // True until the categories of the latest reload have all answered, so an
+  // empty inventory is not shown as "No assets yet" before data arrives.
+  const [categoriesPending, setCategoriesPending] = useState(true);
+  const categoriesReloadSeqRef = useRef(0);
 
   useEffect(() => {
     const handler = () => setDashboardRouteKey(key => key + 1);
@@ -1431,10 +1440,16 @@ function App() {
           ? selectedCategories
           : TOKEN_CATEGORIES.map(c => c.value);
       // Load all categories concurrently for faster initial render
+      const reloadSeq = categoriesReloadSeqRef.current + 1;
+      categoriesReloadSeqRef.current = reloadSeq;
+      setCategoriesPending(true);
       (async () => {
         await Promise.all(
           catsToLoad.map(cat => fetchTokensForCategoryReset(cat))
         );
+        if (categoriesReloadSeqRef.current === reloadSeq) {
+          setCategoriesPending(false);
+        }
       })();
     }, 100); // 100ms debounce to coalesce rapid changes
 
@@ -2032,12 +2047,7 @@ function App() {
           const role = String(workspace?.role || '').toLowerCase();
           canManage = role === 'admin' || role === 'workspace_manager';
         } else {
-          const response = await workspaceAPI.list(50, 0);
-          canManage = (response?.items || []).some(workspace =>
-            ['admin', 'workspace_manager'].includes(
-              String(workspace.role || '').toLowerCase()
-            )
-          );
+          canManage = await hasManagerRoleAnywhere();
         }
       } catch (_) {
         // Permission metadata is unavailable: keep management controls hidden.
@@ -2208,6 +2218,11 @@ function App() {
     try {
       await tokenAPI.deleteToken(tokenToDelete.id);
       const deleted = tokenToDelete;
+      if (isAutomationExpiryReminder(deleted)) {
+        showSuccessMessage(
+          'Expiry reminder removed. The automation token was not revoked.'
+        );
+      }
       setTokens(prev => prev.filter(token => token.id !== deleted.id));
       // Opportunistically remove empty section facet when last token of that section is deleted
       try {
@@ -2870,6 +2885,7 @@ function App() {
                                         : tokens
                                     }
                                     tokensLoading={tokensLoading}
+                                    categoriesPending={categoriesPending}
                                     contactGroups={
                                       showProductTour
                                         ? TOUR_MOCK_CONTACT_GROUPS
@@ -3020,6 +3036,7 @@ function DashboardWrapper({
   session,
   tokens,
   tokensLoading,
+  categoriesPending = false,
   contactGroups,
   workspaceContacts = [],
   formData,
@@ -3202,6 +3219,7 @@ function DashboardWrapper({
             _session={session}
             tokens={tokens}
             tokensLoading={tokensLoading}
+            categoriesPending={categoriesPending}
             contactGroups={contactGroups || []}
             workspaceContacts={workspaceContacts}
             formData={formData}
@@ -3416,6 +3434,7 @@ function DashboardView({
   _session,
   tokens,
   tokensLoading,
+  categoriesPending = false,
   contactGroups,
   workspaceContacts = [],
   formData,
@@ -3683,26 +3702,18 @@ function DashboardView({
       }
 
       try {
-        const ws = await workspaceAPI.list(50, 0);
-        if (cancelled) return;
-        const items = ws?.items || [];
-        const roles = items.map(w => String(w.role || '').toLowerCase());
-        const managerAny =
-          roles.includes('admin') || roles.includes('workspace_manager');
-        const chosenId = pickAccessibleWorkspace({
-          urlWorkspaceId:
-            dashboardSelectionIdRef.current || workspaceId || null,
+        const { workspaces, selected } = await loadWorkspaceSelection({
+          requestedId: dashboardSelectionIdRef.current || workspaceId || null,
           lastWorkspaceId: readLastWorkspaceId(_session?.id),
-          workspaces: items,
         });
-        const selected = chosenId
-          ? items.find(w => String(w.id) === String(chosenId)) || null
-          : null;
-
-        setDashboardWorkspaces(items);
+        const managerAny =
+          workspaces.some(item => isManagerRole(item.role)) ||
+          (workspaces.length >= 50 && (await hasManagerRoleAnywhere()));
+        if (cancelled) return;
+        setDashboardWorkspaces(workspaces);
         setDashboardWorkspace(selected);
         setDashboardCanSeeManagerNav(
-          isSystemAdmin || (items.length ? managerAny : true)
+          isSystemAdmin || (workspaces.length ? managerAny : true)
         );
       } catch (_) {
         if (!cancelled) {
@@ -4156,6 +4167,9 @@ function DashboardView({
 
       // Filter out successfully deleted tokens from the local state
       const deletedIds = (data.results?.success || []).map(id => String(id));
+      const reminderDeletedCount = deletedIds.filter(id =>
+        isAutomationReminderId(id)
+      ).length;
       safeSetTokens(prev =>
         prev.filter(t => !deletedIds.includes(String(t.id)))
       );
@@ -4166,8 +4180,15 @@ function DashboardView({
       );
 
       // Notify user
+      const reminderNote = reminderDeletedCount
+        ? ` For ${reminderDeletedCount} of them, only the expiry reminder was removed. No automation token was revoked.`
+        : '';
       if (failedCount === 0) {
-        showSuccessMessage(`Successfully deleted ${successCount} tokens.`);
+        showSuccessMessage(
+          reminderDeletedCount > 0 && reminderDeletedCount === successCount
+            ? `Removed ${successCount} expiry ${successCount === 1 ? 'reminder' : 'reminders'}. No automation token was revoked.`
+            : `Successfully deleted ${successCount} tokens.${reminderNote}`
+        );
       } else {
         const retireRequiredCount = (data.results?.failed || []).filter(
           f => f?.code === 'CERTOPS_MANAGED_CERTIFICATE_RETIRE_REQUIRED'
@@ -4183,7 +4204,7 @@ function DashboardView({
           refreshCertOps();
         }
         showSuccessMessage(
-          `Deleted ${successCount} tokens. ${failedCount} failed.`
+          `Deleted ${successCount} tokens. ${failedCount} failed.${reminderNote}`
         );
       }
 
@@ -4954,6 +4975,23 @@ function DashboardView({
     return selectedTokenIds.filter(id => visibleIds.has(id));
   }, [paginatedVisibleTokens, selectedTokenIds]);
 
+  const isAutomationReminderId = id =>
+    isAutomationExpiryReminder(
+      tokens.find(token => String(token.id) === String(id))
+    );
+  const bulkDeleteSummary = (() => {
+    const eligible = selectedVisibleTokenIds.filter(
+      id => !getCertOpsForToken(id).hasManagedLinks
+    );
+    const reminders = eligible.filter(id => isAutomationReminderId(id)).length;
+    return {
+      reminders,
+      assets: eligible.length - reminders,
+    };
+  })();
+  const reminderOnlyBulk =
+    bulkDeleteSummary.reminders > 0 && bulkDeleteSummary.assets === 0;
+
   const handleToggleSelectAll = useCallback(
     (checked, pageIds) => {
       if (isViewer) return;
@@ -5115,7 +5153,11 @@ function DashboardView({
           onClearFilters={handleClearAllFilters}
           paginationControls={renderAssetPaginationControls()}
           visibleCount={sortedVisibleTokens.length}
-          tokensLoading={tokensLoading}
+          tokensLoading={
+            tokensLoading ||
+            categoriesPending ||
+            Object.values(categoryLoading || {}).some(Boolean)
+          }
           allTokensCount={tokens.length}
           sortedVisibleCount={sortedVisibleTokens.length}
           isViewer={isViewer}
@@ -6100,7 +6142,11 @@ function DashboardView({
       >
         <AlertDialogOverlay />
         <AlertDialogContent>
-          <AlertDialogHeader>Delete selected assets?</AlertDialogHeader>
+          <AlertDialogHeader>
+            {reminderOnlyBulk
+              ? 'Remove expiry reminders?'
+              : 'Delete selected assets?'}
+          </AlertDialogHeader>
           <AlertDialogBody>
             <Text>{selectedVisibleTokenIds.length} selected on this page.</Text>
             <Text mt={2}>
@@ -6122,9 +6168,19 @@ function DashboardView({
                 : 'managed certificates'}{' '}
               will be skipped.
             </Text>
-            <Text mt={2}>
-              Linked endpoint monitors for deleted assets will also be deleted.
-            </Text>
+            {bulkDeleteSummary.reminders > 0 && (
+              <Text mt={2}>
+                {reminderOnlyBulk
+                  ? 'Only the expiry reminders are removed. This does not revoke the automation tokens. To stop their access, use Revoke in Workspaces > Automation tokens.'
+                  : `For ${bulkDeleteSummary.reminders} of them, only the expiry reminder of an automation token is removed. This does not revoke the token.`}
+              </Text>
+            )}
+            {bulkDeleteSummary.assets > 0 && (
+              <Text mt={2}>
+                Linked endpoint monitors for deleted assets will also be
+                deleted.
+              </Text>
+            )}
           </AlertDialogBody>
           <AlertDialogFooter gap={3}>
             <Button
@@ -6139,7 +6195,7 @@ function DashboardView({
               isLoading={bulkDeleteBusy}
               onClick={() => handleBulkDelete(true)}
             >
-              Delete eligible assets
+              {reminderOnlyBulk ? 'Remove reminders' : 'Delete eligible assets'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

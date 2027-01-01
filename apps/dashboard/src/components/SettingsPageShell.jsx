@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -29,6 +29,27 @@ function scrollToSettingsSection(sectionId) {
   } else {
     window.location.hash = sectionId;
   }
+}
+
+/**
+ * Once `ready` is true, scrolls to the section named in the URL fragment and
+ * moves focus there. It runs once per mount. Focus only moves when nothing
+ * else has it, so a later reload or typing is not interrupted.
+ */
+export function useSettingsHashFocus(ready) {
+  const doneRef = useRef(false);
+  useEffect(() => {
+    if (!ready || doneRef.current) return;
+    const id = window.location.hash.replace(/^#/, '');
+    const el = id ? document.getElementById(id) : null;
+    if (!el) return;
+    doneRef.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+    el.focus({ preventScroll: true });
+  }, [ready]);
 }
 
 /**

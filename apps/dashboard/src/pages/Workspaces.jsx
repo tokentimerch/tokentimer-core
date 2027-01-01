@@ -457,6 +457,19 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   const remainingAccessRef = React.useRef(null);
   const [focusRemainingAccess, setFocusRemainingAccess] = React.useState(false);
 
+  // The server refuses to transfer the expiry reminder of an automation token.
+  // Such a row cannot be selected, but one that is selected can be cleared.
+  const isTransferBlocked = t =>
+    Boolean(t?.automation_token_expires_on) ||
+    Boolean(transferState.expiryIds?.has(Number(t?.id)));
+  const selectionHasBlockedRow = Array.from(transferState.selected).some(
+    id =>
+      transferState.expiryIds?.has(Number(id)) ||
+      (transferState.tokens || []).some(
+        t => t.id === id && Boolean(t.automation_token_expires_on)
+      )
+  );
+
   // Fetch all tokens for a workspace by paging to avoid missing items (incl. duplicates by name)
   const fetchAllTokensForWorkspace = React.useCallback(async workspaceId => {
     if (!workspaceId) {
@@ -525,6 +538,11 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
       tokens: all,
       categories: cats,
       sections: secs,
+      expiryIds: new Set(
+        all
+          .filter(t => Boolean(t.automation_token_expires_on))
+          .map(t => Number(t.id))
+      ),
       loading: false,
     }));
   }, []);
@@ -1788,7 +1806,12 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                                     )
                                   : false
                                 : true;
-                              return nameMatch && catMatch && secMatch;
+                              return (
+                                nameMatch &&
+                                catMatch &&
+                                secMatch &&
+                                !isTransferBlocked(t)
+                              );
                             });
                             return (
                               filtered.length > 0 &&
@@ -1816,7 +1839,12 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                                     )
                                   : false
                                 : true;
-                              return nameMatch && catMatch && secMatch;
+                              return (
+                                nameMatch &&
+                                catMatch &&
+                                secMatch &&
+                                !isTransferBlocked(t)
+                              );
                             });
                             return (
                               transferState.selected.size > 0 &&
@@ -1845,7 +1873,12 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                                     )
                                   : false
                                 : true;
-                              return nameMatch && catMatch && secMatch;
+                              return (
+                                nameMatch &&
+                                catMatch &&
+                                secMatch &&
+                                !isTransferBlocked(t)
+                              );
                             });
                             setTransferState(prev => ({
                               ...prev,
@@ -1887,6 +1920,10 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                               colorScheme='blue'
                               aria-label={'Select ' + t.name}
                               isChecked={transferState.selected.has(t.id)}
+                              isDisabled={
+                                isTransferBlocked(t) &&
+                                !transferState.selected.has(t.id)
+                              }
                               onChange={e => {
                                 const { checked } = e.target;
                                 setTransferState(prev => {
@@ -1988,9 +2025,11 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                   !transferState.fromId ||
                   !transferState.toId ||
                   transferState.fromId === transferState.toId ||
-                  transferState.selected.size === 0
+                  transferState.selected.size === 0 ||
+                  selectionHasBlockedRow
                 }
                 onClick={async () => {
+                  if (selectionHasBlockedRow) return;
                   try {
                     // Safety: only transfer currently visible selections
                     const visible = (transferState.tokens || []).filter(t => {

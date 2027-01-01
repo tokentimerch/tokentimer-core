@@ -67,7 +67,7 @@ From a script, `POST /api/v1/workspaces/{id}/auto-sync/{configId}/run` returns `
 2. Inspect the same inventory record after a provider-side metadata change and successful run. Match its source identity, not just a name. Two previews are not evidence of a persisted update.
 3. In asset details, review **Auto-sync** ownership/configuration and association history where present. Manual assets without sync provenance have no such section.
 
-If a run fails or is partial, open **View details** for the failure reason and next action. Give your administrator the **Run ID**. The auto-sync worker logs pair it with a separate API request reference for each scan or import response, when available.
+If a run fails or is partial, open **View details** for the failure reason and next action. Give your administrator the **Run ID**. Search the API and worker logs for it after a **Sync now** run, and the worker logs after a scheduled run. The logs pair it with a separate API request reference for each scan or import response, when available.
 
 Overlapping configurations may discover one provider identity and share its inventory record. Changing a name or schedule preserves the configuration. Changing credentials, scope or scan settings supersedes active work and queues a replacement when enabled.
 

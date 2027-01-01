@@ -81,6 +81,7 @@ import {
   SettingsNestedSurface,
   SettingsPageShell,
   SettingsSection,
+  useSettingsHashFocus,
   useSettingsNestedTheme,
 } from '../components/SettingsPageShell.jsx';
 import {
@@ -1575,6 +1576,9 @@ export default function AlertPreferences({
     groupLoadRetry,
   ]);
 
+  // Sections below the fold load with the settings. Jump to a #fragment once.
+  useSettingsHashFocus(!loading);
+
   // Removed owner auto-contact creation in frontend; handled by backend
 
   // Load the selected workspace directly for embedded creation: paginated
@@ -1585,14 +1589,9 @@ export default function AlertPreferences({
     setGroupRoleError(false);
     (async () => {
       try {
-        let current;
-        if (groupCreationOnly) {
-          current = await workspaceAPI.get(workspaceId);
-        } else {
-          const ws = await workspaceAPI.list(50, 0);
-          const items = Array.isArray(ws?.items) ? ws.items : [];
-          current = items.find(w => w.id === workspaceId);
-        }
+        // Read the selected workspace directly: a paginated list may not hold it.
+        if (!workspaceId) throw new Error('No workspace selected');
+        const current = await workspaceAPI.get(workspaceId);
         if (cancelled) return;
         const role = String(current?.role || '').toLowerCase();
         setWorkspaceRole(role);
@@ -2102,30 +2101,36 @@ export default function AlertPreferences({
     }
   }
 
-  // Persist a provided webhook list immediately (used by remove)
-  async function saveWebhooksListImmediate(listToSave) {
+  // Persist a provided webhook list immediately (used by remove). Resolves to
+  // true only when the server confirmed the list.
+  async function saveWebhooksListImmediate(
+    listToSave,
+    failureMessage = 'Failed to update webhooks'
+  ) {
     try {
-      if (isViewer) return; // viewers cannot modify webhooks
+      if (isViewer) return false; // viewers cannot modify webhooks
       setSavingToggles(true);
       const wsId = workspaceId;
       if (!wsId) {
         showError('Please select a workspace first');
-        return;
+        return false;
       }
       const savedPayload = listToSave.map(savedWebhookPayload).filter(Boolean);
       const payload = {
         webhook_urls: savedPayload,
       };
-      await workspaceAPI.updateAlertSettings(wsId, payload);
+      await workspaceAPI.updateAlertSettings(wsId, payload, {
+        suppressToast: true,
+      });
       showSuccess('Webhooks updated');
       try {
         trackEvent('alert_pref_updated', { field: 'webhooks_list' });
       } catch (_) {}
+      return true;
     } catch (e) {
-      if (e?.response?.status === 403) {
-        return;
-      }
-      showError(e?.response?.data?.error || 'Failed to update webhooks');
+      // One message: what did not happen, then the reason from the server.
+      showError([failureMessage, e?.message].filter(Boolean).join(' '));
+      return false;
     } finally {
       setSavingToggles(false);
     }
@@ -2426,12 +2431,15 @@ export default function AlertPreferences({
     setWebhookUrls(prev => prev.filter((_, i) => i !== index));
   }
 
-  function removeWebhook(index) {
+  async function removeWebhook(index) {
     if (isViewer) return; // viewers cannot remove webhooks
     const newUrls = webhookUrls.filter((_, i) => i !== index);
-    setWebhookUrls(newUrls);
-    // Immediately persist removal so it survives reload
-    saveWebhooksListImmediate(newUrls).catch(() => {});
+    // Persist the removal first. The row stays until the server confirms it.
+    const saved = await saveWebhooksListImmediate(
+      newUrls,
+      'The webhook was not deleted.'
+    );
+    if (saved) setWebhookUrls(newUrls);
   }
 
   function openWebhookDeleteConfirm(index) {
@@ -3980,6 +3988,7 @@ export default function AlertPreferences({
                               groupId: selectedGroupId,
                               groups: contactGroups,
                               defaultId: defaultContactGroupId,
+                              webhookNames: webhookUrls.map(w => w?.name),
                             })
                           );
                           setDeleteDialogOpen(true);

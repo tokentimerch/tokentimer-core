@@ -224,3 +224,20 @@ it('offers a retry for a failed history request instead of showing an empty stat
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(retry).toHaveBeenCalledTimes(1);
 });
+
+it('names the API and worker logs for a failed Sync now run', () => {
+  render(
+    <ChakraProvider>
+      <SessionContext.Provider value={{ isAdmin: true }}>
+        <AutoSyncRecentRuns
+          runs={[{ ...run, trigger: 'manual', status: 'failed' }]}
+        />
+      </SessionContext.Provider>
+    </ChakraProvider>
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Details for/ }));
+  expect(
+    screen.getByText(/Review provider access, saved credentials/)
+  ).toHaveTextContent('Search the API and worker logs for the Run ID.');
+  expect(screen.getByText(`Run ID: ${run.run_id}`)).toBeInTheDocument();
+});

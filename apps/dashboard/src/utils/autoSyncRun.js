@@ -86,7 +86,9 @@ export async function followAutoSyncRun({
  */
 export function unfinishedAutoSyncRequest(config, runs) {
   const active = runs.find(run => run.status === 'running');
-  if (config.pending_manual_run) {
+  // A disabled configuration never takes its saved request, so it is not
+  // shown as starting. A run that is already active is still shown.
+  if (config.pending_manual_run && config.enabled !== false) {
     return {
       run_generation: Number(config.run_generation) + 1,
       active_run: active || null,
@@ -95,6 +97,18 @@ export function unfinishedAutoSyncRequest(config, runs) {
   return active?.trigger === 'manual'
     ? { run_generation: active.generation, active_run: null }
     : null;
+}
+
+/**
+ * Where to find a run's logs, given how it was started. A "Sync now" run runs
+ * in the API process; scheduled and replacement runs run in the worker.
+ */
+export function autoSyncRunLogAdvice(run, isSystemAdmin) {
+  const where =
+    run?.trigger === 'manual' ? 'API and worker logs' : 'worker logs';
+  return isSystemAdmin
+    ? `Search the ${where} for the Run ID.`
+    : `Share the Run ID with your administrator to find this run in the ${where}.`;
 }
 
 export function autoSyncWorkerAdvice(isSystemAdmin) {

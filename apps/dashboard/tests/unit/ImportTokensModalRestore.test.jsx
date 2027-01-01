@@ -591,6 +591,34 @@ describe('ImportTokensModal restored scan params provider scoping', () => {
     15000
   );
 
+  it('does not show a saved request as starting for a disabled configuration', async () => {
+    const config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: false,
+      scan_params: {},
+      pending_manual_run: true,
+      run_generation: '3',
+    };
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: { items: String(url).includes('/runs') ? [] : [config] },
+      })
+    );
+    render(
+      renderModal({
+        provider: 'gitlab',
+        integrationSubTab: 'manage',
+        autoSyncConfigId: config.id,
+      })
+    );
+    expect(
+      await screen.findByText(/Auto-sync is disabled/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Starting sync…')).not.toBeInTheDocument();
+  });
+
   it('clears a previous provider error when switching integrations', async () => {
     render(renderModal({ provider: 'gitlab' }));
     fireEvent.click(

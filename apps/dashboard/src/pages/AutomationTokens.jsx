@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -280,21 +280,33 @@ function WorkspaceTokens({ workspaceId }) {
                     Scopes
                   </Text>
                   {SCOPES.map(([id, label]) => (
-                    <Checkbox
-                      size='sm'
-                      key={id}
-                      isChecked={scopes.includes(id)}
-                      onChange={event => {
-                        const { checked } = event.target;
-                        setScopes(current =>
-                          checked
-                            ? [...current, id]
-                            : current.filter(scope => scope !== id)
-                        );
-                      }}
-                    >
-                      {label}
-                    </Checkbox>
+                    <Fragment key={id}>
+                      <Checkbox
+                        size='sm'
+                        isChecked={scopes.includes(id)}
+                        isDisabled={
+                          id === 'cleanup' && !scopes.includes('import')
+                        }
+                        onChange={event => {
+                          const { checked } = event.target;
+                          setScopes(current => {
+                            if (checked) return [...current, id];
+                            const next = current.filter(scope => scope !== id);
+                            // Cleanup runs inside an import request.
+                            return id === 'import'
+                              ? next.filter(scope => scope !== 'cleanup')
+                              : next;
+                          });
+                        }}
+                      >
+                        {label}
+                      </Checkbox>
+                      {id === 'cleanup' && (
+                        <Text color={muted} fontSize='sm'>
+                          {'Requires "Import scan results".'}
+                        </Text>
+                      )}
+                    </Fragment>
                   ))}
                   {scopes.includes('renew') && (
                     <Text color={muted} fontSize='sm'>

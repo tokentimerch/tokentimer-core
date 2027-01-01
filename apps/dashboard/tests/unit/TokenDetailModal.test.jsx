@@ -7,7 +7,15 @@ import {
 } from '@testing-library/react';
 import { ChakraProvider } from '@chakra-ui/react';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import TokenDetailModal from '../../src/components/TokenDetailModal.jsx';
 import { TOKEN_CATEGORIES } from '../../src/constants/tokenCategories.js';
 import { DashboardThemeProvider } from '../../src/hooks/useDashboardTheme.js';
@@ -518,5 +526,30 @@ describe('TokenDetailModal', () => {
     expect(screen.getByText('0')).toBeInTheDocument();
     expect(screen.queryByText('License type')).not.toBeInTheDocument();
     expect(screen.queryByText('Renewal information')).not.toBeInTheDocument();
+  });
+});
+
+// Pin a zone west of UTC: calendar dates must not shift back a day there.
+const previousTimeZone = process.env.TZ;
+beforeAll(() => {
+  process.env.TZ = 'America/New_York';
+});
+afterAll(() => {
+  if (previousTimeZone === undefined) delete process.env.TZ;
+  else process.env.TZ = previousTimeZone;
+});
+
+describe('TokenDetailModal calendar expiry', () => {
+  it('shows a calendar expiry on its own day in every time zone', () => {
+    renderModal({ ...baseToken, expiresAt: '2027-04-01' });
+
+    expect(screen.getAllByText('Apr 1, 2027').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Mar 31, 2027')).not.toBeInTheDocument();
+  });
+
+  it('keeps the never-expires label for the far-future sentinel', () => {
+    renderModal({ ...baseToken, expiresAt: '2099-12-31' });
+
+    expect(screen.getAllByText('Never expires').length).toBeGreaterThan(0);
   });
 });

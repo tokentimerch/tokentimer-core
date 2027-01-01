@@ -43,9 +43,9 @@ import {
   AGENT_BOOTSTRAP_TOKEN_NAME_MAX_LENGTH,
   createBootstrapToken,
   listAgents,
+  listBootstrapTokens,
 } from './certopsAgentsApi.js';
 import { useCertOpsCanManage } from './useCertOps.js';
-import { useCertOpsAgents } from './useCertOpsAgents.js';
 import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
   buildPackageCommand,
@@ -157,9 +157,10 @@ function createErrorMessage(err) {
  *  2. download and check the package, then run a pre-filled install command on
  *     the target host; the installer pauses at a hidden prompt asking for the
  *     bootstrap token, which is never embedded in the command,
- *  3. wait for the agent to register (polls GET /certops/agents and reports
- *     an agent whose id was not known when the token was created, or whose
- *     registration timestamp is at or after token creation).
+ *  3. wait for the agent to register. The poll reads the token the modal
+ *     created and reports only the agent whose row id the token records as
+ *     `usedByAgentId`, so another agent that registers at the same time is
+ *     never confirmed. A failed read keeps the wait going.
  *
  * **The show-once secret is the hazard a modal introduces that a page did
  * not have.** An accidental backdrop click or Escape must not destroy an
@@ -207,15 +208,12 @@ export default function DeployAgentModal({
   // Poll ticks since entering 'waiting' that did not find a fresh agent;
   // drives the "still waiting" hint below, never the poll itself.
   const [missedCycles, setMissedCycles] = useState(0);
-  // Baseline snapshot of agent row ids, captured when the bootstrap token is
-  // created (not on the first poll tick): an agent that registers between
-  // token creation and the first poll must still be detected as new.
-  const knownAgentIdsRef = useRef(null);
-  // Token creation time; agents registered at or after it count as new even
-  // if the baseline list was stale and already contained their id.
-  const tokenCreatedAtRef = useRef(null);
-
-  const { agents: fleetAgents } = useCertOpsAgents();
+  // Set when the watched token was revoked or expired before any agent used
+  // it: the wait stops and the modal says why.
+  const [tokenProblem, setTokenProblem] = useState(null);
+  // Id of the bootstrap token this modal created. The agent that registers
+  // with it is the only one the poll may report.
+  const bootstrapTokenIdRef = useRef(null);
 
   // Contact groups load lazily when the modal opens, same pattern as
   // CertificateTokenDetailModal / AgentFleetPanel's Edit alerting modal.
@@ -250,17 +248,17 @@ export default function DeployAgentModal({
     setWaitState('idle');
     setRegisteredAgent(null);
     setMissedCycles(0);
+    setTokenProblem(null);
     setTargetOs('linux');
-    knownAgentIdsRef.current = null;
-    tokenCreatedAtRef.current = null;
+    bootstrapTokenIdRef.current = null;
   };
 
-  // Poll the fleet while waiting; success when an agent appears that was not
-  // in the token-creation baseline, or that registered after the token was
-  // created (timestamp check covers a stale baseline). Driven by waitState,
-  // not isOpen: closing the modal while still watching would otherwise
-  // silently stop the poll with no way to resume it, and onAgentRegistered
-  // must fire even if the operator has moved off this modal.
+  // Poll while waiting. The agent is confirmed only when the watched token
+  // records it as `usedByAgentId` (the agent's row id) and the fleet lists
+  // it. Any failed read leaves the wait open. Driven by waitState, not isOpen:
+  // closing the modal while still watching would otherwise silently stop the
+  // poll with no way to resume it, and onAgentRegistered must fire even if
+  // the operator has moved off this modal.
   useEffect(() => {
     if (waitState !== 'waiting' || !workspaceId) return undefined;
     let cancelled = false;
@@ -269,31 +267,30 @@ export default function DeployAgentModal({
     const poll = async isFirstTick => {
       let fresh = null;
       try {
-        const data = await listAgents(requestWorkspaceId);
-        if (cancelled) return;
-        const items = Array.isArray(data?.items) ? data.items : [];
-        const baselineIds = knownAgentIdsRef.current;
-        const tokenCreatedAtMs = tokenCreatedAtRef.current;
-        if (baselineIds === null && tokenCreatedAtMs === null) {
-          knownAgentIdsRef.current = new Set(items.map(agent => agent.id));
-          return;
-        }
-        fresh = items.find(agent => {
-          if (agent.status === 'retired') return false;
-          if (baselineIds !== null && !baselineIds.has(agent.id)) return true;
-          if (tokenCreatedAtMs !== null) {
-            const registeredAtMs = new Date(
-              agent.createdAt || agent.registeredAt || NaN
-            ).getTime();
-            if (
-              !Number.isNaN(registeredAtMs) &&
-              registeredAtMs >= tokenCreatedAtMs
-            ) {
-              return true;
-            }
+        const tokenId = bootstrapTokenIdRef.current;
+        // Without the token id the link cannot be checked, so nothing is confirmed.
+        if (tokenId) {
+          const tokens = await listBootstrapTokens(requestWorkspaceId);
+          if (cancelled) return;
+          const token = (tokens.items || []).find(item => item.id === tokenId);
+          if (
+            token &&
+            !token.usedByAgentId &&
+            (token.status === 'revoked' || token.status === 'expired')
+          ) {
+            setTokenProblem(token.status);
+            setWaitState('idle');
+            return;
           }
-          return false;
-        });
+          if (token?.usedByAgentId) {
+            const data = await listAgents(requestWorkspaceId);
+            if (cancelled) return;
+            fresh =
+              (data.items || []).find(
+                agent => agent.id === token.usedByAgentId
+              ) || null;
+          }
+        }
         if (fresh) {
           setRegisteredAgent(fresh);
           setWaitState('registered');
@@ -347,20 +344,23 @@ export default function DeployAgentModal({
 
   const hasUnacknowledgedSecret =
     Boolean(plaintextToken) && !secretAcknowledged;
+  // Nothing saves these fields after the token exists, so they stay locked.
+  // Starting again with other settings is the way to change them.
+  const formFrozen = Boolean(plaintextToken);
+  const expiryLabel = expiresAtIso
+    ? new Date(expiresAtIso).toLocaleString()
+    : '';
 
   const beginWaiting = () => {
     setRegisteredAgent(null);
     setMissedCycles(0);
+    setTokenProblem(null);
     setWaitState('waiting');
   };
 
   const handleCreate = async () => {
     if (!canSubmit) return;
     const requestWorkspaceId = workspaceId;
-    const baselineIds = new Set(
-      (Array.isArray(fleetAgents) ? fleetAgents : []).map(agent => agent.id)
-    );
-    const createdAtMs = Date.now();
     setCreating(true);
     try {
       const result = await createBootstrapToken(requestWorkspaceId, {
@@ -380,8 +380,8 @@ export default function DeployAgentModal({
         );
         return;
       }
-      knownAgentIdsRef.current = baselineIds;
-      tokenCreatedAtRef.current = createdAtMs;
+      bootstrapTokenIdRef.current =
+        typeof result?.token?.id === 'string' ? result.token.id : null;
       setPlaintextToken(plaintext);
       setSecretAcknowledged(false);
       showSuccess('Bootstrap token created');
@@ -427,7 +427,7 @@ export default function DeployAgentModal({
                 Step 1: Create a bootstrap token
               </Text>
               <VStack align='stretch' spacing={3}>
-                <FormControl isRequired isDisabled={hasUnacknowledgedSecret}>
+                <FormControl isRequired isDisabled={formFrozen}>
                   <FormLabel fontSize='sm'>Name</FormLabel>
                   <Input
                     value={name}
@@ -445,7 +445,7 @@ export default function DeployAgentModal({
                 <FormControl
                   isRequired
                   isInvalid={expiryInPast}
-                  isDisabled={hasUnacknowledgedSecret}
+                  isDisabled={formFrozen}
                 >
                   <FormLabel fontSize='sm'>Expires</FormLabel>
                   <Input
@@ -463,7 +463,7 @@ export default function DeployAgentModal({
                   </FormHelperText>
                 </FormControl>
 
-                <FormControl isDisabled={hasUnacknowledgedSecret}>
+                <FormControl isDisabled={formFrozen}>
                   <Checkbox
                     isChecked={downtimeAlertsEnabled}
                     onChange={event =>
@@ -476,13 +476,14 @@ export default function DeployAgentModal({
                     </Text>
                   </Checkbox>
                   <FormHelperText>
-                    Alert when this agent has not been seen for 10 minutes.
+                    Alert when this agent stops reporting (after 10 minutes by
+                    default).
                   </FormHelperText>
                 </FormControl>
 
                 <FormControl
                   as='fieldset'
-                  isDisabled={hasUnacknowledgedSecret}
+                  isDisabled={formFrozen}
                   minW={0}
                   overflow='hidden'
                 >
@@ -493,7 +494,7 @@ export default function DeployAgentModal({
                     contactGroups={contactGroups}
                     value={contactGroupIds}
                     onChange={setContactGroupIds}
-                    isDisabled={hasUnacknowledgedSecret}
+                    isDisabled={formFrozen}
                     defaultContactGroupId={defaultContactGroupId}
                     helperText=''
                   />
@@ -555,6 +556,41 @@ export default function DeployAgentModal({
                       ) : null}
                     </VStack>
                   </Alert>
+                ) : null}
+                {plaintextToken &&
+                secretAcknowledged &&
+                waitState !== 'registered' ? (
+                  <VStack align='stretch' spacing={2}>
+                    {tokenProblem ? (
+                      <Alert
+                        status='warning'
+                        borderRadius='md'
+                        variant='subtle'
+                      >
+                        <AlertIcon boxSize={4} />
+                        <AlertDescription fontSize='sm'>
+                          {tokenProblem === 'revoked'
+                            ? 'This token was revoked before any agent used it.'
+                            : 'This token expired before any agent used it.'}{' '}
+                          Create another token.
+                        </AlertDescription>
+                      </Alert>
+                    ) : (
+                      <Text fontSize='xs' color={muted}>
+                        These settings are saved with the token. To change them,
+                        create another token. This one stays valid until it
+                        expires or you revoke it.
+                      </Text>
+                    )}
+                    <Button
+                      size='xs'
+                      variant='outline'
+                      alignSelf='flex-start'
+                      onClick={resetWizard}
+                    >
+                      Create another token
+                    </Button>
+                  </VStack>
                 ) : null}
               </VStack>
             </Box>
@@ -670,8 +706,10 @@ export default function DeployAgentModal({
                 <HStack spacing={2}>
                   <Spinner size='sm' />
                   <Text fontSize='sm'>
-                    Checking every {WAIT_POLL_INTERVAL_MS / 1000}s. The agent
-                    should appear within about a minute of the service starting.
+                    Checking every {WAIT_POLL_INTERVAL_MS / 1000}s for the agent
+                    that uses this token. It should appear within about a minute
+                    of the service starting.
+                    {expiryLabel ? ` The token expires ${expiryLabel}.` : ''}
                   </Text>
                 </HStack>
                 {missedCycles >= MISSED_CYCLES_WARNING_THRESHOLD ? (
