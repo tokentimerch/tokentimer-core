@@ -96,6 +96,39 @@ test("explicit workspace deletion clears new lifecycle leaves without touching a
   assert.equal((await pool.query("SELECT 1 FROM workspaces WHERE id=$1",[f.workspaceId])).rowCount,0);
   assert.equal((await pool.query("SELECT 1 FROM workspaces WHERE id=$1",[other.workspaceId])).rowCount,1);
 });
+test("workspace deletion clears issued certificate identities in either cascade order",async t=>{
+  const f=await setup(t),other=await fixture();
+  for(const w of [f,other]){
+    const job=(await pool.query("INSERT INTO certificate_jobs(workspace_id,operation,status,source,assigned_agent_id) VALUES($1,'issue','succeeded','api',$2) RETURNING id",[w.workspaceId,w.issuer])).rows[0];
+    await pool.query("INSERT INTO certops_issuance_job_identities(workspace_id,job_id,identity_id) VALUES($1,$2,$3)",[w.workspaceId,job.id,w.identity]);
+  }
+  const client=await pool.connect(),count=async(table,column,id)=>(await client.query(`SELECT 1 FROM ${table} WHERE ${column}=$1`,[id])).rowCount;
+  try{
+    // PostgreSQL runs cascades in the text order of their object IDs, so a
+    // long-lived database can remove identities before jobs. Recreating the job
+    // constraint gives that order here; the rollback restores the schema.
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE certificate_jobs DROP CONSTRAINT certificate_jobs_workspace_id_fkey, ADD CONSTRAINT certificate_jobs_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE");
+    await require("../../apps/api/services/workspaceDeletion").deleteWorkspaces(client,[f.workspaceId]);
+    assert.equal(await count("workspaces","id",f.workspaceId),0);
+    assert.equal(await count("certops_issuance_job_identities","workspace_id",f.workspaceId),0);
+    assert.equal(await count("certops_issuance_job_identities","workspace_id",other.workspaceId),1);
+  }finally{await client.query("ROLLBACK");client.release();}
+});
+test("workspace deletion covers every table the workspace cascade cannot reach first",async()=>{
+  // The cascade empties tables that reference workspaces before it checks the
+  // plain foreign keys between them. Any other table with a plain foreign key
+  // blocks the deletion unless deleteWorkspaces clears it.
+  const {rows}=await pool.query(`WITH fk AS (
+      SELECT conrelid::regclass::text child,confrelid::regclass::text parent,confdeltype::text rule,condeferred deferred
+        FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace)
+    SELECT DISTINCT child FROM fk WHERE rule IN ('a','r') AND NOT deferred AND parent NOT IN ('users','operator_oauth_clients')
+      AND child NOT IN (SELECT child FROM fk WHERE parent='workspaces' AND rule='c')`);
+  const queries=[];
+  await require("../../apps/api/services/workspaceDeletion").deleteWorkspaces({query:async sql=>{queries.push(sql);return {rowCount:0};}},[crypto.randomUUID()]);
+  const cleared=new Set(queries.map(sql=>/^DELETE FROM (\w+)/.exec(sql)?.[1]));
+  assert.ok(rows.length>0);assert.deepEqual(rows.map(row=>row.child).filter(table=>!cleared.has(table)),[]);
+});
 test("explicit fresh review replaces stale cleanup authority without clearing an uncertain job or releasing its fence",async t=>{
   const f=await setup(t),requested=await request(f);await approveJob({workspaceId:f.workspaceId,jobId:requested.jobId,approverUserId:f.approver});const original=await jobFor(f,requested.jobId);await resolve(f,original);
   await pool.query("UPDATE certificate_jobs SET status='orphaned_unknown_effect',needs_operator_reconciliation=true WHERE id=$1",[original.id]);
