@@ -36,6 +36,7 @@ import { canonicalAgentContactGroupFields } from '../../utils/contactGroupAssign
 import { resolveApiBaseUrl } from '../../utils/resolveApiBaseUrl.js';
 import { useWorkspace } from '../../utils/WorkspaceContext.jsx';
 import { workspaceAPI } from '../../utils/apiClient';
+import { displayDayTime } from '../../utils/displayDates.js';
 import { showError, showSuccess } from '../../utils/toast.js';
 import { useDashboardThemeColors } from '../../hooks/useDashboardTheme.js';
 import { SELF_HOSTED_DOCS_BASE } from '../../utils/docsUrls.js';
@@ -347,9 +348,7 @@ export default function DeployAgentModal({
   // Nothing saves these fields after the token exists, so they stay locked.
   // Starting again with other settings is the way to change them.
   const formFrozen = Boolean(plaintextToken);
-  const expiryLabel = expiresAtIso
-    ? new Date(expiresAtIso).toLocaleString()
-    : '';
+  const expiryLabel = displayDayTime(expiresAtIso);
 
   const beginWaiting = () => {
     setRegisteredAgent(null);
