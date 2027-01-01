@@ -308,6 +308,25 @@ describe('Dashboard page smoke tests', () => {
     });
   });
 
+  it('suggests the operator connection events in the exact action filter', async () => {
+    workspaceListMock.mockResolvedValue({
+      items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],
+    });
+    alertGetAuditEventsMock.mockResolvedValue([]);
+    renderWithProviders(<Audit {...baseProps} />);
+
+    await waitFor(() => expectTextPresent('Audit events'));
+    const suggestions = Array.from(
+      document.querySelectorAll('#audit-action-suggestions option')
+    ).map(option => option.value);
+    expect(suggestions).toEqual(
+      expect.arrayContaining([
+        'OPERATOR_CONNECTION_INITIALIZED',
+        'OPERATOR_READ_ACTIVITY',
+      ])
+    );
+  });
+
   it('renders Audit route with mocked data state', async () => {
     workspaceListMock.mockResolvedValue({
       items: [{ id: 'ws-1', name: 'Workspace', role: 'admin' }],

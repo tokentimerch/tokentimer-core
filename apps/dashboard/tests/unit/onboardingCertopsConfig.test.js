@@ -188,6 +188,8 @@ describe('install command', () => {
       ).toThrow(/https/);
     }
     expect(isLoopbackHttp('http://[::1]:4000')).toBe(true);
+    expect(isLoopbackHttp('http://api.localhost:4000')).toBe(true);
+    expect(isLoopbackHttp('http://127.0.0.2:4000')).toBe(true);
     expect(isLoopbackHttp('https://localhost')).toBe(false);
   });
 

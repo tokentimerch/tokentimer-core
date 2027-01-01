@@ -50,6 +50,7 @@ import apiClient, {
   azureADAPI,
   integrationAPI,
   formatDate,
+  getRequestReference,
   showSuccessMessage as showSuccess,
 } from '../utils/apiClient';
 import { showWarning } from '../utils/toast.js';
@@ -76,6 +77,7 @@ import AutoSyncGroupLine from './imports/AutoSyncGroupLine.jsx';
 import { formatNextSync } from './imports/syncGroupLine.js';
 import {
   autoSyncProgressText,
+  autoSyncUnknownStateText,
   autoSyncWorkerAdvice,
   followAutoSyncRun,
   unfinishedAutoSyncRequest,
@@ -2044,30 +2046,42 @@ function ImportTokensModalContent({
           run_generation: cfg.run_generation,
         };
       }
-      const { outcome, run, phase } = await followAutoSyncRun({
-        request: runRequest,
-        fetchRuns,
-        onProgress: progress => {
-          if (!isRunConfigShown()) return;
-          setAutoSyncProgress({ ...progress, configId: runConfigId });
-          if (!progress.run) return;
-          setAutoSyncRuns(previous => [
-            ...progress.runs,
-            ...previous.filter(
-              item => !progress.runs.some(r => r.run_id === item.run_id)
-            ),
-          ]);
-        },
-        isCancelled,
-      });
+      const { outcome, run, phase, readFailed, response } =
+        await followAutoSyncRun({
+          request: runRequest,
+          fetchRuns,
+          onProgress: progress => {
+            if (!isRunConfigShown()) return;
+            setAutoSyncProgress({ ...progress, configId: runConfigId });
+            if (!progress.run) return;
+            setAutoSyncRuns(previous => [
+              ...progress.runs,
+              ...previous.filter(
+                item => !progress.runs.some(r => r.run_id === item.run_id)
+              ),
+            ]);
+          },
+          isCancelled,
+        });
       if (outcome === 'cancelled') return;
+      if (outcome === 'unreadable') {
+        showWarning(
+          autoSyncUnknownStateText({
+            accessMissing: true,
+            requestReference: getRequestReference(response?.headers),
+          })
+        );
+        return;
+      }
       if (outcome === 'timeout') {
         showWarning(
-          phase === 'running'
-            ? 'This sync is still running. Recent runs shows the result when it finishes.'
-            : phase === 'queued'
-              ? autoSyncProgressText({ phase })
-              : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isSystemAdmin)}`
+          readFailed
+            ? autoSyncUnknownStateText({ accessMissing: false })
+            : phase === 'running'
+              ? 'This sync is still running. Recent runs shows the result when it finishes.'
+              : phase === 'queued'
+                ? autoSyncProgressText({ phase })
+                : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isSystemAdmin)}`
         );
         return;
       }

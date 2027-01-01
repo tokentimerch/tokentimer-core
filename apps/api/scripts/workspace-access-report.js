@@ -74,7 +74,10 @@ async function detectSchema(client) {
   };
 }
 
+// An unverified creator still counts as an active admin for recovery, so a
+// replacement is refused until that person verifies the email address.
 function resolutionForWorkspaceWithoutAdmin({ creator_state: state, creator_role: role }) {
+  if (state === "unverified") return "verify_creator";
   if (state !== "active") return "choose_admin";
   return role === null ? "add_creator_membership" : "review_creator_role";
 }
@@ -399,4 +402,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { collectReport, parseArguments, runReport };
+module.exports = { collectReport, parseArguments, resolutionForWorkspaceWithoutAdmin, runReport };

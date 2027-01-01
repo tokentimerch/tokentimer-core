@@ -117,6 +117,7 @@ const BEFORE_YOU_START = {
   automate: [
     ...DNS_PREREQUISITES,
     'A web server on the host that will use the certificate (nginx, Apache or HAProxy on Linux). On Windows, an IIS site is needed only when the certificate is also bound to IIS.',
+    'On Windows, the package check needs Server 2019 or later, 64-bit PowerShell and tar.exe.',
     STAGING_WARNING,
   ],
   vault: [

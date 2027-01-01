@@ -51,6 +51,7 @@ import { CopyBlock } from '../onboarding/blocks.jsx';
 import {
   buildPackageCommand,
   buildWindowsPackageSteps,
+  isLoopbackHttp,
   WINDOWS_INSTALLER,
 } from '../onboarding/certopsConfig.js';
 import {
@@ -340,6 +341,9 @@ export default function DeployAgentModal({
     workspaceId: workspaceId || '<workspace-id>',
     os: targetOs,
   });
+  // The installers accept only https, except loopback with an explicit flag.
+  const plainHttpApiUrl = Boolean(apiUrl) && !/^https:\/\//i.test(apiUrl);
+  const loopbackApiUrl = isLoopbackHttp(apiUrl);
   const windowsPackages =
     targetOs === 'windows' ? buildWindowsPackageSteps() : null;
 
@@ -504,6 +508,19 @@ export default function DeployAgentModal({
                   </FormHelperText>
                 </FormControl>
 
+                {plainHttpApiUrl && !plaintextToken ? (
+                  <Alert status='warning' variant='subtle' borderRadius='md'>
+                    <AlertIcon />
+                    <Text fontSize='sm'>
+                      Agents need an HTTPS address they can reach from their
+                      host. This address is plain http, so the install command
+                      fails.{' '}
+                      {loopbackApiUrl
+                        ? 'For an agent on this same machine only, add --allow-insecure-local-http to the install command to test.'
+                        : 'Give TokenTimer an HTTPS address before you create the token.'}
+                    </Text>
+                  </Alert>
+                ) : null}
                 {!plaintextToken ? (
                   <Button
                     {...primaryButtonProps}
@@ -619,6 +636,10 @@ export default function DeployAgentModal({
                   <>
                     <Text fontSize='sm' color={muted}>
                       {WINDOWS_DOWNLOAD_NOTE}
+                    </Text>
+                    <Text fontSize='sm' color={muted}>
+                      The package check needs Windows Server 2019 or later,
+                      64-bit PowerShell and the built-in tar.exe.
                     </Text>
                     <WindowsPackageDownloads steps={windowsPackages} />
                     {windowsPackageChecks(windowsPackages).map(check => (

@@ -374,3 +374,57 @@ describe('renewal setup', () => {
     await waitFor(() => expect(screen.queryByText(NOT_DECLARED)).toBeNull());
   });
 });
+
+describe('HTTP-01 with a Windows agent', () => {
+  const WINDOWS_MESSAGE = /HTTP-01 needs a Linux agent/;
+
+  beforeEach(() => {
+    const agents = [
+      {
+        id: 'win-agent',
+        platform: 'win32',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+      {
+        id: 'web-agent',
+        platform: 'linux',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+    ];
+    mocks.agents.mockReturnValue({ agents });
+    mocks.listAgents.mockResolvedValue({ items: agents });
+    show(<CreateManualJobModal isOpen onClose={vi.fn()} />);
+    fill(/^Operation/, 'issue');
+    fill(/^Idempotency key/, 'key-1');
+    fill(/^Target domain/, 'app.example.test');
+    fill(/^Command ref/, 'certbot-csr');
+    fill(/^CA endpoint/, CA);
+    fill(/^Cert file path/, '/etc/ssl/app.pem');
+    fill(/^Domain validation/, 'http-01');
+    fill(/^Webroot name/, 'site');
+  });
+
+  it('does not let a Windows agent take an HTTP-01 job', () => {
+    expect(
+      screen.getByRole('option', { name: /Windows, HTTP-01 needs Linux/ })
+    ).toBeDisabled();
+    fill(/^Agent/, 'web-agent');
+    expect(screen.queryByText(WINDOWS_MESSAGE)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeEnabled();
+  });
+
+  it('blocks Create job with a reason when the chosen agent runs on Windows', () => {
+    fill(/^Agent/, 'web-agent');
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeEnabled();
+    // A Windows agent cannot be chosen, so a saved Windows choice must block.
+    fireEvent.change(screen.getByLabelText(/^Agent/), {
+      target: { value: 'win-agent' },
+    });
+    expect(screen.getByText(WINDOWS_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
+  });
+});

@@ -172,6 +172,37 @@ describe('DeployAgentModal', () => {
     expect(screen.getByLabelText(/^Expires/)).toBeInTheDocument();
   });
 
+  it('warns before the token is created when the API address is plain http', () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+
+    renderModal();
+
+    const warning = screen.getByText(/Agents need an HTTPS address/);
+    expect(warning.textContent).toMatch(/plain http/);
+    const create = screen.getByRole('button', {
+      name: 'Create bootstrap token',
+    });
+    expect(
+      warning.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it('shows no address warning when the API address is https', () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+    window.__ENV__ = { API_URL: 'https://tokentimer.example.com' };
+
+    try {
+      renderModal();
+
+      expect(
+        screen.getByRole('button', { name: 'Create bootstrap token' })
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Agents need an HTTPS address/)).toBeNull();
+    } finally {
+      delete window.__ENV__;
+    }
+  });
+
   it('says where the Linux package comes from before the install command', () => {
     useCertOpsCanManageMock.mockReturnValue(true);
 
@@ -588,6 +619,24 @@ describe('DeployAgentModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Linux' }));
     expect(screen.getByText(/install-agent\.sh/)).toBeInTheDocument();
+  });
+
+  it('states the package check requirements before the Windows download', () => {
+    useCertOpsCanManageMock.mockReturnValue(true);
+
+    renderModal();
+    fireEvent.click(screen.getByRole('button', { name: 'Windows' }));
+
+    const requirement = screen.getByText(
+      /package check needs Windows Server 2019/
+    );
+    expect(requirement.textContent).toMatch(/64-bit/);
+    expect(requirement.textContent).toMatch(/tar\.exe/);
+    expect(
+      requirement.compareDocumentPosition(
+        screen.getByTestId('windows-release-links')
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   it('offers the install guide as a real link for the selected OS', () => {

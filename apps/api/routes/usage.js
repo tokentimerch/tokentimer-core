@@ -186,6 +186,12 @@ router.get(
       const workspaceIdParam = req.query.workspace_id
         ? String(req.query.workspace_id)
         : null;
+      if (scope === "workspace" && !workspaceIdParam) {
+        return res.status(400).json({
+          error: "workspace_id is required when scope is workspace",
+          code: "WORKSPACE_ID_REQUIRED",
+        });
+      }
 
       // 1) Base: user profile and user-level settings always included
       const user = await User.findById(req.user.id);
@@ -559,6 +565,12 @@ router.get(
       const workspaceIdParam = req.query.workspace_id
         ? String(req.query.workspace_id)
         : null;
+      if (scope === "workspace" && !workspaceIdParam) {
+        return res.status(400).json({
+          error: "workspace_id is required when scope is workspace",
+          code: "WORKSPACE_ID_REQUIRED",
+        });
+      }
       const limit = Math.max(
         1,
         Math.min(100000, parseInt(req.query.limit || "10000", 10)),

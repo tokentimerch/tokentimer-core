@@ -235,6 +235,7 @@ const {
   createControllerProvisionIntent,
 } = require("../services/certops/controllerProvisioning");
 const {
+  CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
   createCertificateIssuanceJob,
 } = require("../services/certops/issuance");
 const {
@@ -745,6 +746,7 @@ function handleCertOpsError(res, err) {
 
   const certOpsJobBadRequestCodes = new Set([
     CERTOPS_JOB_INVALID,
+    CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
     CERTOPS_JOB_OPERATION_INVALID,
     CERTOPS_JOB_MODE_INVALID,
     CERTOPS_JOB_SOURCE_INVALID,

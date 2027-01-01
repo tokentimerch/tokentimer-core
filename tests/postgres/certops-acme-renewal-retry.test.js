@@ -287,6 +287,24 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     assert.equal((await newestJob(3)).status, "pending");
   });
 
+  it("stays silent while the renewal profile is off, then notifies once when it is on again", async () => {
+    const intermediate = await failIntermediateRetry();
+    await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+    await sweep();
+    const retry = await newestJob(3);
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=$2 WHERE id=$1", [retry.id, agent.id]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW()-INTERVAL '1 day' WHERE id=$1", [agent.id]);
+
+    await pool.query("UPDATE certificate_profiles SET status='disabled' WHERE id=$1", [profileId]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), [], "a profile that is off sends no alert");
+
+    await pool.query("UPDATE certificate_profiles SET status='active' WHERE id=$1", [profileId]);
+    await sweep();
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+  });
+
   it("notifies when the agent assigned to a waiting retry was retired", async () => {
     const intermediate = await failIntermediateRetry();
     await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);

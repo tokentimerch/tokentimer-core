@@ -97,6 +97,8 @@ describe("Workspace access report (real database)", function () {
       const lowered = await addWorkspace(client, creator, { [creator]: "viewer" });
       const abandoned = await addWorkspace(client, deleted, { [other]: "workspace_manager" });
       const replaced = await addWorkspace(client, creator, { [other]: "admin" });
+      const unverifiedCreator = await addUser(client, { email_verified: false });
+      const unverified = await addWorkspace(client, unverifiedCreator, { [other]: "viewer" });
 
       const report = await collectReport(client);
 
@@ -117,6 +119,9 @@ describe("Workspace access report (real database)", function () {
       const [abandonedEntry] = forWorkspace(report.workspaces_without_admin, abandoned);
       expect(abandonedEntry.creator_state).to.equal("deleted");
       expect(abandonedEntry.suggested_resolution).to.equal("choose_admin");
+      const [unverifiedEntry] = forWorkspace(report.workspaces_without_admin, unverified);
+      expect(unverifiedEntry.creator_state).to.equal("unverified");
+      expect(unverifiedEntry.suggested_resolution).to.equal("verify_creator");
       const [conflict] = forWorkspace(report.creator_role_conflicts, replaced);
       expect(conflict.admin_user_ids).to.deep.equal([other]);
       expect(conflict.creator_has_implicit_admin).to.equal(true);

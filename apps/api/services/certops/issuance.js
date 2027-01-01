@@ -30,10 +30,12 @@
 const crypto = require("crypto");
 
 const { createCertificateJob } = require("./jobs");
+const { usesHttp01 } = require("./acmeChallenge");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
 const CERTOPS_CERTIFICATE_PATH_IN_USE = "CERTOPS_CERTIFICATE_PATH_IN_USE";
+const CERTOPS_HTTP01_PLATFORM_UNSUPPORTED = "CERTOPS_HTTP01_PLATFORM_UNSUPPORTED";
 // Job outcomes that leave nothing behind. orphaned_unknown_effect is excluded
 // on purpose: the agent may have placed a certificate we cannot account for.
 const ABANDONED_JOB_STATUS_SQL =
@@ -82,6 +84,23 @@ function issuanceError(message) {
   const error = new Error(message);
   error.code = CERTOPS_JOB_INVALID;
   return error;
+}
+
+// HTTP-01 runs only on a Linux agent, and the claim refuses any other platform.
+// An agent that reports a platform is refused here, before any job exists. An
+// agent with no known platform keeps the existing behaviour.
+async function refuseHttp01OnNonLinuxAgent(client, { workspaceId, agentId, payload }) {
+  if (!usesHttp01(payload) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(agentId || "")) return;
+  const { rows: [agent] } = await client.query(
+    `SELECT platform FROM certops_agents WHERE workspace_id = $1 AND id = $2::uuid`,
+    [workspaceId, agentId],
+  );
+  if (typeof agent?.platform !== "string" || agent.platform === "" || agent.platform === "linux") return;
+  const error = new Error(
+    "HTTP-01 needs a Linux agent. Choose a Linux agent, or use DNS-01 for this certificate.",
+  );
+  error.code = CERTOPS_HTTP01_PLATFORM_UNSUPPORTED;
+  throw error;
 }
 
 function isPlainObject(value) {
@@ -559,6 +578,11 @@ async function createCertificateIssuanceJob(options = {}) {
     }
     certbotAccount = { accountId: tuple.accountId, accountUri: tuple.accountUri, directoryUrl: tuple.directoryUrl };
   }
+  await refuseHttp01OnNonLinuxAgent(client, {
+    workspaceId: options.workspaceId,
+    agentId: options.assignedAgentId ?? options.payload?.assignedAgentId ?? null,
+    payload: options.payload,
+  });
   // The ordinary issue endpoint chooses the server-owned ACME admission;
   // an operator cannot supply an internal creator or bypass its transaction.
   if (options.payload?.target?.type === "windows-cert-store" && !options.payload?.issuerId) {
@@ -771,6 +795,7 @@ async function createCertificateIssuanceJob(options = {}) {
 
 module.exports = {
   CERTOPS_CERTIFICATE_PATH_IN_USE,
+  CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
   CERTOPS_JOB_INVALID,
   ISSUANCE_KEY_MODE,
   ISSUANCE_SOURCE,
