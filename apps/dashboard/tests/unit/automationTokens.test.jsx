@@ -59,9 +59,18 @@ describe('workspace automation token creation', () => {
       selectWorkspace,
       linkRefused: true,
     });
+    const token = { scopes: ['scan'], token_prefix: 'tt_', expires_at: 'soon' };
+    apiClient.get.mockResolvedValue({
+      data: {
+        tokens: [{ ...token, id: 'one', name: 'Scan', status: 'active' }],
+      },
+    });
     const view = render(page());
+    expect(
+      await screen.findByRole('button', { name: 'Revoke' })
+    ).toBeDisabled();
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Continue in Operations' })
+      screen.getByRole('button', { name: 'Continue in Operations' })
     );
     expect(
       screen.getByText(/You cannot open the workspace in this link/)
@@ -75,6 +84,19 @@ describe('workspace automation token creation', () => {
     expect(
       screen.getByRole('button', { name: 'Create token' })
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(
+      screen.getByRole('button', { name: 'Confirm revoke' })
+    ).toBeEnabled();
+    // Another refused link can fall back to the same workspace.
+    useWorkspace.mockReturnValue({
+      workspaceId: 'operations',
+      linkRefused: true,
+    });
+    view.rerender(page());
+    expect(screen.queryByRole('button', { name: 'Confirm revoke' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeDisabled();
+    expect(apiClient.delete).not.toHaveBeenCalled();
   });
 
   it('ties cleanup to import in the creation form', async () => {

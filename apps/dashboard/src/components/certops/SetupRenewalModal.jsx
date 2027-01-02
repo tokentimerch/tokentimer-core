@@ -41,7 +41,7 @@ import {
   WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
-  isWindowsForHttp01,
+  cannotServeHttp01,
   lacksWebroot,
   validationFromProfile,
   validationPayload,
@@ -328,7 +328,7 @@ export default function SetupRenewalModal({
       cancelled = true;
     };
   }, [workspaceId, http01AgentId]);
-  const windowsConflict = isWindowsForHttp01(http01Agent);
+  const platformConflict = cannotServeHttp01(http01Agent);
 
   const canSubmit =
     Boolean(workspaceId) &&
@@ -341,7 +341,7 @@ export default function SetupRenewalModal({
     Boolean(resolvedFields.caEndpoint) &&
     isValidationComplete(resolvedValidation) &&
     !wildcardConflict &&
-    !windowsConflict;
+    !platformConflict;
 
   const handleConfirm = async () => {
     if (!canSubmit) return;
@@ -729,12 +729,12 @@ export default function SetupRenewalModal({
                 </>
               )}
 
-              {windowsConflict ? (
+              {platformConflict ? (
                 <Alert status='error' variant='subtle' borderRadius='md'>
                   <AlertIcon boxSize={4} />
                   <AlertDescription fontSize='sm'>
                     HTTP-01 needs a Linux agent. The agent that installed this
-                    certificate runs on Windows.{' '}
+                    certificate does not run on Linux.{' '}
                     {usingPreset
                       ? 'Pick a DNS-01 profile, or enter DNS-01 details manually.'
                       : 'Select DNS-01 above.'}

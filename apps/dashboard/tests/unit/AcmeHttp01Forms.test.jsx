@@ -349,24 +349,25 @@ describe('renewal setup', () => {
   });
 
   it.each([
-    ['a copied profile', true, /Pick a DNS-01 profile/],
-    ['manual entry', false, /Select DNS-01 above/],
+    ['a copied profile', 'win32', true, /Pick a DNS-01 profile/],
+    ['manual entry', 'win32', false, /Select DNS-01 above/],
+    ['manual entry', 'darwin', false, /Select DNS-01 above/],
   ])(
-    'blocks HTTP-01 from %s when the agent runs on Windows',
-    async (_source, preset, advice) => {
+    'blocks HTTP-01 from %s on a %s agent',
+    async (_source, platform, preset, advice) => {
       mocks.listRenewalProfiles.mockResolvedValue({
         items: preset ? [profile] : [],
       });
       mocks.listAgents.mockResolvedValue({
         items: [
           {
-            id: 'win-agent',
-            platform: 'win32',
+            id: 'other-agent',
+            platform,
             declaredCapabilities: ['acme-http01-webroot-v1'],
           },
         ],
       });
-      setUp({ deployedAgentId: 'win-agent' });
+      setUp({ deployedAgentId: 'other-agent' });
       if (!preset) {
         await screen.findByLabelText(/^ACME command profile/);
         fill(/^ACME command profile/, 'certbot-csr');
@@ -374,7 +375,7 @@ describe('renewal setup', () => {
         fill(/^Domain validation/, 'http-01');
         fill(/^Webroot name/, 'site');
       }
-      const message = await screen.findByText(/runs on Windows/);
+      const message = await screen.findByText(/does not run on Linux/);
       expect(message).toHaveTextContent(advice);
       expect(confirm()).toBeDisabled();
       if (preset) return;
@@ -382,7 +383,7 @@ describe('renewal setup', () => {
       fill(/^DNS provider/, 'cloudflare');
       fill(/^DNS zone/, 'example.com');
       await waitFor(() => expect(confirm()).toBeEnabled());
-      expect(screen.queryByText(/runs on Windows/)).toBeNull();
+      expect(screen.queryByText(/does not run on Linux/)).toBeNull();
     }
   );
 
@@ -413,14 +414,21 @@ describe('renewal setup', () => {
   });
 });
 
-describe('HTTP-01 with a Windows agent', () => {
-  const WINDOWS_MESSAGE = /HTTP-01 needs a Linux agent/;
+describe('HTTP-01 with agents on other systems', () => {
+  const NEEDS_LINUX = /HTTP-01 needs a Linux agent/;
 
   beforeEach(() => {
     const agents = [
       {
         id: 'win-agent',
         platform: 'win32',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+      {
+        id: 'mac-agent',
+        platform: 'darwin',
         status: 'active',
         supportedOperations: ['issue'],
         declaredCapabilities: ['acme-http01-webroot-v1'],
@@ -446,12 +454,17 @@ describe('HTTP-01 with a Windows agent', () => {
     fill(/^Webroot name/, 'site');
   });
 
-  it('does not let a Windows agent take an HTTP-01 job', () => {
-    expect(
-      screen.getByRole('option', { name: /Windows, HTTP-01 needs Linux/ })
-    ).toBeDisabled();
+  it('offers only Linux agents for an HTTP-01 job', () => {
+    const refused = screen.getAllByRole('option', {
+      name: /HTTP-01 needs Linux/,
+    });
+    expect(refused.map(option => option.value)).toEqual([
+      'win-agent',
+      'mac-agent',
+    ]);
+    refused.forEach(option => expect(option).toBeDisabled());
     fill(/^Agent/, 'web-agent');
-    expect(screen.queryByText(WINDOWS_MESSAGE)).toBeNull();
+    expect(screen.queryByText(NEEDS_LINUX)).toBeNull();
     expect(screen.getByRole('button', { name: 'Create job' })).toBeEnabled();
   });
 
@@ -462,7 +475,7 @@ describe('HTTP-01 with a Windows agent', () => {
     fireEvent.change(screen.getByLabelText(/^Agent/), {
       target: { value: 'win-agent' },
     });
-    expect(screen.getByText(WINDOWS_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByText(NEEDS_LINUX)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
   });
 });

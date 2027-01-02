@@ -40,9 +40,9 @@ export function isValidationComplete(validation) {
   return Object.keys(validationPayload(validation)).length === 2;
 }
 
-/** HTTP-01 is served from a Linux webroot, so a Windows agent cannot take it. */
-export function isWindowsForHttp01(agent) {
-  return agent?.platform === 'win32';
+/** HTTP-01 needs a Linux webroot. Like the API, an unknown platform is allowed. */
+export function cannotServeHttp01(agent) {
+  return Boolean(agent?.platform) && agent.platform !== 'linux';
 }
 
 /** True only for a known agent: without one, there is nothing to warn about. */

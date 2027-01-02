@@ -224,8 +224,9 @@ function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
                   description={
                     <>
                       You cannot open the workspace in this link. You are now in{' '}
-                      <strong>{workspace.name}</strong>. Continue here, or
-                      choose another workspace at the top of the page.
+                      <strong>{workspace.name}</strong>. Continue here to manage
+                      its tokens, or choose another workspace at the top of the
+                      page.
                     </>
                   }
                   mb={0}
@@ -407,7 +408,7 @@ function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
                     Expires {formatDateTime(token.expires_at)}
                   </Text>
                   {token.status !== 'revoked' &&
-                    (revokeId === token.id ? (
+                    (revokeId === token.id && !linkRefused ? (
                       <VStack align='start' mt={2}>
                         <Text color={muted} fontSize='sm'>
                           Revoking blocks future calls with this token. It does
@@ -434,7 +435,7 @@ function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
                       <DashboardActionButton
                         variant='outline'
                         mt={2}
-                        isDisabled={busy || Boolean(revokeId)}
+                        isDisabled={busy || linkRefused || Boolean(revokeId)}
                         onClick={() => setRevokeId(token.id)}
                       >
                         Revoke

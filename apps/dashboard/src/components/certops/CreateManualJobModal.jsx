@@ -46,7 +46,7 @@ import {
   WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
-  isWindowsForHttp01,
+  cannotServeHttp01,
   lacksWebroot,
   validationPayload,
 } from './acmeChallenge.js';
@@ -285,7 +285,7 @@ function agentSelectLabel(agent) {
 }
 
 const HTTP01_NEEDS_LINUX =
-  'HTTP-01 needs a Linux agent. This agent runs on Windows, so it cannot take this job.';
+  'HTTP-01 needs a Linux agent. This agent does not run on Linux, so it cannot take this job.';
 
 /**
  * True when `agent` didn't declare `operation` on its last successful
@@ -837,7 +837,7 @@ export default function CreateManualJobModal({
       isValidationComplete(fieldValidation) &&
       !hasWildcardConflict(fieldValidation, requestedNames) &&
       (!isHttp01Issue || assignedAgentId) &&
-      !(isHttp01Issue && isWindowsForHttp01(agent)) &&
+      !(isHttp01Issue && cannotServeHttp01(agent)) &&
       fieldCertPath.trim()
     );
 
@@ -1676,18 +1676,16 @@ export default function CreateManualJobModal({
                     onChange={event => setAssignedAgentId(event.target.value)}
                   >
                     {assignableAgents.map(agent => {
-                      const windowsForHttp01 =
-                        isHttp01Issue && isWindowsForHttp01(agent);
+                      const refusesHttp01 =
+                        isHttp01Issue && cannotServeHttp01(agent);
                       return (
                         <option
                           key={agent.id}
                           value={agent.id}
-                          disabled={windowsForHttp01}
+                          disabled={refusesHttp01}
                         >
                           {agentSelectLabel(agent)}
-                          {windowsForHttp01
-                            ? '; Windows, HTTP-01 needs Linux'
-                            : ''}
+                          {refusesHttp01 ? '; HTTP-01 needs Linux' : ''}
                         </option>
                       );
                     })}
@@ -1698,7 +1696,7 @@ export default function CreateManualJobModal({
                     </FormHelperText>
                   ) : isHttp01Issue ? (
                     <FormHelperText>
-                      {isWindowsForHttp01(agent)
+                      {cannotServeHttp01(agent)
                         ? HTTP01_NEEDS_LINUX
                         : lacksWebroot(agent)
                           ? WEBROOT_NOT_DECLARED

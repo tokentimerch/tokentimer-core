@@ -426,16 +426,16 @@ export default function DeployAgentModal({
 
   if (!canManage) return null;
 
-  // Before the token exists, and again next to the command that would fail.
+  // Before the token exists, and again before the commands that would fail.
   const plainHttpWarning = plainHttpApiUrl ? (
     <Alert status='warning' variant='subtle' borderRadius='md'>
       <AlertIcon />
       <Text fontSize='sm'>
         Agents need an HTTPS address they can reach from their host. This
-        address is plain http, so the install command fails.{' '}
+        address is plain http, so the dry run and the install command fail.{' '}
         {loopbackApiUrl
-          ? 'For an agent on this same machine only, add --allow-insecure-local-http to the install command to test.'
-          : `Give TokenTimer an HTTPS address before you ${plaintextToken ? 'run it' : 'create the token'}.`}
+          ? 'For an agent on this same machine only, add --allow-insecure-local-http to both to test.'
+          : `Give TokenTimer an HTTPS address before you ${plaintextToken ? 'run them' : 'create the token'}.`}
       </Text>
     </Alert>
   ) : null;
@@ -675,6 +675,7 @@ export default function DeployAgentModal({
                         <WindowsPackageCheck check={check} />
                       </Fragment>
                     ))}
+                    {plaintextToken ? plainHttpWarning : null}
                     <Text fontSize='sm'>
                       Run the dry run and review its result. It does not use a
                       bootstrap token.
@@ -687,7 +688,6 @@ export default function DeployAgentModal({
                       After the checks and dry run pass, run the installation
                       command.
                     </Text>
-                    {plaintextToken ? plainHttpWarning : null}
                     <CopyBlock label='Install command' text={installCommand} />
                   </>
                 ) : (
@@ -701,13 +701,13 @@ export default function DeployAgentModal({
                       label='Download, verify and extract the agent package'
                       text={buildPackageCommand('linux')}
                     />
+                    {plaintextToken ? plainHttpWarning : null}
                     <Text fontSize='sm'>
                       In the same terminal, which is now in the extracted
                       folder, run the installer. Add{' '}
                       <Code fontSize='xs'>--dry-run</Code> first to see what it
                       will change.
                     </Text>
-                    {plaintextToken ? plainHttpWarning : null}
                     <CopyableCodeBlock
                       code={installCommand}
                       label='Install command'

@@ -371,14 +371,7 @@ describe('DeployAgentModal', () => {
       );
       renderModal();
 
-      // The address is plain http, so the advice stays next to the command.
       await createTokenAndAcknowledge();
-      const warning = screen.getByText(/Agents need an HTTPS address/);
-      expect(
-        warning.compareDocumentPosition(
-          screen.getByText(/The installer asks for the token/)
-        ) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
       fireEvent.click(
         screen.getByRole('button', {
           name: 'I pasted the token, start watching',
@@ -388,6 +381,37 @@ describe('DeployAgentModal', () => {
       expect(await screen.findByText(title)).toBeInTheDocument();
       expect(screen.getByText(text)).toHaveTextContent('dc1-edge');
       expect(screen.queryByText(/is now connected/)).toBeNull();
+    }
+  );
+
+  it.each([
+    ['Linux', /^In the same terminal/],
+    ['Windows', /^Run the dry run/],
+  ])(
+    'repeats the plain http advice before the first %s command',
+    async (os, firstStep) => {
+      useCertOpsCanManageMock.mockReturnValue(true);
+      createBootstrapTokenMock.mockResolvedValue({
+        token: { id: 'bt-1', name: 'dc1-edge' },
+        plaintextToken: 'ttboot_secret_value',
+      });
+      renderModal();
+      await createTokenAndAcknowledge();
+      fireEvent.click(screen.getByRole('button', { name: os }));
+
+      const warning = screen.getByText(/Agents need an HTTPS address/);
+      expect(warning).toHaveTextContent(
+        /the dry run and the install command fail.*add --allow-insecure-local-http to both/
+      );
+      expect(
+        warning.compareDocumentPosition(screen.getByText(firstStep)) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        screen
+          .getByText('Step 2: Install the agent on the server')
+          .compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
     }
   );
 
