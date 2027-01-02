@@ -554,7 +554,8 @@ function EditAlertingModal({ isOpen, onClose, agent, onSaved }) {
               size='sm'
             >
               <Text as='span' fontSize='sm'>
-                Alert when this agent has not been seen for 10 minutes
+                Alert when this agent stops reporting (after 10 minutes by
+                default)
               </Text>
             </Checkbox>
             <FormControl

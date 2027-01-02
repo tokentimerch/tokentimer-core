@@ -46,6 +46,7 @@ import {
   WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
+  cannotServeHttp01,
   lacksWebroot,
   validationPayload,
 } from './acmeChallenge.js';
@@ -282,6 +283,9 @@ function agentSelectLabel(agent) {
   const offlineSuffix = agent?.status === 'offline' ? ' (offline)' : '';
   return `${primary}${idSuffix}${offlineSuffix}`;
 }
+
+const HTTP01_NEEDS_LINUX =
+  'HTTP-01 needs a Linux agent. This agent does not run on Linux, so it cannot take this job.';
 
 /**
  * True when `agent` didn't declare `operation` on its last successful
@@ -833,6 +837,7 @@ export default function CreateManualJobModal({
       isValidationComplete(fieldValidation) &&
       !hasWildcardConflict(fieldValidation, requestedNames) &&
       (!isHttp01Issue || assignedAgentId) &&
+      !(isHttp01Issue && cannotServeHttp01(agent)) &&
       fieldCertPath.trim()
     );
 
@@ -1449,7 +1454,7 @@ export default function CreateManualJobModal({
                   <FormHelperText>
                     {isControllerIssue
                       ? 'Hands a strict public desired state (namespace, certificate/secret name, issuer, DNS names) to a controller bound to the chosen cluster. No manifest, Secret data, CSR, or private key material is ever sent.'
-                      : 'The default path: an agent runs the ACME/DNS-01 issuance below.'}
+                      : `The default path: an agent runs the ACME/${fieldValidation.challenge === HTTP_01 ? 'HTTP-01' : 'DNS-01'} issuance below.`}
                   </FormHelperText>
                 </FormControl>
               ) : null}
@@ -1670,11 +1675,20 @@ export default function CreateManualJobModal({
                     value={assignedAgentId}
                     onChange={event => setAssignedAgentId(event.target.value)}
                   >
-                    {assignableAgents.map(agent => (
-                      <option key={agent.id} value={agent.id}>
-                        {agentSelectLabel(agent)}
-                      </option>
-                    ))}
+                    {assignableAgents.map(agent => {
+                      const refusesHttp01 =
+                        isHttp01Issue && cannotServeHttp01(agent);
+                      return (
+                        <option
+                          key={agent.id}
+                          value={agent.id}
+                          disabled={refusesHttp01}
+                        >
+                          {agentSelectLabel(agent)}
+                          {refusesHttp01 ? '; HTTP-01 needs Linux' : ''}
+                        </option>
+                      );
+                    })}
                   </Select>
                   {renewalTarget ? (
                     <FormHelperText>
@@ -1682,9 +1696,11 @@ export default function CreateManualJobModal({
                     </FormHelperText>
                   ) : isHttp01Issue ? (
                     <FormHelperText>
-                      {lacksWebroot(agent)
-                        ? WEBROOT_NOT_DECLARED
-                        : 'HTTP-01 runs on the host that serves the webroot.'}
+                      {cannotServeHttp01(agent)
+                        ? HTTP01_NEEDS_LINUX
+                        : lacksWebroot(agent)
+                          ? WEBROOT_NOT_DECLARED
+                          : 'HTTP-01 runs on the host that serves the webroot.'}
                     </FormHelperText>
                   ) : (
                     <FormHelperText>

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { Pool } = require("pg");
-const { lockAutomaticAdcsRenewalForClaim } = require("../../apps/api/services/certops/managementClaim");
+const { lockAutomaticRenewalForClaim } = require("../../apps/api/services/certops/managementClaim");
 
 describe("automatic AD CS claim admission on PostgreSQL", function () {
   this.timeout(30000);
@@ -40,7 +40,7 @@ describe("automatic AD CS claim admission on PostgreSQL", function () {
     await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await pool.end();
   });
-  const check = () => lockAutomaticAdcsRenewalForClaim({client:claim,job,workspaceId:ids.workspace});
+  const check = () => lockAutomaticRenewalForClaim({client:claim,job,workspaceId:ids.workspace});
   for (const field of ["profile", "period"]) {
     it(`does not claim while ${field} is being switched off or after it commits`, async () => {
       await writer.query("BEGIN");
@@ -62,7 +62,7 @@ describe("automatic AD CS claim admission on PostgreSQL", function () {
     await claim.query("BEGIN"); assert.equal(await check(),false); await claim.query("ROLLBACK");
     await writer.query("UPDATE certificate_profiles SET renew_before_days=NULL");
     await claim.query("BEGIN");
-    assert.equal(await lockAutomaticAdcsRenewalForClaim({client:claim,job,workspaceId:ids.workspace,env:{CERTOPS_RENEWAL_THRESHOLD_DAYS:"1"}}),true);
+    assert.equal(await lockAutomaticRenewalForClaim({client:claim,job,workspaceId:ids.workspace,env:{CERTOPS_RENEWAL_THRESHOLD_DAYS:"1"}}),true);
     await claim.query("ROLLBACK");
     await writer.query("UPDATE managed_certificates SET not_after=NULL");
     await claim.query("BEGIN"); assert.equal(await check(),false); await claim.query("ROLLBACK");
@@ -87,7 +87,7 @@ describe("automatic AD CS claim admission on PostgreSQL", function () {
     await writer.query("UPDATE certificate_profiles SET public_metadata=$1::jsonb", [JSON.stringify({renewalProfile:{...profile,keySize:4096}})]);
     await claim.query("BEGIN"); assert.equal(await check(),"supersede"); await claim.query("ROLLBACK");
     for (const bypass of [{source:"manual"},{status:"claimed",attempt_count:1},{attempt_count:1},{operation:"continue-enrollment"}]) {
-      assert.equal(await lockAutomaticAdcsRenewalForClaim({client:claim,job:{...job,...bypass},workspaceId:ids.workspace}),true);
+      assert.equal(await lockAutomaticRenewalForClaim({client:claim,job:{...job,...bypass},workspaceId:ids.workspace}),true);
     }
   });
 });

@@ -866,6 +866,48 @@ describe("renewalPathHealth: native AD CS profiles", () => {
   });
 });
 
+describe("renewalPathHealth: ACME Windows Store ownership", () => {
+  const storeRow = certRow({
+    key_mode: "os-store-managed",
+    source: "agent_issuance",
+    deployed_agent_id: "agent-a",
+    profile_issuer_kind: "acme",
+    profile_public_metadata: {
+      renewalProfile: {
+        ...executableRenewalProfile(),
+        acme: { kind: "acme.sh", commandRef: "renew.web" },
+        deploymentTargets: [],
+        target: { type: "windows-cert-store", reference: "app.example.com", store: "My" },
+      },
+    },
+  });
+  const indexFor = (capability) => buildAgentIndex(["agent-a", "agent-b"].map((id) => ({
+    ...onlineAgentRow({ id, targetSelectors: ["app.example.com"] }),
+    platform: "win32",
+    declared_capabilities: [capability, "evidence-claim-binding-v1"],
+  })));
+
+  it("marks the certificate healthy on its owning agent", () => {
+    const result = resolveRenewalPathForRow({
+      certificateRow: storeRow,
+      agentIndex: indexFor("windows-store-only-acme-v1"),
+      now: NOW,
+    });
+    assert.equal(result.renewalPathState, RENEWAL_PATH_STATES.HEALTHY);
+    assert.deepEqual(result.dependencies.map((agent) => agent.agentRowId), ["agent-a"]);
+  });
+
+  it("keeps the path unavailable when the owner cannot renew ACME store certificates", () => {
+    const result = resolveRenewalPathForRow({
+      certificateRow: storeRow,
+      agentIndex: indexFor("windows-store-only-adcs-v1"),
+      now: NOW,
+    });
+    assert.equal(result.renewalPathState, RENEWAL_PATH_STATES.UNAVAILABLE);
+    assert.equal(result.renewalPathReason, RENEWAL_PATH_REASONS.ASSIGNED_AGENT_INELIGIBLE);
+  });
+});
+
 describe("renewalPathHealth: AD CS Windows Store ownership", () => {
   function storeRow(overrides = {}) {
     return certRow({

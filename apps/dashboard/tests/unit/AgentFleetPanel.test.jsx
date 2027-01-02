@@ -827,7 +827,9 @@ describe('AgentFleetPanel', () => {
     ).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByText('Alert when this agent has not been seen for 10 minutes')
+      screen.getByText(
+        'Alert when this agent stops reporting (after 10 minutes by default)'
+      )
     );
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 

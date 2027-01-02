@@ -524,6 +524,65 @@ describe('Dashboard import forms', () => {
     expect(onError).toHaveBeenCalledWith(null);
   });
 
+  it('ImportVaultForm offers no cleanup for a scan that used filter rules', async () => {
+    const ref = React.createRef();
+    vaultScanMock.mockResolvedValue({
+      items: [],
+      scan_id: 'vault-rules-scan',
+      summary: [{ mount: 'secret', sourceKind: 'vault-kv', complete: true, found: 0 }],
+      filterSummary: { matchedCount: 0, excludedCount: 0 },
+    });
+
+    renderWithProviders(
+      <ImportVaultForm
+        ref={ref}
+        workspaceId='ws-1'
+        initialScanParams={{
+          filterRules: [
+            {
+              action: 'exclude',
+              field: 'description',
+              matchType: 'exact',
+              value: 'ignore-me',
+            },
+          ],
+        }}
+        onImportComplete={vi.fn()}
+        onError={vi.fn()}
+        onScanSuccess={vi.fn()}
+        borderColor='gray.200'
+        helpTextColor='gray.500'
+        autoSyncTokenPlaceholder='token'
+        updateQuotaFromResponse={() => true}
+        refreshIntegrationQuota={vi.fn()}
+        isQuotaExceededError={() => false}
+        formatQuotaError={e => e?.message}
+        extractQuotaFromError={() => false}
+        contactGroups={[]}
+        onSelectionChange={vi.fn()}
+      />
+    );
+
+    fireEvent.change(
+      screen.getByPlaceholderText('https://vault.your-org.com'),
+      { target: { value: 'https://vault.example.com' } }
+    );
+    fireEvent.change(screen.getByPlaceholderText('token'), {
+      target: { value: 'vault-token' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+
+    await waitFor(() => expect(vaultScanMock).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText(/Cleanup is not available for a scan that used filter rules/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', {
+        name: /Remove previously imported items that this scan did not find/,
+      })
+    ).toBeDisabled();
+  });
+
   it('ImportVaultForm scans with exclusive AppRole credentials', async () => {
     vaultScanMock.mockResolvedValue({ items: [], summary: [], mounts: [] });
 

@@ -50,6 +50,7 @@ import apiClient, {
   azureADAPI,
   integrationAPI,
   formatDate,
+  getRequestReference,
   showSuccessMessage as showSuccess,
 } from '../utils/apiClient';
 import { showWarning } from '../utils/toast.js';
@@ -76,6 +77,7 @@ import AutoSyncGroupLine from './imports/AutoSyncGroupLine.jsx';
 import { formatNextSync } from './imports/syncGroupLine.js';
 import {
   autoSyncProgressText,
+  autoSyncUnknownStateText,
   autoSyncWorkerAdvice,
   followAutoSyncRun,
   unfinishedAutoSyncRequest,
@@ -1294,6 +1296,8 @@ function ImportTokensModalContent({
   const requestedAutoSyncConfigRef = React.useRef(requestedAutoSyncConfig);
   sourceRef.current = source;
   requestedAutoSyncConfigRef.current = requestedAutoSyncConfig;
+  const contextWorkspaceIdRef = React.useRef(contextWorkspaceId);
+  contextWorkspaceIdRef.current = contextWorkspaceId;
 
   // Available providers in core
   const CORE_AUTO_SYNC_PROVIDERS = ['github', 'gitlab'];
@@ -2001,6 +2005,7 @@ function ImportTokensModalContent({
     if (!workspaceId || !autoSyncConfig?.id) return;
     const runProvider = source;
     const runConfigId = autoSyncConfig.id;
+    const runWorkspaceId = workspaceId;
     const runToken = {};
     autoSyncPollTokenRef.current = runToken;
     autoSyncPollTargetRef.current = { provider: runProvider, id: runConfigId };
@@ -2044,30 +2049,55 @@ function ImportTokensModalContent({
           run_generation: cfg.run_generation,
         };
       }
-      const { outcome, run, phase } = await followAutoSyncRun({
-        request: runRequest,
-        fetchRuns,
-        onProgress: progress => {
-          if (!isRunConfigShown()) return;
-          setAutoSyncProgress({ ...progress, configId: runConfigId });
-          if (!progress.run) return;
-          setAutoSyncRuns(previous => [
-            ...progress.runs,
-            ...previous.filter(
-              item => !progress.runs.some(r => r.run_id === item.run_id)
-            ),
-          ]);
-        },
-        isCancelled,
-      });
+      const { outcome, run, phase, readFailed, response } =
+        await followAutoSyncRun({
+          request: runRequest,
+          fetchRuns,
+          onProgress: progress => {
+            if (!isRunConfigShown()) return;
+            setAutoSyncProgress({ ...progress, configId: runConfigId });
+            if (!progress.run) return;
+            setAutoSyncRuns(previous => [
+              ...progress.runs,
+              ...previous.filter(
+                item => !progress.runs.some(r => r.run_id === item.run_id)
+              ),
+            ]);
+          },
+          isCancelled,
+        });
       if (outcome === 'cancelled') return;
+      // Refresh the list the way a manual import does, once per finished run.
+      // Skip it when the dashboard shows another workspace than this run.
+      if (
+        (outcome === 'success' || outcome === 'partial') &&
+        contextWorkspaceIdRef.current === runWorkspaceId
+      ) {
+        try {
+          window.dispatchEvent(new CustomEvent('tt:tokens-imported'));
+          window.dispatchEvent(new CustomEvent('tt:tokens-updated'));
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      if (outcome === 'unreadable') {
+        showWarning(
+          autoSyncUnknownStateText({
+            accessMissing: true,
+            requestReference: getRequestReference(response?.headers),
+          })
+        );
+        return;
+      }
       if (outcome === 'timeout') {
         showWarning(
-          phase === 'running'
-            ? 'This sync is still running. Recent runs shows the result when it finishes.'
-            : phase === 'queued'
-              ? autoSyncProgressText({ phase })
-              : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isSystemAdmin)}`
+          readFailed
+            ? autoSyncUnknownStateText({ accessMissing: false })
+            : phase === 'running'
+              ? 'This sync is still running. Recent runs shows the result when it finishes.'
+              : phase === 'queued'
+                ? autoSyncProgressText({ phase })
+                : `This sync has not started yet. Your request is saved. ${autoSyncWorkerAdvice(isSystemAdmin)}`
         );
         return;
       }
@@ -3441,6 +3471,12 @@ function ImportTokensModalContent({
                           No sync run yet
                         </Text>
                       )}
+                      {autoSyncConfig.enabled === false ? (
+                        <Text fontSize='sm' data-testid='auto-sync-disabled'>
+                          Auto-sync is disabled. Scheduled scans and Sync now do
+                          not run for this configuration.
+                        </Text>
+                      ) : null}
                       {autoSyncConfig.enabled && autoSyncConfig.next_sync_at ? (
                         <Text fontSize='sm' data-testid='next-sync'>
                           Next sync:{' '}

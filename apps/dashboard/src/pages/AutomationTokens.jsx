@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -33,7 +33,7 @@ const SCOPES = [
 ];
 const DEFAULT_SCOPES = ['scan', 'import'];
 
-function WorkspaceTokens({ workspaceId }) {
+function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
   const { border, muted } = useDashboardTheme();
   const path = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
   const [workspace, setWorkspace] = useState(null);
@@ -217,6 +217,28 @@ function WorkspaceTokens({ workspaceId }) {
                   <Text role='status'>{copyStatus}</Text>
                 </HStack>
               </VStack>
+            ) : linkRefused ? (
+              <VStack align='stretch' spacing={3}>
+                <DashboardPanelHeader
+                  title='Check the workspace'
+                  description={
+                    <>
+                      The link you opened names a workspace you cannot open. You
+                      are now in <strong>{workspace.name}</strong>. Continue
+                      here to manage its tokens, or choose another workspace at
+                      the top of the page.
+                    </>
+                  }
+                  mb={0}
+                />
+                <DashboardActionButton
+                  alignSelf='start'
+                  variant='outline'
+                  onClick={onContinue}
+                >
+                  Continue in {workspace.name}
+                </DashboardActionButton>
+              </VStack>
             ) : (
               <VStack as='form' align='stretch' spacing={4} onSubmit={create}>
                 <DashboardPanelHeader
@@ -280,21 +302,33 @@ function WorkspaceTokens({ workspaceId }) {
                     Scopes
                   </Text>
                   {SCOPES.map(([id, label]) => (
-                    <Checkbox
-                      size='sm'
-                      key={id}
-                      isChecked={scopes.includes(id)}
-                      onChange={event => {
-                        const { checked } = event.target;
-                        setScopes(current =>
-                          checked
-                            ? [...current, id]
-                            : current.filter(scope => scope !== id)
-                        );
-                      }}
-                    >
-                      {label}
-                    </Checkbox>
+                    <Fragment key={id}>
+                      <Checkbox
+                        size='sm'
+                        isChecked={scopes.includes(id)}
+                        isDisabled={
+                          id === 'cleanup' && !scopes.includes('import')
+                        }
+                        onChange={event => {
+                          const { checked } = event.target;
+                          setScopes(current => {
+                            if (checked) return [...current, id];
+                            const next = current.filter(scope => scope !== id);
+                            // Cleanup runs inside an import request.
+                            return id === 'import'
+                              ? next.filter(scope => scope !== 'cleanup')
+                              : next;
+                          });
+                        }}
+                      >
+                        {label}
+                      </Checkbox>
+                      {id === 'cleanup' && (
+                        <Text color={muted} fontSize='sm'>
+                          {'Requires "Import scan results".'}
+                        </Text>
+                      )}
+                    </Fragment>
                   ))}
                   {scopes.includes('renew') && (
                     <Text color={muted} fontSize='sm'>
@@ -374,7 +408,7 @@ function WorkspaceTokens({ workspaceId }) {
                     Expires {formatDateTime(token.expires_at)}
                   </Text>
                   {token.status !== 'revoked' &&
-                    (revokeId === token.id ? (
+                    (revokeId === token.id && !linkRefused ? (
                       <VStack align='start' mt={2}>
                         <Text color={muted} fontSize='sm'>
                           Revoking blocks future calls with this token. It does
@@ -401,7 +435,7 @@ function WorkspaceTokens({ workspaceId }) {
                       <DashboardActionButton
                         variant='outline'
                         mt={2}
-                        isDisabled={busy || Boolean(revokeId)}
+                        isDisabled={busy || linkRefused || Boolean(revokeId)}
                         onClick={() => setRevokeId(token.id)}
                       >
                         Revoke
@@ -422,7 +456,7 @@ export default function AutomationTokens({
   onLogout,
   onAccountClick,
 }) {
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, selectWorkspace, linkRefused } = useWorkspace();
   return (
     <DashboardPageLayout
       session={session}
@@ -432,7 +466,14 @@ export default function AutomationTokens({
       variant='wide'
     >
       {workspaceId && (
-        <WorkspaceTokens key={workspaceId} workspaceId={workspaceId} />
+        <WorkspaceTokens
+          key={workspaceId}
+          workspaceId={workspaceId}
+          linkRefused={linkRefused}
+          onContinue={() =>
+            selectWorkspace(workspaceId, { replace: true, confirm: true })
+          }
+        />
       )}
       {!workspaceId && (
         <DashboardPanel>

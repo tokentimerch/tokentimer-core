@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import { useDashboardTheme } from './useDashboardTheme';
 import { useDashboardNotifications } from './useDashboardNotifications.js';
-import { workspaceAPI } from '../utils/apiClient';
+import { loadWorkspaceSelection } from '../utils/workspaceLookup.js';
 import { useWorkspace } from '../utils/WorkspaceContext.jsx';
 import {
-  pickAccessibleWorkspace,
   readLastWorkspaceId,
   writeLastWorkspaceId,
 } from '../utils/lastWorkspacePreference.js';
@@ -95,20 +94,12 @@ export function useDashboardShellProps({
       }
 
       try {
-        const ws = await workspaceAPI.list(50, 0);
-        if (cancelled) return;
-        const items = ws?.items || [];
-        const chosenId = pickAccessibleWorkspace({
-          urlWorkspaceId:
-            dashboardSelectionIdRef.current || workspaceId || null,
+        const { workspaces, selected } = await loadWorkspaceSelection({
+          requestedId: dashboardSelectionIdRef.current || workspaceId || null,
           lastWorkspaceId: readLastWorkspaceId(session?.id),
-          workspaces: items,
         });
-        const selected = chosenId
-          ? items.find(w => String(w.id) === String(chosenId)) || null
-          : null;
-
-        setDashboardWorkspaces(items);
+        if (cancelled) return;
+        setDashboardWorkspaces(workspaces);
         setDashboardWorkspace(selected);
         const selectedRole = String(selected?.role || '').toLowerCase();
         setDashboardCanSeeManagerNav(

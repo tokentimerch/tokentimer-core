@@ -78,7 +78,9 @@ Linked domain monitors and managed certificates move with the token, together
 with their associated targets, instances, jobs, and evidence. Destination
 identity or idempotency conflicts can block the transfer. Renewal profiles stay
 in the source workspace, and transferred certificate/target profile links are
-cleared. Agent enrollment and private keys are not transferred.
+cleared. Agent enrollment and private keys are not transferred. The asset also
+stops following the auto-sync configurations of the source workspace, which can
+import it again at their next sync.
 
 Contact-group assignments keep an ID already present in the destination;
 otherwise they are matched by case-insensitive group name. Unmatched assignments

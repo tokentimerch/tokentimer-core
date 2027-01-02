@@ -12,7 +12,12 @@ assert.equal(process.env.NODE_ENV, "test");
 const { pool } = require("../../apps/api/db/database");
 const { runRenewalSchedulerSweep } = require("../../apps/api/services/certops/renewalScheduler");
 const { RETRY_DELAYS_HOURS } = require("../../apps/api/services/certops/renewalRetry");
-const { ingestResult } = require("../../apps/api/services/certops/agentDispatch");
+const { claimJobs, ingestResult } = require("../../apps/api/services/certops/agentDispatch");
+const { lockAutomaticRenewalForClaim } = require("../../apps/api/services/certops/managementClaim");
+const { attachJobPendingReasons } = require("../../apps/api/services/certops/jobPendingReason");
+const { cancelCertificateJob } = require("../../apps/api/services/certops/jobCancellation");
+const { countInFlightRenewalJobsByCaEndpoint } = require("../../apps/api/services/certops/renewalScheduler");
+const { updateRenewalProfile } = require("../../apps/api/services/certops/renewalProfileAdmin");
 const { persistAgentJobEvidenceBatch } = require("../../apps/api/services/certops/agentObservations");
 const { queueCertRenewalFailedAlert } = require("../../apps/api/services/certops/renewalFailureAlerts");
 const { listRenewalAlertTimeline } = require("../../apps/api/services/certops/renewalAlertTimeline");
@@ -155,6 +160,43 @@ async function failIntermediateRetry() {
   return intermediate;
 }
 
+// The agent asks for work through the real claim service.
+async function agentPolls() {
+  await pool.query(
+    `UPDATE certops_agents SET platform='linux', last_seen_at=NOW(), capabilities_updated_at=NOW(),
+        declared_target_selectors='["host/web","app.example.com"]', declared_command_profile_names='["acme-renew-default"]',
+        supported_dns_providers='["cloudflare"]', declared_capabilities='["evidence-claim-binding-v1","acme-http01-webroot-v1"]'
+      WHERE id=$1`,
+    [agent.id],
+  );
+  const { jobs: taken } = await claimJobs({
+    dbPool: pool,
+    agent: { ...agent, platform: "linux", status: "active", protocolVersion: "1.0.0", agentVersion: "0.24.0" },
+    body: { supportedActions: ["renew"], supportedDnsProviders: ["cloudflare"] },
+    env: { ...process.env, CERTOPS_ENABLED: "true", CERTOPS_AGENT_LOG_STORAGE_ENABLED: "false" },
+    deps: {
+      assertCurrentAgentCredential: async () => {},
+      enforceAgentSequence: async () => {},
+      signJobForDispatch: async ({ job }) => ({
+        ...job, nonce: hex(16), issuedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 300000).toISOString(), signingKeyId: "synthetic", signature: "synthetic",
+      }),
+    },
+  });
+  return taken.length;
+}
+
+const switchRenewal = (autoRenewEnabled) =>
+  updateRenewalProfile({ dbPool: pool, workspaceId, profileId, autoRenewEnabled, actorUserId: userId });
+
+async function waitingReason(job) {
+  const [shown] = await attachJobPendingReasons({
+    db: pool, workspaceId,
+    jobs: [{ id: job.id, status: job.status, source: job.source, operation: job.operation, assignedAgentId: null }],
+  });
+  return shown.pendingReason?.code;
+}
+
 async function blockedAlerts(job) {
   const result = await pool.query(
     `SELECT metadata->>'retryBlockReason' AS reason FROM certificate_job_log
@@ -287,6 +329,24 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     assert.equal((await newestJob(3)).status, "pending");
   });
 
+  it("stays silent while the renewal profile is off, then notifies once when it is on again", async () => {
+    const intermediate = await failIntermediateRetry();
+    await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+    await sweep();
+    const retry = await newestJob(3);
+    await pool.query("UPDATE certificate_jobs SET assigned_agent_id=$2 WHERE id=$1", [retry.id, agent.id]);
+    await pool.query("UPDATE certops_agents SET last_seen_at=NOW()-INTERVAL '1 day' WHERE id=$1", [agent.id]);
+
+    await pool.query("UPDATE certificate_profiles SET status='disabled' WHERE id=$1", [profileId]);
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), [], "a profile that is off sends no alert");
+
+    await pool.query("UPDATE certificate_profiles SET status='active' WHERE id=$1", [profileId]);
+    await sweep();
+    await sweep();
+    assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+  });
+
   it("notifies when the agent assigned to a waiting retry was retired", async () => {
     const intermediate = await failIntermediateRetry();
     await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
@@ -301,6 +361,100 @@ describe("Automatic ACME renewal retries (real PostgreSQL)", { concurrency: fals
     await sweep();
     assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
     assert.equal((await newestJob(3)).status, "pending");
+  });
+
+  for (const approvalRequired of [false, true]) {
+    it(`notifies once when the HTTP-01 agent was retired before the next retry existed${approvalRequired ? ", with job approval on" : ""}`, async () => {
+      const { dns: _dns, ...profile } = renewalProfile({ challenge: { type: "http-01", webrootRef: "site" } });
+      await pool.query("UPDATE certificate_profiles SET public_metadata=$2::jsonb WHERE id=$1",
+        [profileId, JSON.stringify({ renewalProfile: profile })]);
+      await pool.query("UPDATE managed_certificates SET deployed_agent_id=$2 WHERE id=$1", [certificateId, agent.id]);
+      const intermediate = await failIntermediateRetry();
+      await pool.query("UPDATE workspaces SET certops_require_approval_always=$2 WHERE id=$1", [workspaceId, approvalRequired]);
+      await pool.query("UPDATE certops_agents SET status='retired', retired_at=NOW() WHERE id=$1", [agent.id]);
+      await sweep();
+      assert.deepEqual(await blockedAlerts(intermediate), [], "the retry delay still applies");
+
+      await endedHoursAgo(intermediate, RETRY_DELAYS_HOURS[1]);
+      await sweep();
+      await sweep();
+      assert.deepEqual(await blockedAlerts(intermediate), ["agent_offline"]);
+      await newestJob(2);
+    });
+  }
+
+  for (const status of ["pending", "pending_approval"]) {
+    it(`holds a renewal that is ${status} while its profile is off`, async () => {
+      await sweep();
+      let job = await newestJob(1);
+      await pool.query("UPDATE certificate_jobs SET status=$2 WHERE id=$1", [job.id, status]);
+      const inFlight = async () =>
+        [...(await countInFlightRenewalJobsByCaEndpoint({ db: pool, terminalStatuses: ["succeeded"], workspaceId })).values()];
+      assert.deepEqual(await inFlight(), [1]);
+
+      await switchRenewal(false);
+      job = await newestJob(1);
+      assert.equal(job.status, status, "switching off keeps the job");
+      assert.equal(await waitingReason(job), "auto_renew_disabled");
+      assert.deepEqual(await inFlight(), [], "other certificates of this CA can renew");
+      // Approval after the switch does not start the job either.
+      await pool.query("UPDATE certificate_jobs SET status='pending' WHERE id=$1", [job.id]);
+      assert.equal(await agentPolls(), 0);
+      job = await newestJob(1);
+      assert.equal(job.status, "pending");
+      assert.equal(job.next_attempt_at, null);
+
+      await switchRenewal(true);
+      assert.notEqual(await waitingReason(job), "auto_renew_disabled");
+      assert.equal(await agentPolls(), 1);
+      assert.equal((await newestJob(1)).status, "claimed");
+      // An agent has it now: switching off no longer holds it.
+      await switchRenewal(false);
+      assert.deepEqual(await inFlight(), [1]);
+    });
+  }
+
+  it("holds a waiting renewal after its profile was detached, and lets an operator cancel it", async () => {
+    await sweep();
+    const job = await newestJob(1);
+    await pool.query("UPDATE managed_certificates SET profile_id=NULL WHERE id=$1", [certificateId]);
+    assert.equal(await waitingReason(job), "auto_renew_disabled");
+    assert.equal(await agentPolls(), 0);
+
+    await pool.query("UPDATE certificate_jobs SET approved_at=NOW(), assigned_agent_id=NULL WHERE id=$1", [job.id]);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await cancelCertificateJob({ client, workspaceId, jobId: job.id, actorUserId: userId });
+      assert.equal(result.status, "cancelled");
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+  });
+
+  it("switches renewal off either before a claim or after it, never during it", async () => {
+    await sweep();
+    const job = await newestJob(1);
+    const [claiming, operator] = [await pool.connect(), await pool.connect()];
+    try {
+      const admitted = () => lockAutomaticRenewalForClaim({ client: claiming, job, workspaceId });
+      const off = ["UPDATE certificate_profiles SET status='disabled' WHERE id=$1", [profileId]];
+      await operator.query("BEGIN");
+      await operator.query(...off);
+      await claiming.query("BEGIN");
+      assert.equal(await admitted(), false, "a switch in progress is not ignored");
+      await operator.query("ROLLBACK");
+      assert.equal(await admitted(), true);
+      await operator.query("BEGIN");
+      await operator.query("SET LOCAL lock_timeout='200ms'");
+      await assert.rejects(operator.query(...off), (error) => error.code === "55P03");
+      await operator.query("ROLLBACK");
+      await claiming.query("ROLLBACK");
+    } finally {
+      claiming.release();
+      operator.release();
+    }
   });
 
   it("retries a failed order with growing delays, then stops, and alerts twice at most", async () => {

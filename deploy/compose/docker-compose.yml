@@ -112,6 +112,9 @@ services:
       # enforces it; 0 stores no lines. Empty = code defaults.
       CERTOPS_AGENT_LOG_RETENTION_DAYS: ${CERTOPS_AGENT_LOG_RETENTION_DAYS:-}
       CERTOPS_AGENT_LOG_DAILY_BYTES: ${CERTOPS_AGENT_LOG_DAILY_BYTES:-}
+      # Offline threshold (ms) for agents. Must match worker-certops, which
+      # reads the same value. Empty = 600000 (10 minutes).
+      CERTOPS_AGENT_OFFLINE_AFTER_MS: ${CERTOPS_AGENT_OFFLINE_AFTER_MS:-}
       # Assistant (MCP) operator interface. Off by default. Writes need the
       # second flag plus an admin setting on each workspace.
       MCP_OPERATOR_INTERFACE_ENABLED: ${MCP_OPERATOR_INTERFACE_ENABLED:-false}

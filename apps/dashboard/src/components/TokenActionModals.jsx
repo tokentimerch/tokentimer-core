@@ -20,7 +20,7 @@ import {
   VStack,
 } from '@chakra-ui/react';
 import { TOKEN_CATEGORIES } from '../constants/tokenCategories.js';
-import { formatDate } from '../utils/apiClient';
+import { formatExpirationDate } from '../utils/dateUtils.js';
 import { useDashboardTheme } from '../hooks/useDashboardTheme.js';
 import {
   DashboardModalDescription,
@@ -33,6 +33,12 @@ import {
   DashboardModalDetailsGrid,
   DashboardModalSectionHeading,
 } from './DashboardModalDetails.jsx';
+
+// A row linked to an automation token is only its expiry reminder. Deleting the
+// row does not revoke the token.
+export function isAutomationExpiryReminder(token) {
+  return Boolean(token?.automation_token_expires_on);
+}
 
 function getTokenDisplayMeta(token) {
   const category = TOKEN_CATEGORIES.find(cat => cat.value === token?.category);
@@ -77,6 +83,7 @@ export function TokenDeletionModal({
   } = useDashboardModalProps();
   const { dashboard } = useDashboardTheme();
   const { categoryLabel, typeLabel } = getTokenDisplayMeta(tokenToDelete);
+  const reminderOnly = isAutomationExpiryReminder(tokenToDelete);
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered scrollBehavior='inside'>
@@ -87,13 +94,13 @@ export function TokenDeletionModal({
       >
         <ModalHeader {...headerProps} py={{ base: 4, md: 4 }}>
           <ActionModalHeader
-            title='Delete Token'
+            title={reminderOnly ? 'Remove expiry reminder' : 'Delete Token'}
             description={
               tokenToDelete
                 ? `${tokenToDelete.name} · ${categoryLabel} · ${typeLabel}`
                 : 'Review this asset before permanently deleting it.'
             }
-            badge='DELETE'
+            badge={reminderOnly ? 'REMINDER' : 'DELETE'}
             colorScheme='red'
           />
         </ModalHeader>
@@ -113,8 +120,9 @@ export function TokenDeletionModal({
             >
               <AlertIcon boxSize={4} />
               <AlertDescription>
-                This action cannot be undone. The token will be permanently
-                deleted.
+                {reminderOnly
+                  ? 'Only the expiry reminder is removed. This does not revoke the automation token. To stop its access, use Revoke in Workspaces > Automation tokens.'
+                  : 'This action cannot be undone. The token will be permanently deleted.'}
               </AlertDescription>
             </Alert>
 
@@ -166,7 +174,7 @@ export function TokenDeletionModal({
                   label='Expiration date'
                   value={
                     tokenToDelete.expiresAt
-                      ? formatDate(tokenToDelete.expiresAt)
+                      ? formatExpirationDate(tokenToDelete.expiresAt)
                       : '--'
                   }
                   tokens={tokens}
@@ -184,14 +192,16 @@ export function TokenDeletionModal({
             direction={{ base: 'column', sm: 'row' }}
           >
             <Text fontSize='sm' color={tokens.muted}>
-              Deletion is permanent.
+              {reminderOnly
+                ? 'Removing the reminder cannot be undone.'
+                : 'Deletion is permanent.'}
             </Text>
             <HStack spacing={3} justify='flex-end'>
               <Button onClick={onClose} minW='96px' {...outlineButtonProps}>
                 Cancel
               </Button>
               <Button onClick={onConfirm} minW='120px' {...dangerButtonProps}>
-                Delete Token
+                {reminderOnly ? 'Remove reminder' : 'Delete Token'}
               </Button>
             </HStack>
           </Flex>
@@ -273,7 +283,7 @@ export function TokenRenewModal({
                   label='Current expiration'
                   value={
                     tokenToRenew.expiresAt
-                      ? formatDate(tokenToRenew.expiresAt)
+                      ? formatExpirationDate(tokenToRenew.expiresAt)
                       : '--'
                   }
                   tokens={tokens}

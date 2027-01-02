@@ -39,6 +39,14 @@ describe("Compose operational incident worker environment", () => {
       }
     });
 
+    it(`${file} passes the agent offline threshold to the API and the worker`, () => {
+      const separator = file === "docker-compose.yml" ? ": " : "=";
+      const setting = "CERTOPS_AGENT_OFFLINE_AFTER_MS" + separator + "${CERTOPS_AGENT_OFFLINE_AFTER_MS:-}";
+      for (const service of ["api", "worker-certops"]) {
+        assert.ok(serviceBlock(file, service).includes(setting), service);
+      }
+    });
+
     it(`${file} exposes lifecycle sweep controls and keeps cleanup opt-in`, () => {
       const worker = serviceBlock(file, "worker-certops");
       for (const key of [

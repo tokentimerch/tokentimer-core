@@ -40,6 +40,11 @@ export function isValidationComplete(validation) {
   return Object.keys(validationPayload(validation)).length === 2;
 }
 
+/** HTTP-01 needs a Linux webroot. Like the API, an unknown platform is allowed. */
+export function cannotServeHttp01(agent) {
+  return Boolean(agent?.platform) && agent.platform !== 'linux';
+}
+
 /** True only for a known agent: without one, there is nothing to warn about. */
 export function lacksWebroot(agent) {
   return (

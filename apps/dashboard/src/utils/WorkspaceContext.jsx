@@ -10,17 +10,42 @@ import {
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { workspaceAPI } from './apiClient';
 import {
+  isWorkspaceAccessible,
   pickAccessibleWorkspace,
   readLastWorkspaceId,
   readSessionLastWorkspaceId,
   writeLastWorkspaceId,
 } from './lastWorkspacePreference';
+import { lookUpWorkspace } from './workspaceLookup.js';
 import {
   clearInventoryFiltersForWorkspaceSwitch,
   isInventoryDashboardPath,
 } from '../hooks/useInventoryUrlState.js';
 
 const WorkspaceContext = createContext(null);
+
+const SUBSTITUTE_KEY = 'tt_unconfirmed_workspace';
+
+// Kept per tab so that a reload still asks the user to confirm the workspace.
+function readSubstitute() {
+  try {
+    return JSON.parse(sessionStorage.getItem(SUBSTITUTE_KEY));
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeSubstitute(substitute) {
+  try {
+    if (substitute) {
+      sessionStorage.setItem(SUBSTITUTE_KEY, JSON.stringify(substitute));
+    } else {
+      sessionStorage.removeItem(SUBSTITUTE_KEY);
+    }
+  } catch (_) {
+    // The in-memory value still applies when storage is unavailable.
+  }
+}
 
 const PUBLIC_WORKSPACE_PATHS = new Set([
   '/login',
@@ -49,6 +74,23 @@ function idsEqual(left, right) {
   return String(left) === String(right);
 }
 
+// First candidate that the user can use, in order. Candidates on the first
+// page are judged from that page. Others are confirmed with the server.
+async function pickRequestedWorkspace(candidates, items) {
+  const known = new Set(items.map(item => String(item.id)));
+  const usable = new Set(
+    items.filter(isWorkspaceAccessible).map(item => String(item.id))
+  );
+  for (const candidate of candidates) {
+    if (candidate == null || candidate === '') continue;
+    const id = String(candidate);
+    if (usable.has(id)) return id;
+    if (known.has(id)) continue;
+    if ((await lookUpWorkspace(id)).state !== 'gone') return id;
+  }
+  return null;
+}
+
 export function WorkspaceProvider({ children, accountId = null }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -64,9 +106,16 @@ export function WorkspaceProvider({ children, accountId = null }) {
   const [workspaceId, setWorkspaceId] = useState(() => {
     return searchParams.get('workspace') || null;
   });
+  // The workspace selected in place of one that a link named and the user cannot
+  // open. It stays unconfirmed until the user continues in it or opens another.
+  const [substitute, setSubstitute] = useState(readSubstitute);
+  useEffect(() => writeSubstitute(substitute), [substitute]);
+  const linkRefused =
+    idsEqual(substitute?.workspaceId, workspaceId) &&
+    (substitute.accountId == null || idsEqual(substitute.accountId, accountId));
 
   const selectWorkspace = useCallback(
-    (id, { replace = false } = {}) => {
+    (id, { replace = false, confirm = false } = {}) => {
       if (id == null || id === '') return;
       pendingIdRef.current = String(id);
       selectionEpochRef.current += 1;
@@ -91,6 +140,12 @@ export function WorkspaceProvider({ children, accountId = null }) {
         '';
       navigate(`${path}?${params.toString()}${hash}`, { replace });
       setWorkspaceId(id);
+      // Automatic selections repeat the current workspace: they confirm nothing.
+      setSubstitute(previousSubstitute =>
+        !confirm && idsEqual(previousSubstitute?.workspaceId, id)
+          ? previousSubstitute
+          : null
+      );
       writeLastWorkspaceId(accountId, id);
     },
     [navigate, accountId]
@@ -154,11 +209,11 @@ export function WorkspaceProvider({ children, accountId = null }) {
 
       const livePending = pendingIdRef.current;
       if (livePending) {
-        const pendingChosen = pickAccessibleWorkspace({
-          urlWorkspaceId: livePending,
-          lastWorkspaceId,
-          workspaces: items,
-        });
+        const pendingChosen = await pickRequestedWorkspace(
+          [livePending],
+          items
+        );
+        if (cancelled) return;
         if (idsEqual(pendingChosen, livePending)) {
           applyChosen(pendingChosen);
           return;
@@ -167,23 +222,31 @@ export function WorkspaceProvider({ children, accountId = null }) {
 
       if (selectionEpochRef.current !== epochAtStart) {
         const liveUrl = searchParamsRef.current.get('workspace');
-        const liveChosen = pickAccessibleWorkspace({
-          urlWorkspaceId: liveUrl,
-          lastWorkspaceId,
-          workspaces: items,
-        });
+        const liveChosen = await pickRequestedWorkspace([liveUrl], items);
+        if (cancelled) return;
         if (idsEqual(liveUrl, liveChosen)) {
           applyChosen(liveChosen);
         }
         return;
       }
 
-      const chosen = pickAccessibleWorkspace({
-        urlWorkspaceId: searchParamsRef.current.get('workspace'),
-        lastWorkspaceId,
-        workspaces: items,
-      });
+      const linked = searchParamsRef.current.get('workspace');
+      const requested = await pickRequestedWorkspace(
+        [linked, lastWorkspaceId],
+        items
+      );
+      if (cancelled || selectionEpochRef.current !== epochAtStart) return;
+      const chosen =
+        requested ?? pickAccessibleWorkspace({ workspaces: items });
       applyChosen(chosen);
+      if (!linked) return;
+      if (!idsEqual(linked, requested)) {
+        setSubstitute({ accountId, workspaceId: chosen });
+      } else {
+        setSubstitute(current =>
+          idsEqual(current?.workspaceId, linked) ? current : null
+        );
+      }
     }
 
     restoreAccessibleWorkspace();
@@ -193,8 +256,8 @@ export function WorkspaceProvider({ children, accountId = null }) {
   }, [accountId, location.pathname]);
 
   const value = useMemo(
-    () => ({ workspaceId, selectWorkspace }),
-    [workspaceId, selectWorkspace]
+    () => ({ workspaceId, selectWorkspace, linkRefused }),
+    [workspaceId, selectWorkspace, linkRefused]
   );
 
   return (

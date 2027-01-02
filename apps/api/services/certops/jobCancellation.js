@@ -31,6 +31,8 @@ function cancellationBlockReason(job) {
   if (job.enrollmentId || isMarkedAdcsJob(job)) {
     return "Use the AD CS enrollment controls to cancel or recover this job";
   }
+  const neverClaimed = job.status === "pending" && !job.claimId && !job.claimedByAgentId &&
+    !job.startedAt && !job.attemptCount && !job.leaseExpiresAt && !job.leaseRenewedAt;
   const renewalWithoutApproval = job.operation === "renew" && job.mode !== "dry_run" &&
     job.status !== "pending_approval" && !job.approvedAt;
   if (MATERIAL_JOB_FIELDS.some(field => job.payload?.[field] &&
@@ -43,13 +45,10 @@ function cancellationBlockReason(job) {
   if (renewalWithoutApproval) {
     // The existing cancellation trigger releases a publication only when the
     // job and the allocation have never been claimed.
-    if (job.status === "pending" && !job.claimId && !job.claimedByAgentId &&
-        !job.startedAt && !job.attemptCount && !job.leaseExpiresAt && !job.leaseRenewedAt) {
-      return null;
-    }
+    if (neverClaimed) return null;
     return "This renewal can only be cancelled before an agent picks it up";
   }
-  if (job.status === "pending_approval") return null;
+  if (job.status === "pending_approval" || (job.operation === "renew" && neverClaimed)) return null;
   if ((job.status === "pending" || job.status === "approved") && job.assignedAgentId) return null;
   if ((job.status === "claimed" || job.status === "running") && job.claimedByAgentId && job.claimId) {
     return null;

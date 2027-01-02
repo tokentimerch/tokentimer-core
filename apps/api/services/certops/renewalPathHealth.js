@@ -590,6 +590,7 @@ function acmeRenewalRequirements(renewalProfile, certificateRow) {
       payload,
     }),
     subjectIsProvisioning: certificateRow.status === "provisioning",
+    issuerKind: "acme",
     payload: profile.publicationDestination ? { publication: profile.publicationDestination } : payload,
   };
 }

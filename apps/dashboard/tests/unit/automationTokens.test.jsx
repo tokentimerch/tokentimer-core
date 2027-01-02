@@ -52,6 +52,76 @@ describe('workspace automation token creation', () => {
     expect(panel).not.toBeInTheDocument();
   });
 
+  it('asks to confirm the workspace after a link to a refused one', async () => {
+    const selectWorkspace = vi.fn();
+    useWorkspace.mockReturnValue({
+      workspaceId: 'operations',
+      selectWorkspace,
+      linkRefused: true,
+    });
+    const token = { scopes: ['scan'], token_prefix: 'tt_', expires_at: 'soon' };
+    apiClient.get.mockResolvedValue({
+      data: {
+        tokens: [{ ...token, id: 'one', name: 'Scan', status: 'active' }],
+      },
+    });
+    const view = render(page());
+    expect(
+      await screen.findByRole('button', { name: 'Revoke' })
+    ).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Continue in Operations' })
+    );
+    expect(
+      screen.getByText(/The link you opened names a workspace you cannot open/)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create token' })).toBeNull();
+    expect(selectWorkspace).toHaveBeenCalledWith('operations', {
+      replace: true,
+      confirm: true,
+    });
+    useWorkspace.mockReturnValue({ workspaceId: 'operations' });
+    view.rerender(page());
+    expect(
+      screen.getByRole('button', { name: 'Create token' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(
+      screen.getByRole('button', { name: 'Confirm revoke' })
+    ).toBeEnabled();
+    // Another refused link can fall back to the same workspace.
+    useWorkspace.mockReturnValue({
+      workspaceId: 'operations',
+      linkRefused: true,
+    });
+    view.rerender(page());
+    expect(screen.queryByRole('button', { name: 'Confirm revoke' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeDisabled();
+    expect(apiClient.delete).not.toHaveBeenCalled();
+  });
+
+  it('ties cleanup to import in the creation form', async () => {
+    render(page());
+    const cleanup = await screen.findByRole('checkbox', {
+      name: 'Delete obsolete items when requested',
+    });
+    expect(
+      screen.getByText('Requires "Import scan results".')
+    ).toBeInTheDocument();
+    const importScans = screen.getByRole('checkbox', {
+      name: 'Import scan results',
+    });
+    expect(cleanup).toBeEnabled();
+    fireEvent.click(cleanup);
+    expect(cleanup).toBeChecked();
+    fireEvent.click(importScans);
+    expect(cleanup).not.toBeChecked();
+    expect(cleanup).toBeDisabled();
+    expect(importScans).not.toBeChecked();
+    fireEvent.click(importScans);
+    expect(cleanup).toBeEnabled();
+  });
+
   it('counts token names in Unicode characters', async () => {
     render(page());
     const input = await screen.findByRole('textbox', { name: /token name/i });

@@ -348,6 +348,45 @@ describe('renewal setup', () => {
     expect(confirm()).toBeEnabled();
   });
 
+  it.each([
+    ['a copied profile', 'win32', true, /Pick a DNS-01 profile/],
+    ['manual entry', 'win32', false, /Select DNS-01 above/],
+    ['manual entry', 'darwin', false, /Select DNS-01 above/],
+  ])(
+    'blocks HTTP-01 from %s on a %s agent',
+    async (_source, platform, preset, advice) => {
+      mocks.listRenewalProfiles.mockResolvedValue({
+        items: preset ? [profile] : [],
+      });
+      mocks.listAgents.mockResolvedValue({
+        items: [
+          {
+            id: 'other-agent',
+            platform,
+            declaredCapabilities: ['acme-http01-webroot-v1'],
+          },
+        ],
+      });
+      setUp({ deployedAgentId: 'other-agent' });
+      if (!preset) {
+        await screen.findByLabelText(/^ACME command profile/);
+        fill(/^ACME command profile/, 'certbot-csr');
+        fill(/^CA endpoint/, CA);
+        fill(/^Domain validation/, 'http-01');
+        fill(/^Webroot name/, 'site');
+      }
+      const message = await screen.findByText(/does not run on Linux/);
+      expect(message).toHaveTextContent(advice);
+      expect(confirm()).toBeDisabled();
+      if (preset) return;
+      fill(/^Domain validation/, 'dns-01');
+      fill(/^DNS provider/, 'cloudflare');
+      fill(/^DNS zone/, 'example.com');
+      await waitFor(() => expect(confirm()).toBeEnabled());
+      expect(screen.queryByText(/does not run on Linux/)).toBeNull();
+    }
+  );
+
   it('explains which agent must serve the webroot when setup is refused', async () => {
     const error = 'Check the recorded deployment agent for this webroot.';
     mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });
@@ -372,5 +411,71 @@ describe('renewal setup', () => {
     expect(await screen.findByText(NOT_DECLARED)).toBeInTheDocument();
     fill(/^Domain validation/, 'dns-01');
     await waitFor(() => expect(screen.queryByText(NOT_DECLARED)).toBeNull());
+  });
+});
+
+describe('HTTP-01 with agents on other systems', () => {
+  const NEEDS_LINUX = /HTTP-01 needs a Linux agent/;
+
+  beforeEach(() => {
+    const agents = [
+      {
+        id: 'win-agent',
+        platform: 'win32',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+      {
+        id: 'mac-agent',
+        platform: 'darwin',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+      {
+        id: 'web-agent',
+        platform: 'linux',
+        status: 'active',
+        supportedOperations: ['issue'],
+        declaredCapabilities: ['acme-http01-webroot-v1'],
+      },
+    ];
+    mocks.agents.mockReturnValue({ agents });
+    mocks.listAgents.mockResolvedValue({ items: agents });
+    show(<CreateManualJobModal isOpen onClose={vi.fn()} />);
+    fill(/^Operation/, 'issue');
+    fill(/^Idempotency key/, 'key-1');
+    fill(/^Target domain/, 'app.example.test');
+    fill(/^Command ref/, 'certbot-csr');
+    fill(/^CA endpoint/, CA);
+    fill(/^Cert file path/, '/etc/ssl/app.pem');
+    fill(/^Domain validation/, 'http-01');
+    fill(/^Webroot name/, 'site');
+  });
+
+  it('offers only Linux agents for an HTTP-01 job', () => {
+    const refused = screen.getAllByRole('option', {
+      name: /HTTP-01 needs Linux/,
+    });
+    expect(refused.map(option => option.value)).toEqual([
+      'win-agent',
+      'mac-agent',
+    ]);
+    refused.forEach(option => expect(option).toBeDisabled());
+    fill(/^Agent/, 'web-agent');
+    expect(screen.queryByText(NEEDS_LINUX)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeEnabled();
+  });
+
+  it('blocks Create job with a reason when the chosen agent runs on Windows', () => {
+    fill(/^Agent/, 'web-agent');
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeEnabled();
+    // A Windows agent cannot be chosen, so a saved Windows choice must block.
+    fireEvent.change(screen.getByLabelText(/^Agent/), {
+      target: { value: 'win-agent' },
+    });
+    expect(screen.getByText(NEEDS_LINUX)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create job' })).toBeDisabled();
   });
 });

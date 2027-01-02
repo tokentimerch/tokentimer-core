@@ -142,6 +142,9 @@ async function findRetriesBlockedByOfflineAgent({ client, env }) {
           '^certops-renewal:' || mc.id::text || ':' ||
           trunc(extract(epoch FROM mc.not_after) * 1000)::bigint::text || ':retry:[2-7]$')
         AND NOT w.certops_paused
+        -- A renewal profile that is Off sends no alert.
+        AND (mc.profile_id IS NULL OR EXISTS (SELECT 1 FROM certificate_profiles cp
+          WHERE cp.workspace_id = mc.workspace_id AND cp.id = mc.profile_id AND cp.status = 'active'))
         AND EXISTS (SELECT 1 FROM certops_management_periods period
           WHERE period.workspace_id = mc.workspace_id AND period.managed_certificate_id = mc.id
             AND period.ended_at IS NULL AND period.automation_enabled = TRUE)

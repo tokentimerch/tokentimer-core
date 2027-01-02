@@ -317,7 +317,7 @@ function renewalRetryAdvice(job) {
     return "The next automatic retry is waiting for capacity at its certificate authority. Check in-flight jobs before intervening.";
   }
   if (job?.retry_block_reason === "agent_offline") {
-    return "The next automatic retry is queued, but its assigned agent is offline or retired. Check the agent and the job status before intervening.";
+    return "The next automatic retry cannot start because its assigned agent is offline or retired. Check the agent and the job status before intervening.";
   }
   if (job?.retry_stage === "eligible") {
     return "An automatic retry is eligible after one hour. Check the job log and current status before intervening.";

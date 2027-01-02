@@ -190,13 +190,19 @@ export function nameInZone(name, zone) {
  * Plain http is accepted only for a loopback host, which is what the
  * installers allow behind --allow-insecure-local-http. Anything else must be
  * https so a bootstrap token is never sent in clear text over a network.
+ * The hosts match the agent's own URL check: localhost, its subdomains, and
+ * 127.x.x.x or [::1].
  */
 export function isLoopbackHttp(value) {
   try {
     const url = new URL(String(value || ''));
+    const host = url.hostname;
     return (
       url.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname)
+      (host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host === '[::1]' ||
+        /^127(?:\.\d{1,3}){3}$/.test(host))
     );
   } catch (_) {
     return false;

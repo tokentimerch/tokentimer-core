@@ -4036,6 +4036,9 @@ paths:
     get:
       tags: [Account]
       summary: Export account and workspace data
+      description: >-
+        scope=workspace requires workspace_id. Without it the request fails
+        with 400 WORKSPACE_ID_REQUIRED.
       parameters:
         - in: query
           name: scope
@@ -4055,6 +4058,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
@@ -4066,7 +4071,9 @@ paths:
       description: >-
         Personal exports follow the same workspace access and CertOps field
         visibility as the personal audit feed. Searches match only the action
-        for CertOps events with restricted details.
+        for CertOps events with restricted details. scope=workspace requires
+        workspace_id; without it the request fails with 400
+        WORKSPACE_ID_REQUIRED.
       parameters:
         - in: query
           name: scope
@@ -4101,6 +4108,8 @@ paths:
             text/csv:
               schema:
                 type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "500":
@@ -4522,7 +4531,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderScanRequest"
+              $ref: "#/components/schemas/GitlabScanRequest"
       responses:
         "200":
           description: Integration scan result
@@ -4552,7 +4561,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderScanRequest"
+              $ref: "#/components/schemas/GithubScanRequest"
       responses:
         "200":
           description: Integration scan result
@@ -4579,7 +4588,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderScanRequest"
+              $ref: "#/components/schemas/AwsDetectRegionsRequest"
       responses:
         "200":
           description: Region detection result
@@ -4593,6 +4602,8 @@ paths:
                     type: array
                     items:
                       type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
   /api/v1/integrations/aws/scan:
@@ -9043,7 +9054,8 @@ paths:
         The payload selects the domain validation. DNS-01 needs dnsZone and
         dnsProvider. HTTP-01 needs challengeType "http-01" and webrootRef, and
         runs on the agent that recorded the deployment path. HTTP-01 is refused
-        for a certificate whose recorded names include a wildcard.
+        for a certificate whose recorded names include a wildcard, and when that
+        agent does not run on Linux.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path
@@ -20251,15 +20263,124 @@ components:
           nullable: true
         workspace_name:
           type: string
-    ProviderScanRequest:
+    GitlabScanRequest:
       type: object
-      additionalProperties: true
+      additionalProperties: false
+      required: [baseUrl, token]
       properties:
-        provider:
+        baseUrl:
           type: string
-        credentials:
+          format: uri
+          maxLength: 500
+          description: GitLab instance URL, for example https://gitlab.com.
+        token:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Token with read access to the projects and groups to scan.
+        include:
           type: object
-          additionalProperties: true
+          additionalProperties: false
+          properties:
+            tokens:
+              type: boolean
+              default: true
+            keys:
+              type: boolean
+              default: true
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            includePATs:
+              type: boolean
+              default: true
+            includeProjectTokens:
+              type: boolean
+              default: true
+            includeGroupTokens:
+              type: boolean
+              default: true
+            includeDeployTokens:
+              type: boolean
+              default: true
+            includeTriggerTokens:
+              type: boolean
+              default: false
+            includeSSHKeys:
+              type: boolean
+              default: true
+            excludeUserPATs:
+              type: boolean
+              default: false
+            includeExpired:
+              type: boolean
+              default: false
+            includeRevoked:
+              type: boolean
+              default: false
+        maxItems:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          default: 500
+        filterRules:
+          $ref: "#/components/schemas/IntegrationScanFilterRules"
+    GithubScanRequest:
+      type: object
+      additionalProperties: false
+      required: [baseUrl, token]
+      properties:
+        baseUrl:
+          type: string
+          format: uri
+          maxLength: 500
+          description: GitHub API base URL. Use https://api.github.com or your GitHub Enterprise Server URL.
+        token:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Token with read access to the repositories and organizations to scan.
+        include:
+          type: object
+          additionalProperties: false
+          properties:
+            tokens:
+              type: boolean
+              default: true
+            keys:
+              type: boolean
+              default: true
+            sshKeys:
+              type: boolean
+              default: true
+            deployKeys:
+              type: boolean
+              default: true
+            secrets:
+              type: boolean
+              default: true
+        maxItems:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          default: 500
+        filterRules:
+          $ref: "#/components/schemas/IntegrationScanFilterRules"
+    AwsDetectRegionsRequest:
+      type: object
+      additionalProperties: false
+      required: [accessKeyId, secretAccessKey]
+      properties:
+        accessKeyId:
+          type: string
+          minLength: 1
+        secretAccessKey:
+          type: string
+          minLength: 1
+        sessionToken:
+          type: string
+          nullable: true
     IntegrationScanFilterRules:
       type: array
       maxItems: 50

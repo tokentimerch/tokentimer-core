@@ -16,6 +16,7 @@ import {
 } from '@chakra-ui/react';
 import { useIsSystemAdmin } from '../../utils/SessionContext.js';
 import { displayDayTime } from '../../utils/displayDates.js';
+import { autoSyncRunLogAdvice } from '../../utils/autoSyncRun.js';
 const states = {
   success: ['Succeeded', 'green'],
   partial: ['Partial', 'orange'],
@@ -218,9 +219,7 @@ export default function AutoSyncRecentRuns({
                           {recoveryActions[run.status] ? (
                             <Text fontSize='sm' mt={2}>
                               {recoveryActions[run.status]}{' '}
-                              {isSystemAdmin
-                                ? 'Search the worker logs for the Run ID.'
-                                : 'Share the Run ID with your administrator to find this run in the worker logs.'}
+                              {autoSyncRunLogAdvice(run, isSystemAdmin)}
                             </Text>
                           ) : null}
                           <Text fontSize='sm'>

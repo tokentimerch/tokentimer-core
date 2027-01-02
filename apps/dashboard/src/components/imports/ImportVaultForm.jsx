@@ -266,6 +266,17 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
   const [cleanupObsolete, setCleanupObsolete] = React.useState(false);
   // The backend-authoritative scan record cleanup is driven from.
   const [lastScanId, setLastScanId] = React.useState(null);
+  // The server refuses cleanup for a scan that used object filter rules or a
+  // limited asset-kind selection. Changing these inputs clears lastScanId
+  // (see useScanVerification), so the current values describe that scan.
+  const categoriesLimited = VAULT_CATEGORY_OPTIONS.some(
+    category => !vaultScanCategories.includes(category.value)
+  );
+  const scanLimitsCleanup = scanFilters.length > 0 || categoriesLimited;
+  const cleanupAvailable =
+    Boolean(lastScanId) &&
+    !scanLimitsCleanup &&
+    !(vaultMetadataMode(kvMode) && !includePKI);
 
   const [isScanning, setIsScanning] = React.useState(false);
   const [vaultItems, setVaultItems] = React.useState([]);
@@ -554,9 +565,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         // depend on the cleanup toggle (see apiClient.js).
         scanId: lastScanId || undefined,
         cleanup:
-          cleanupObsolete &&
-          lastScanId &&
-          (!vaultMetadataMode(kvMode) || includePKI)
+          cleanupObsolete && cleanupAvailable
             ? {
                 enabled: true,
                 provider: 'vault',
@@ -963,23 +972,27 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
         >
           <VStack align='stretch' spacing={2}>
             <Checkbox
-              isChecked={cleanupObsolete}
+              isChecked={cleanupObsolete && cleanupAvailable}
               onChange={e => setCleanupObsolete(e.target.checked)}
               size='sm'
               colorScheme='red'
-              isDisabled={
-                !lastScanId || (vaultMetadataMode(kvMode) && !includePKI)
-              }
+              isDisabled={!cleanupAvailable}
             >
-              Remove previously imported items missing from this scan, including
-              items excluded by filters
+              Remove previously imported items that this scan did not find
             </Checkbox>
-            {!lastScanId ? (
+            {scanLimitsCleanup ? (
+              <Text fontSize='xs' color={helpTextColor} pl={6}>
+                Cleanup is not available for a scan that used filter rules or a
+                limited asset-kind selection. Remove the rules, select all asset
+                kinds, and scan again.
+              </Text>
+            ) : null}
+            {!lastScanId && !scanLimitsCleanup ? (
               <Text fontSize='xs' color={helpTextColor} pl={6}>
                 Run a scan first; cleanup is driven by the backend's record of
                 what that scan covered.
               </Text>
-            ) : summary.some(s => s.complete === false) ? (
+            ) : lastScanId && summary.some(s => s.complete === false) ? (
               <Text
                 fontSize='sm'
                 color='orange.400'
@@ -997,7 +1010,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                 excluded.
               </Text>
             ) : null}
-            {cleanupObsolete ? (
+            {cleanupObsolete && cleanupAvailable ? (
               <Alert status='warning' borderRadius='md' alignItems='start'>
                 <AlertIcon mt='1' />
                 <Box>
@@ -1005,8 +1018,7 @@ const ImportVaultForm = React.forwardRef(function ImportVaultForm(
                   <AlertDescription fontSize='sm'>
                     Previously imported items missing from this scan will be
                     deleted, even if they are not selected below. This cannot be
-                    undone. Only fully scanned mounts and selected asset kinds
-                    are affected.
+                    undone. Only fully scanned mounts are affected.
                   </AlertDescription>
                 </Box>
               </Alert>

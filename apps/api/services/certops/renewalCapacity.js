@@ -9,6 +9,7 @@
  */
 
 const crypto = require("node:crypto");
+const { AUTOMATIC_RENEWAL_ON_HOLD_SQL } = require("./managementClaim");
 
 const DEFAULT_RENEWAL_PER_CA_CAP = 5;
 const RENEWAL_PER_CA_CAP_ENV = "CERTOPS_RENEWAL_PER_CA_CAP";
@@ -81,6 +82,10 @@ const IN_FLIGHT_BUCKET_SQL = `COALESCE(
   NULLIF(BTRIM(cj.payload->>'caEndpoint'), '')
 )`;
 
+// Renewals that currently take a place at their CA. One that is on hold while
+// automatic renewal is off must not keep other certificates from renewing.
+const IN_FLIGHT_JOB_SQL = `NOT ${AUTOMATIC_RENEWAL_ON_HOLD_SQL}`;
+
 /**
  * Stable signed bigint for pg_advisory_xact_lock, derived from the cap key.
  */
@@ -125,6 +130,7 @@ async function assertRenewalPerCaCapacityAvailable({
       WHERE cj.workspace_id = $1
         AND cj.operation = ANY($3::text[])
         AND NOT (cj.status = ANY($2::text[]))
+        AND ${IN_FLIGHT_JOB_SQL}
       FOR UPDATE OF cj`,
     [workspaceId, terminalStatuses, [...CA_CONSUMING_OPERATIONS]],
   );
@@ -158,6 +164,7 @@ module.exports = {
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED,
   DEFAULT_RENEWAL_PER_CA_CAP,
   IN_FLIGHT_BUCKET_SQL,
+  IN_FLIGHT_JOB_SQL,
   RENEWAL_PER_CA_CAP_ENV,
   UNKNOWN_CA_BUCKET,
   adcsCaBucket,

@@ -9,12 +9,18 @@
 const HTTP01_CHALLENGE = "http-01";
 const HTTP01_CAPABILITY = "acme-http01-webroot-v1";
 const HTTP01_CAPABILITY_REASON = "acme_http01_capability_unavailable";
+const CERTOPS_HTTP01_PLATFORM_UNSUPPORTED = "CERTOPS_HTTP01_PLATFORM_UNSUPPORTED";
 const WEBROOT_REF_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 const WILDCARD_GUIDANCE =
   "HTTP-01 cannot validate wildcard names. Use DNS-01 for this certificate";
 
 function usesHttp01(payload) {
   return payload?.challengeType === HTTP01_CHALLENGE;
+}
+
+/** True when the agent reports a platform other than Linux. Unknown is not a refusal. */
+function cannotServeHttp01(platform) {
+  return typeof platform === "string" && platform !== "" && platform !== "linux";
 }
 
 function hasWildcard(names) {
@@ -48,10 +54,12 @@ function findHttp01Problem({ webrootRef, acmeKind, names, targetTypes, hasDns, h
 }
 
 module.exports = {
+  CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
   HTTP01_CAPABILITY,
   HTTP01_CAPABILITY_REASON,
   HTTP01_CHALLENGE,
   WILDCARD_GUIDANCE,
+  cannotServeHttp01,
   findHttp01Problem,
   hasWildcard,
   usesHttp01,

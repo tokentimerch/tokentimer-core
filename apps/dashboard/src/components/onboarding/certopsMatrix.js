@@ -40,7 +40,8 @@ export const INFRASTRUCTURES = {
   },
   windows: {
     label: 'Windows Server',
-    detail: 'Server 2016 or later (build 14393+), PowerShell 5.1',
+    detail:
+      'Server 2016 or later (build 14393+), PowerShell 5.1. The package check needs Server 2019 or later, 64-bit PowerShell and tar.exe.',
     // AD CS was qualified on Server 2019, 2022 and 2025; 2016 and earlier are
     // outside its qualified scope.
     goalBase: {

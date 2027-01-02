@@ -1232,8 +1232,10 @@ async function claimJobs({
                     OR mc.reconciliation_reason = 'windows_store_identity_conflict')
           ))
           AND ${require("./legacyIisClaimGuard").legacyIisClaimGuard}
-          -- Do not let switched-off, never-started automatic AD CS work
-          -- occupy the batch while waiting for an operator to enable it.
+          -- Do not let switched-off, never-started automatic work occupy the
+          -- batch while waiting for an operator to enable it.
+          AND NOT ${require("./managementClaim").AUTOMATIC_RENEWAL_ON_HOLD_SQL}
+          -- AD CS work also waits for its current profile and due date.
           AND (cj.status <> 'pending' OR cj.source <> 'automation' OR cj.operation <> 'renew'
             OR cj.enrollment_id IS NULL OR cj.attempt_count > 0 OR EXISTS (
               SELECT 1 FROM certops_management_periods automatic_period
@@ -1455,7 +1457,7 @@ async function claimJobs({
       if (!await require("./managementClaim").lockManagedJobForClaim({
         client, job: row, workspaceId: agent.workspaceId,
       })) continue;
-      const automaticAdmission = await require("./managementClaim").lockAutomaticAdcsRenewalForClaim({
+      const automaticAdmission = await require("./managementClaim").lockAutomaticRenewalForClaim({
         client, job: row, workspaceId: agent.workspaceId, env,
       });
       if (automaticAdmission === "supersede") {

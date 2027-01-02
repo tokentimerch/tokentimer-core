@@ -801,7 +801,7 @@ jobs:
           CERTOPS_ENABLED: "true"
         run: |
           node apps/api/migrations/migrate.js
-          node --test --test-force-exit tests/wildcard-vault/transfer.test.cjs
+          node --test --test-force-exit --test-concurrency=1 tests/wildcard-vault/transfer.test.cjs tests/postgres/workspace-transfer-auto-sync.test.js
 
   release_acceptance:
     name: Published Upgrade and Signed Protocol Acceptance

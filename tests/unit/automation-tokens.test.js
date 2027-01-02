@@ -134,6 +134,12 @@ test("creation defaults to 90 days and tracking, and log scrubbing preserves onl
   assert.equal(scrubLogString(`Failed ${raw}; prefix ${lookupPrefix}`), `Failed [REDACTED]; prefix ${lookupPrefix}`);
 });
 
+test("cleanup is only accepted together with import", () => {
+  assert.equal(parseCreation({ name: "Vault cron", scopes: ["cleanup"] }), null);
+  assert.equal(parseCreation({ name: "Vault cron", scopes: ["scan", "cleanup"] }), null);
+  assert.deepEqual(parseCreation({ name: "Vault cron", scopes: ["import", "cleanup"] }).scopes, ["import", "cleanup"]);
+});
+
 test("audit redaction preserves escaped text and scrubs nested keys and values", async () => {
   const raw = family.generate();
   const escaped = `\t${raw.slice(1)}`;

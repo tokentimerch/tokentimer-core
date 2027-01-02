@@ -12,6 +12,7 @@
 
 const { HTTP01_CAPABILITY_REASON } = require("./acmeChallenge");
 const { getAgentsByIds } = require("./agentRegistry");
+const { AUTOMATIC_RENEWAL_ON_HOLD_SQL } = require("./managementClaim");
 const { IIS_STORE_OWNERSHIP_CHANGED } = require("./windowsRenewalOwnership");
 const {
   ADCS_ENROLL_CAPABILITY_REASON,
@@ -106,6 +107,16 @@ function isAgentOffline(agent) {
 function pendingReasonForJob(job, agent) {
   if (job?.status === "pending_approval" && job.errorCode === "CERTOPS_ISSUER_REVOCATION_CONFIRMATION_CLEARED") {
     return { code: "issuer_revocation_confirmation_required", message: job.errorMessage };
+  }
+  if (job?.automaticRenewalOnHold) {
+    return {
+      code: "auto_renew_disabled",
+      message:
+        "Automatic renewal is off for this certificate, so no agent can take this job. " +
+        "Switch it back on to let the job run." +
+        // An AD CS enrollment has its own cancellation controls.
+        (job.issuerKind === "adcs" ? "" : " To renew now, cancel this job, then start a renewal yourself."),
+    };
   }
   if (!job || !AWAITING_EXECUTION_STATUSES.has(job.status)) return null;
 
@@ -235,10 +246,25 @@ async function loadAdcsEnrollmentJobIds({ db, workspaceId, jobs }) {
   return new Set(result.rows.map((row) => String(row.id)));
 }
 
+async function loadJobIdsOnHold({ db, workspaceId, jobs }) {
+  const ids = jobs
+    .filter((job) => job.source === "automation" && job.operation === "renew" &&
+      ["pending_approval", "approved", "pending"].includes(job.status) && UUID_RE.test(job.id))
+    .map((job) => job.id);
+  if (ids.length === 0) return new Set();
+  const result = await db.query(
+    `SELECT cj.id FROM certificate_jobs cj
+      WHERE cj.workspace_id = $1 AND cj.id = ANY($2::uuid[])
+        AND ${AUTOMATIC_RENEWAL_ON_HOLD_SQL}`,
+    [workspaceId, ids],
+  );
+  return new Set(result.rows.map((row) => String(row.id)));
+}
+
 async function attachJobPendingReasons({ db, workspaceId, jobs, env }) {
   if (!Array.isArray(jobs) || jobs.length === 0) return jobs || [];
   const ids = collectAgentIds(jobs);
-  const [agentsById, adcsJobIds] = await Promise.all([
+  const [agentsById, adcsJobIds, onHoldJobIds] = await Promise.all([
     ids.length === 0
       ? Promise.resolve(new Map())
       : getAgentsByIds({
@@ -248,6 +274,7 @@ async function attachJobPendingReasons({ db, workspaceId, jobs, env }) {
           env,
         }),
     loadAdcsEnrollmentJobIds({ db, workspaceId, jobs }),
+    loadJobIdsOnHold({ db, workspaceId, jobs }),
   ]);
   return jobs.map((job) => {
     const agentId = job.assignedAgentId || job.claimedByAgentId || null;
@@ -258,7 +285,11 @@ async function attachJobPendingReasons({ db, workspaceId, jobs, env }) {
       isMarkedAdcsJob(job) || adcsJobIds.has(String(job.id)) ? "adcs" : null;
     const enrichedJob = {
       ...job,
-      pendingReason: pendingReasonForJob({ ...job, issuerKind }, agent),
+      pendingReason: pendingReasonForJob({
+        ...job,
+        issuerKind,
+        automaticRenewalOnHold: onHoldJobIds.has(String(job.id)),
+      }, agent),
     };
     if (issuerKind === "adcs") markAdcsJob(enrichedJob);
     return enrichedJob;

@@ -54,6 +54,8 @@ function parseCreation(body = {}) {
   const length = Array.from(name).length;
   if (length < 3 || length > 100 || /[\u0000-\u001f]/u.test(name) || family.containsEmbedded(name)) return null;
   if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((scope) => SCOPES.includes(scope))) return null;
+  // Cleanup runs inside an import request, so it cannot work without import.
+  if (scopes.includes("cleanup") && !scopes.includes("import")) return null;
   if (!Number.isInteger(days) || days < 1 || days > 365 || typeof track !== "boolean") return null;
   return { name, scopes: [...new Set(scopes)], days, track };
 }

@@ -84,6 +84,8 @@ services:
       # Agent output console. Retention must match worker-certops; 0 stores no lines.
       - CERTOPS_AGENT_LOG_RETENTION_DAYS=${CERTOPS_AGENT_LOG_RETENTION_DAYS:-}
       - CERTOPS_AGENT_LOG_DAILY_BYTES=${CERTOPS_AGENT_LOG_DAILY_BYTES:-}
+      # Offline threshold (ms); must match worker-certops. Empty = 600000.
+      - CERTOPS_AGENT_OFFLINE_AFTER_MS=${CERTOPS_AGENT_OFFLINE_AFTER_MS:-}
       - MCP_OPERATOR_INTERFACE_ENABLED=${MCP_OPERATOR_INTERFACE_ENABLED:-false}
       - MCP_OPERATOR_REMOTE_ENABLED=${MCP_OPERATOR_REMOTE_ENABLED:-false}
       - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}

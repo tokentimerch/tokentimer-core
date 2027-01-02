@@ -33,6 +33,7 @@ export async function followAutoSyncRun({
   const deadline = now() + TIMEOUT_MS;
   let startingSince = activeRunId ? null : now();
   let phase = activeRunId ? 'queued' : 'starting';
+  let readFailed = false;
   onProgress({ phase, delayed: false, run: null, runs: [] });
 
   while (now() < deadline) {
@@ -46,9 +47,16 @@ export async function followAutoSyncRun({
     let runs;
     try {
       runs = await fetchRuns();
+      readFailed = false;
     } catch (error) {
-      if (error?.response?.status === 404) return { outcome: 'missing' };
+      const status = error?.response?.status;
+      if (status === 404) return { outcome: 'missing' };
+      // Without access to the runs, the state of this request is unknown.
+      if (status === 401 || status === 403) {
+        return { outcome: 'unreadable', response: error.response };
+      }
       // A failed read says nothing about the run, so keep following it.
+      readFailed = true;
       continue;
     }
     if (isCancelled()) return { outcome: 'cancelled' };
@@ -76,7 +84,21 @@ export async function followAutoSyncRun({
       runs,
     });
   }
-  return { outcome: 'timeout', phase };
+  return { outcome: 'timeout', phase, readFailed };
+}
+
+/**
+ * What to show when the state of a "Sync now" request cannot be read. Pass
+ * accessMissing when the API refused the read; otherwise the reads failed.
+ */
+export function autoSyncUnknownStateText({ accessMissing, requestReference }) {
+  const cause = accessMissing
+    ? 'access to sync runs is missing'
+    : 'sync runs could not be read';
+  const reference = requestReference
+    ? ` Request reference ${requestReference}.`
+    : '';
+  return `Sync state is unknown: ${cause}. Check Recent runs before you start again.${reference}`;
 }
 
 /**
@@ -86,7 +108,9 @@ export async function followAutoSyncRun({
  */
 export function unfinishedAutoSyncRequest(config, runs) {
   const active = runs.find(run => run.status === 'running');
-  if (config.pending_manual_run) {
+  // A disabled configuration never takes its saved request, so it is not
+  // shown as starting. A run that is already active is still shown.
+  if (config.pending_manual_run && config.enabled !== false) {
     return {
       run_generation: Number(config.run_generation) + 1,
       active_run: active || null,
@@ -95,6 +119,18 @@ export function unfinishedAutoSyncRequest(config, runs) {
   return active?.trigger === 'manual'
     ? { run_generation: active.generation, active_run: null }
     : null;
+}
+
+/**
+ * Where to find a run's logs, given how it was started. A "Sync now" run runs
+ * in the API process; scheduled and replacement runs run in the worker.
+ */
+export function autoSyncRunLogAdvice(run, isSystemAdmin) {
+  const where =
+    run?.trigger === 'manual' ? 'API and worker logs' : 'worker logs';
+  return isSystemAdmin
+    ? `Search the ${where} for the Run ID.`
+    : `Share the Run ID with your administrator to find this run in the ${where}.`;
 }
 
 export function autoSyncWorkerAdvice(isSystemAdmin) {

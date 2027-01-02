@@ -2,7 +2,7 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { lockAutomaticAdcsRenewalForClaim } = require("../../apps/api/services/certops/managementClaim");
+const { lockAutomaticRenewalForClaim } = require("../../apps/api/services/certops/managementClaim");
 
 const target = { type: "windows-iis", reference: "app.example.test", store: "My", binding: { site: "Site", port: 443 } };
 const profile = { target, sanPolicy: { sans: ["app.example.test"] }, keyAlgorithm: "rsa", keySize: 2048 };
@@ -17,7 +17,7 @@ const baseRow = { automation_enabled: true, renewal_profile_id: "profile", profi
 test("automatic AD CS claim revalidates locked policy and frozen intent", async () => {
   const query = async (row) => {
     let sql;
-    const allowed = await lockAutomaticAdcsRenewalForClaim({ client: { async query(text) { sql = text; return { rows: row ? [row] : [] }; } }, job: baseJob, workspaceId: "ws" });
+    const allowed = await lockAutomaticRenewalForClaim({ client: { async query(text) { sql = text; return { rows: row ? [row] : [] }; } }, job: baseJob, workspaceId: "ws" });
     assert.match(sql, /FOR SHARE OF period, mc, cp, issuer SKIP LOCKED/);
     return allowed;
   };
@@ -36,7 +36,7 @@ test("automatic AD CS claim revalidates locked policy and frozen intent", async 
 test("manual work, continuations and already-started claims keep their existing recovery path", async () => {
   for (const job of [{ ...baseJob, source: "manual" }, { ...baseJob, operation: "continue-enrollment" },
     { ...baseJob, status: "claimed", attempt_count: 1 }, { ...baseJob, attempt_count: 1 },
-    { ...baseJob, enrollment_id: null }]) {
-    assert.equal(await lockAutomaticAdcsRenewalForClaim({ client: { query() { assert.fail("unexpected query"); } }, job, workspaceId: "ws" }), true);
+    { ...baseJob, enrollment_id: null, attempt_count: 1 }, { ...baseJob, enrollment_id: null, source: "api" }]) {
+    assert.equal(await lockAutomaticRenewalForClaim({ client: { query() { assert.fail("unexpected query"); } }, job, workspaceId: "ws" }), true);
   }
 });
