@@ -50,6 +50,7 @@ const {
   CERTOPS_RENEWAL_PER_CA_CAP_EXCEEDED,
   DEFAULT_RENEWAL_PER_CA_CAP,
   IN_FLIGHT_BUCKET_SQL,
+  IN_FLIGHT_JOB_SQL,
   RENEWAL_PER_CA_CAP_ENV,
   UNKNOWN_CA_BUCKET,
   adcsCaBucket,
@@ -213,6 +214,7 @@ async function countInFlightRenewalJobsByCaEndpoint({
          ON e.workspace_id = cj.workspace_id AND e.current_job_id = cj.id
       WHERE cj.operation = 'renew'
         AND NOT (cj.status = ANY($1::text[]))${workspaceFilter}
+        AND ${IN_FLIGHT_JOB_SQL}
       GROUP BY 1, 2`,
     params,
   );
@@ -251,7 +253,9 @@ async function reportRetryAdmissionBlock({ dbPool, certificate, env, logger, ret
     });
     if (!(next.attempt > 1)) return;
     const state = await getWorkspaceCertOpsPauseState({ workspaceId, dbPool, env });
-    if (!state.certOpsActive || state.certOpsRequireApprovalAlways) return;
+    if (!state.certOpsActive) return;
+    // A retired agent prevents the retry from being created, so nothing waits for approval.
+    if (state.certOpsRequireApprovalAlways && retryBlockReason !== RENEWAL_RETRY_BLOCK.AGENT_OFFLINE) return;
 
     const payload = buildRenewalJobPayload({ certificate });
     if (payload.publication || payload.target?.type === "windows-cert-store") return;
@@ -1035,6 +1039,9 @@ async function runRenewalSchedulerSweep({
               certificateId: String(certificate.id),
               workspaceId: certificate.workspace_id,
             });
+            if (mode === "real") {
+              await reportRetryAdmissionBlock({ dbPool, certificate, env, logger, retryBlockReason: RENEWAL_RETRY_BLOCK.AGENT_OFFLINE });
+            }
           }
           continue;
         }

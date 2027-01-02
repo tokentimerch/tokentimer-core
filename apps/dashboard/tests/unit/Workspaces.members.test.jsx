@@ -594,4 +594,52 @@ describe('transfer of automation token reminders', () => {
       apiClient.get.mockImplementation(original);
     }
   });
+
+  it('warns about auto-sync only while an auto-synced asset is selected', async () => {
+    listWorkspaces.mockResolvedValue({
+      items: [
+        { id: 'ws-a', name: 'Alpha', role: 'admin' },
+        { id: 'ws-b', name: 'Beta', role: 'admin' },
+      ],
+    });
+    listMembers.mockResolvedValue({ items: [] });
+    const original = apiClient.get.getMockImplementation();
+    apiClient.get.mockImplementation(url =>
+      url === '/tokens'
+        ? Promise.resolve({
+            data: {
+              items: [
+                { id: 11, name: 'Vault scan', auto_sync_observed: true },
+                { id: 12, name: 'Backup rotation', auto_sync_observed: false },
+              ],
+            },
+          })
+        : Promise.resolve({
+            data: { plan: 'oss', manualInvitesDisabled: true },
+          })
+    );
+    const warning = /An auto-synced asset stops following the source workspace/;
+    try {
+      show();
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Transfer tokens' })
+      );
+      const dialog = within(await screen.findByRole('alertdialog'));
+      await dialog.findByText('Backup rotation');
+      fireEvent.click(
+        dialog.getByRole('checkbox', { name: 'Select Backup rotation' })
+      );
+      expect(dialog.queryByText(warning)).toBeNull();
+      fireEvent.click(
+        dialog.getByRole('checkbox', { name: 'Select Vault scan' })
+      );
+      expect(dialog.getByText(warning)).toBeVisible();
+      fireEvent.click(
+        dialog.getByRole('checkbox', { name: 'Select Vault scan' })
+      );
+      expect(dialog.queryByText(warning)).toBeNull();
+    } finally {
+      apiClient.get.mockImplementation(original);
+    }
+  });
 });

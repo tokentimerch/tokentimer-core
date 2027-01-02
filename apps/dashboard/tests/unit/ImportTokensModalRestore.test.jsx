@@ -1713,3 +1713,144 @@ describe('ImportTokensModal workspace resolution', () => {
     expect(tokenAPI.createToken).not.toHaveBeenCalled();
   });
 });
+
+describe('ImportTokensModal refresh after Sync now', () => {
+  const REFRESH_EVENTS = ['tt:tokens-imported', 'tt:tokens-updated'];
+  let config;
+  let runs;
+  let dispatchSpy;
+
+  const refreshEventsDispatched = () =>
+    dispatchSpy.mock.calls
+      .map(([event]) => event.type)
+      .filter(type => REFRESH_EVENTS.includes(type));
+
+  // Starts Sync now and waits until the run it requested has finished.
+  async function runSyncNow(finalRun, props = {}) {
+    apiClient.post.mockResolvedValueOnce({
+      data: { state: 'starting', run_generation: '4', active_run: null },
+    });
+    render(
+      renderModal(
+        {
+          provider: 'gitlab',
+          integrationSubTab: 'manage',
+          autoSyncConfigId: config.id,
+        },
+        props
+      )
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByText('Starting sync…')).toBeVisible();
+    runs = [finalRun];
+  }
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    wsCtx.id = 'ws-1';
+    window.history.pushState({}, '', '/');
+    dispatchSpy = vi.spyOn(window, 'dispatchEvent');
+    config = {
+      id: 'as-gitlab-1',
+      provider: 'gitlab',
+      name: 'Production',
+      enabled: true,
+      scan_params: {},
+      last_sync_status: 'success',
+      last_sync_at: '2026-12-24T08:00:00.000Z',
+    };
+    runs = [];
+    apiGetMock.mockImplementation(url =>
+      Promise.resolve({
+        data: {
+          items: String(url).includes('/runs')
+            ? runs
+            : String(url).endsWith('/auto-sync')
+              ? [config]
+              : [],
+        },
+      })
+    );
+  });
+
+  afterEach(() => {
+    dispatchSpy.mockRestore();
+    wsCtx.id = 'ws-1';
+    window.history.pushState({}, '', '/');
+  });
+
+  it('refreshes the dashboard once when a sync succeeds', async () => {
+    await runSyncNow({
+      run_id: 'run-4',
+      generation: '4',
+      trigger: 'manual',
+      status: 'success',
+    });
+    await waitFor(
+      () =>
+        expect(showSuccessMessage).toHaveBeenCalledWith(
+          'Auto-sync completed (success)'
+        ),
+      { timeout: 5000 }
+    );
+    expect(refreshEventsDispatched()).toEqual(REFRESH_EVENTS);
+    expect(screen.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+  }, 15000);
+
+  it('refreshes the dashboard when a sync ends partially', async () => {
+    await runSyncNow({
+      run_id: 'run-4',
+      generation: '4',
+      trigger: 'manual',
+      status: 'partial',
+      error: 'Two assets could not be read',
+    });
+    await waitFor(
+      () =>
+        expect(showWarning).toHaveBeenCalledWith(
+          'Two assets could not be read'
+        ),
+      { timeout: 5000 }
+    );
+    expect(refreshEventsDispatched()).toEqual(REFRESH_EVENTS);
+  }, 15000);
+
+  it('does not refresh the dashboard when a sync fails', async () => {
+    await runSyncNow({
+      run_id: 'run-4',
+      generation: '4',
+      trigger: 'manual',
+      status: 'failed',
+      error: 'Provider denied access',
+    });
+    await waitFor(
+      () => expect(showWarning).toHaveBeenCalledWith('Provider denied access'),
+      { timeout: 5000 }
+    );
+    expect(refreshEventsDispatched()).toEqual([]);
+  }, 15000);
+
+  it('does not refresh the dashboard for a run of another workspace', async () => {
+    await runSyncNow(
+      {
+        run_id: 'run-4',
+        generation: '4',
+        trigger: 'manual',
+        status: 'success',
+      },
+      { embeddedWorkspaceId: 'ws-2' }
+    );
+    await waitFor(
+      () =>
+        expect(showSuccessMessage).toHaveBeenCalledWith(
+          'Auto-sync completed (success)'
+        ),
+      { timeout: 5000 }
+    );
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/api/v1/workspaces/ws-2/auto-sync/as-gitlab-1/run'
+    );
+    expect(refreshEventsDispatched()).toEqual([]);
+  }, 15000);
+});

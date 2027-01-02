@@ -30,7 +30,7 @@ Entra schedules require Enterprise. Multiple configurations require the existing
 2. Set the remaining configuration to `exclude`, with cleanup **off**, and complete its first run.
 3. Inspect run history, configuration associations and contact-group assignments before optionally enabling cleanup.
 
-Overlapping associations prevent deletion. Manual inventory remains after detachment. Filters and scan modes do not transfer existing alert assignments to a different contact group.
+Overlapping associations prevent deletion. Manual inventory remains after detachment. Transferring an asset to another workspace detaches it too, and the configuration can import it again at its next sync. Filters and scan modes do not transfer existing alert assignments to a different contact group.
 
 ## Enable a schedule
 

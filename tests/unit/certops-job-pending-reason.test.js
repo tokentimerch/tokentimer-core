@@ -47,6 +47,16 @@ describe("pendingReasonForJob", () => {
     assert.equal(reason.code, "iis_explicit_ip_capability_unavailable");
     assert.match(reason.message, /explicit-IP IIS/);
   });
+  it("explains a job on hold while automatic renewal is off", () => {
+    const held = job({ operation: "renew", automaticRenewalOnHold: true });
+    const reason = pendingReasonForJob(held, agent({ status: "retired" }));
+    assert.equal(reason.code, "auto_renew_disabled");
+    assert.match(reason.message, /Switch it back on.*cancel this job, then start a renewal/);
+    assert.equal(pendingReasonForJob({ ...held, status: "pending_approval" }, null).code, "auto_renew_disabled");
+    // AD CS enrollments are not cancelled from the job.
+    assert.doesNotMatch(pendingReasonForJob({ ...held, issuerKind: "adcs" }, null).message, /cancel/);
+  });
+
   it("returns null for a terminal job", () => {
     assert.equal(
       pendingReasonForJob(job({ status: "succeeded" }), agent()),

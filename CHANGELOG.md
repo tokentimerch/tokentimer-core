@@ -41,7 +41,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Jobs and approvals** name the certificate and the agent, and say what happens after **Approve** or **Reject**. The jobs API returns the name in `subjectName`.
 - **Expired certificates** with automatic renewal show **Renewal overdue** in red. Before, a green badge promised a renewal on a past date.
 - **Deploy an agent** confirms only the agent that used the token you just created. Before, another agent registering at the same time could be shown as connected. It now says when that agent has stopped reporting or is retired. The token settings lock once the token exists.
+- **Automatic renewal off** now also holds renewals that no agent has taken, even after approval. Before, an agent could still run them. **Jobs** says what to do. Detaching the profile does the same. **Operator guidance:** Switch renewal back on, or cancel the job and renew yourself.
 - **More than 50 workspaces.** Direct links, the last workspace used and manager pages work for every workspace you can open.
+- **Workspaces** lists every member and invitation, not only the first 100. Switching workspace clears an invitation you have not sent.
+- **Auto-sync.** An asset transferred to another workspace no longer follows its former configuration, which can import it again at its next sync. The inventory reloads after a successful **Sync now**.
 - **Webhooks** stay listed when their deletion fails.
 - **Asset deletion dialogs** show the exact expiry date in every time zone. The inventory shows that it is loading instead of **No assets yet**.
 - **Docker Compose** passes `CERTOPS_AGENT_OFFLINE_AFTER_MS` to the API too. Before, only the worker used it. **Operator guidance:** If you set it, recreate the API container.

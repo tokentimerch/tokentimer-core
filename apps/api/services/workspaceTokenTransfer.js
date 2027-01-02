@@ -338,6 +338,54 @@ async function collectCsrTransferDependencies(client, {
 }
 
 /**
+ * Detach moved tokens from auto-sync configurations outside the destination,
+ * as deleting a configuration does. Links to destination configurations stay.
+ * Lock order: tokens (by id), then their links. Sync and configuration
+ * deletion lock a configuration before its tokens, and this never waits on one.
+ * Cloud has no auto-sync tables, so the function does nothing there.
+ */
+async function detachAutoSyncLinksForTransfer(
+  client,
+  { tokenIds, fromWorkspaceId, toWorkspaceId },
+) {
+  const schema = await client.query(
+    `SELECT to_regclass('auto_sync_token_links') IS NOT NULL AS present`,
+  );
+  if (!schema.rows[0]?.present) return;
+
+  const locked = await client.query(
+    `SELECT id FROM tokens
+      WHERE workspace_id = $1 AND id = ANY($2::int[])
+      ORDER BY id FOR UPDATE`,
+    [fromWorkspaceId, tokenIds],
+  );
+  const lockedIds = locked.rows.map((row) => Number(row.id));
+  if (lockedIds.length === 0) return;
+
+  await client.query(
+    `WITH detached AS (
+       DELETE FROM auto_sync_token_links l
+        USING auto_sync_configs c
+        WHERE c.id = l.config_id
+          AND c.workspace_id <> $2
+          AND l.token_id = ANY($3::int[])
+       RETURNING l.token_id, l.config_id, COALESCE(c.connection_key, c.provider) AS config_name
+     )
+     INSERT INTO auto_sync_token_link_events
+       (token_id, token_id_snapshot, workspace_id, config_id, config_name, event, reason)
+     SELECT token_id, token_id, $1::uuid, config_id, config_name, 'detached', 'workspace_transfer'
+       FROM detached`,
+    [fromWorkspaceId, toWorkspaceId, lockedIds],
+  );
+  await client.query(
+    `UPDATE tokens SET auto_sync_managed = FALSE
+      WHERE workspace_id = $1 AND id = ANY($2::int[]) AND auto_sync_managed = TRUE
+        AND NOT EXISTS (SELECT 1 FROM auto_sync_token_links l WHERE l.token_id = tokens.id)`,
+    [fromWorkspaceId, lockedIds],
+  );
+}
+
+/**
  * Move tokens and the workspace-scoped records operators treat as part of
  * the token. Call inside an open transaction.
  */
@@ -605,6 +653,12 @@ async function transferTokenAssociations(
     }
   }
 
+  await detachAutoSyncLinksForTransfer(client, {
+    tokenIds,
+    fromWorkspaceId,
+    toWorkspaceId,
+  });
+
   const updateRes = await client.query(
     `UPDATE tokens
         SET workspace_id = $1, updated_at = NOW()
@@ -757,6 +811,7 @@ async function transferTokenAssociations(
 module.exports = {
   TransferAssociationConflictError,
   buildContactGroupTransferMap,
+  detachAutoSyncLinksForTransfer,
   remapJoinRows,
   transferTokenAssociations,
 };

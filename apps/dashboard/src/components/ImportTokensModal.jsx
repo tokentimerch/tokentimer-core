@@ -1296,6 +1296,8 @@ function ImportTokensModalContent({
   const requestedAutoSyncConfigRef = React.useRef(requestedAutoSyncConfig);
   sourceRef.current = source;
   requestedAutoSyncConfigRef.current = requestedAutoSyncConfig;
+  const contextWorkspaceIdRef = React.useRef(contextWorkspaceId);
+  contextWorkspaceIdRef.current = contextWorkspaceId;
 
   // Available providers in core
   const CORE_AUTO_SYNC_PROVIDERS = ['github', 'gitlab'];
@@ -2003,6 +2005,7 @@ function ImportTokensModalContent({
     if (!workspaceId || !autoSyncConfig?.id) return;
     const runProvider = source;
     const runConfigId = autoSyncConfig.id;
+    const runWorkspaceId = workspaceId;
     const runToken = {};
     autoSyncPollTokenRef.current = runToken;
     autoSyncPollTargetRef.current = { provider: runProvider, id: runConfigId };
@@ -2064,6 +2067,19 @@ function ImportTokensModalContent({
           isCancelled,
         });
       if (outcome === 'cancelled') return;
+      // Refresh the list the way a manual import does, once per finished run.
+      // Skip it when the dashboard shows another workspace than this run.
+      if (
+        (outcome === 'success' || outcome === 'partial') &&
+        contextWorkspaceIdRef.current === runWorkspaceId
+      ) {
+        try {
+          window.dispatchEvent(new CustomEvent('tt:tokens-imported'));
+          window.dispatchEvent(new CustomEvent('tt:tokens-updated'));
+        } catch (_) {
+          /* ignore */
+        }
+      }
       if (outcome === 'unreadable') {
         showWarning(
           autoSyncUnknownStateText({

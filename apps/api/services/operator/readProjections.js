@@ -300,6 +300,7 @@ const PENDING_WORDING = Object.freeze({
   awaiting_progress: "This job has been claimed and is waiting for the agent to start or report progress.",
   assigned_agent_missing: "The assigned agent is no longer registered, so this job cannot be claimed.",
   agent_offline: "The assigned agent is offline and cannot claim this job until it heartbeats again.",
+  auto_renew_disabled: "Automatic renewal is off for this certificate, so no agent can take this job.",
   agent_retired: "The assigned agent has been retired and can no longer claim any job.",
   compatibility_blocked: "The assigned agent's version is outside what this control plane accepts, so it cannot claim any job until it is upgraded.",
   operation_unsupported: "The assigned agent does not support this kind of job, or has not been set up to run it.",

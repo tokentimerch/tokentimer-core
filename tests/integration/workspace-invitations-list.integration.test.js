@@ -82,6 +82,42 @@ describe("Workspace pending invitations list", function () {
     expect(stillThere, "accepted invitation must not appear").to.not.exist;
   });
 
+  it("pages through every member and invitation created at the same moment", async () => {
+    const prefix = `page-${Date.now()}-`;
+    try {
+      await TestUtils.execQuery(
+        `INSERT INTO workspace_invitations(id,workspace_id,email,role,token)
+         SELECT gen_random_uuid(),$1,$2 || i || '@example.com','viewer',gen_random_uuid()::text
+           FROM generate_series(1,230) i`,
+        [workspaceId, prefix],
+      );
+      await TestUtils.execQuery(
+        `WITH added AS (
+           INSERT INTO users(email,display_name,auth_method,email_verified,password_hash)
+           SELECT $2 || i || '@example.com','Page test','local',TRUE,'synthetic-fixture' FROM generate_series(1,230) i
+           RETURNING id)
+         INSERT INTO workspace_memberships(user_id,workspace_id,role) SELECT id,$1,'viewer' FROM added`,
+        [workspaceId, prefix],
+      );
+      for (const [list, key] of [["members", "user_id"], ["invitations", "id"]]) {
+        const seen = new Set();
+        for (const offset of [0, 100, 200]) {
+          const { body } = await request(BASE)
+            .get(`/api/v1/workspaces/${workspaceId}/${list}?limit=100&offset=${offset}`)
+            .set("Cookie", ownerSession.cookie)
+            .expect(200);
+          for (const row of body.items) {
+            if (row.email.startsWith(prefix)) seen.add(row[key]);
+          }
+        }
+        expect(seen.size, list).to.equal(230);
+      }
+    } finally {
+      await TestUtils.execQuery("DELETE FROM workspace_invitations WHERE starts_with(email,$1)", [prefix]);
+      await TestUtils.execQuery("DELETE FROM users WHERE starts_with(email,$1)", [prefix]);
+    }
+  });
+
   it("rejects non-members with 403", async () => {
     const res = await request(BASE)
       .get(`/api/v1/workspaces/${workspaceId}/invitations?limit=100&offset=0`)

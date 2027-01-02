@@ -328,6 +328,11 @@ function DisableRenewalModal({ isOpen, onClose, profile, onConfirm, saving }) {
             renew. Affected certificates will expire on their expiry date unless
             you renew them yourself. You can switch this back on at any time.
           </Text>
+          <Text fontSize='sm' mt={3}>
+            A renewal that is still waiting for approval or for an agent stays
+            on hold in <strong>Jobs</strong>. One that an agent has already
+            picked up continues.
+          </Text>
         </ModalBody>
         <ModalFooter {...footerProps}>
           <Button {...outlineButtonProps} onClick={onClose} mr={3}>

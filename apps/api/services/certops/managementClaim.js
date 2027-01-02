@@ -59,12 +59,46 @@ async function lockManagedJobForClaim({ client, job, workspaceId }) {
   return Boolean(identity.rows[0]);
 }
 
-// A never-started automatic enrollment must still reflect the operator's
+// An automatic renewal no agent has taken yet, for a certificate whose
+// automatic renewal is now off. It waits: switching renewal back on lets the
+// same job run, and cancelling it allows a manual renewal.
+const AUTOMATIC_RENEWAL_ON_HOLD_SQL = `(
+  cj.source = 'automation' AND cj.operation = 'renew' AND cj.subject_type = 'managed_certificate'
+  AND cj.status IN ('pending_approval', 'approved', 'pending') AND cj.attempt_count = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM certops_management_periods renewing_period
+      JOIN managed_certificates renewing_cert ON renewing_cert.workspace_id = renewing_period.workspace_id
+       AND renewing_cert.id = renewing_period.managed_certificate_id
+      JOIN certificate_profiles renewing_profile ON renewing_profile.workspace_id = renewing_cert.workspace_id
+       AND renewing_profile.id = renewing_cert.profile_id
+     WHERE renewing_period.workspace_id = cj.workspace_id
+       AND renewing_period.managed_certificate_id::text = cj.subject_id
+       AND renewing_period.ended_at IS NULL AND renewing_period.automation_enabled = TRUE
+       AND renewing_profile.status NOT IN ('disabled', 'archived')
+  )
+)`;
+
+// A never-started automatic renewal must still reflect the operator's
 // current management policy. Retried claims and continuations may already
 // have effects and must retain their existing recovery path.
-async function lockAutomaticAdcsRenewalForClaim({ client, job, workspaceId }) {
+async function lockAutomaticRenewalForClaim({ client, job, workspaceId }) {
   if (job.status !== "pending" || job.source !== "automation" || job.operation !== "renew" ||
-      !job.enrollment_id || Number(job.attempt_count) !== 0 || job.subject_type !== "managed_certificate") return true;
+      Number(job.attempt_count) !== 0 || job.subject_type !== "managed_certificate") return true;
+  if (!job.enrollment_id) {
+    // Switching renewal off waits for this transaction, or is seen by it.
+    const renewing = await client.query(
+      `SELECT cp.id
+         FROM certops_management_periods period
+         JOIN managed_certificates mc ON mc.workspace_id=period.workspace_id AND mc.id=period.managed_certificate_id
+         JOIN certificate_profiles cp ON cp.workspace_id=mc.workspace_id AND cp.id=mc.profile_id
+        WHERE period.workspace_id=$1 AND period.managed_certificate_id::text=lower($2)
+          AND period.ended_at IS NULL AND period.automation_enabled=TRUE
+          AND cp.status NOT IN ('disabled','archived')
+        FOR SHARE OF period, cp SKIP LOCKED`,
+      [workspaceId, job.subject_id],
+    );
+    return Boolean(renewing.rows[0]);
+  }
   const locked = await client.query(
     `SELECT period.automation_enabled, period.renewal_profile_id, period.current_identity_id, mc.profile_id,
             mc.fingerprint_sha256, mc.deployed_agent_id, identity.fingerprint_sha256 AS identity_fingerprint,
@@ -111,4 +145,4 @@ async function lockAutomaticAdcsRenewalForClaim({ client, job, workspaceId }) {
   }
 }
 
-module.exports = { lockManagedJobForClaim, lockAutomaticAdcsRenewalForClaim };
+module.exports = { AUTOMATIC_RENEWAL_ON_HOLD_SQL, lockManagedJobForClaim, lockAutomaticRenewalForClaim };

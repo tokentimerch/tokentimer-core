@@ -354,6 +354,11 @@ describe('CertOpsRenewals page', () => {
         '2 certificates using this profile will stop renewing automatically.'
       )
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/still waiting for approval or for an agent/)
+    ).toHaveTextContent(
+      'stays on hold in Jobs. One that an agent has already picked up continues.'
+    );
     expect(updateRenewalProfileMock).not.toHaveBeenCalled();
   });
 

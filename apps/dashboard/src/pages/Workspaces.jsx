@@ -97,6 +97,14 @@ function findWorkspaceById(items, id) {
   return items.find(workspace => String(workspace.id) === String(id)) || null;
 }
 
+// The members and invitations APIs send no total. A full page means more rows may follow.
+const LIST_PAGE_SIZE = 100;
+
+function appendUniqueRows(rows, next, key) {
+  const seen = new Set(rows.map(row => row[key]));
+  return [...rows, ...next.filter(row => !seen.has(row[key]))];
+}
+
 function WorkspaceConfirmSectionTitle({ children, tokens }) {
   return (
     <Text
@@ -404,6 +412,9 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
   const activeWorkspaceRef = React.useRef(null);
   activeWorkspaceRef.current = currentWorkspace?.id;
   const [pendingInvitations, setPendingInvitations] = React.useState([]);
+  const [membersHasMore, setMembersHasMore] = React.useState(false);
+  const [invitationsHasMore, setInvitationsHasMore] = React.useState(false);
+  const [loadingMore, setLoadingMore] = React.useState(null);
   const [inviteEmail, setInviteEmail] = React.useState('');
   const [inviteRole, setInviteRole] = React.useState('viewer');
   const [newWorkspaceName, setNewWorkspaceName] = React.useState('');
@@ -468,6 +479,13 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
       (transferState.tokens || []).some(
         t => t.id === id && Boolean(t.automation_token_expires_on)
       )
+  );
+  const selectionIsAutoSynced = Array.from(transferState.selected).some(id =>
+    (transferState.tokens || []).some(
+      t =>
+        Number(t.id) === Number(id) &&
+        Boolean(t.auto_sync_observed || t.auto_sync_managed)
+    )
   );
 
   // Fetch all tokens for a workspace by paging to avoid missing items (incl. duplicates by name)
@@ -680,21 +698,43 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     }));
   }, [workspaceId, workspaces, currentWorkspace?.id, session?.id]);
 
+  // An invitation draft belongs to the workspace it was typed for.
+  React.useEffect(() => {
+    setInviteEmail('');
+    setInviteRole('viewer');
+  }, [currentWorkspace?.id]);
+
   // Selecting a workspace triggers a render. Keep request ownership separate
   // so that render cannot cancel the initial members request without replacing it.
   React.useEffect(() => {
     const selectedId = currentWorkspace?.id;
     setMembers([]);
     setPendingInvitations([]);
+    setMembersHasMore(false);
+    setInvitationsHasMore(false);
     if (!selectedId) return undefined;
     let cancelled = false;
     (async () => {
       try {
-        const res = await workspaceAPI.listMembers(selectedId, 100, 0);
-        if (!cancelled) setMembers(res?.items || []);
+        const res = await workspaceAPI.listMembers(
+          selectedId,
+          LIST_PAGE_SIZE,
+          0
+        );
+        if (!cancelled) {
+          setMembers(res?.items || []);
+          setMembersHasMore((res?.items || []).length >= LIST_PAGE_SIZE);
+        }
         try {
-          const inv = await workspaceAPI.listInvitations(selectedId, 100, 0);
-          if (!cancelled) setPendingInvitations(inv?.items || []);
+          const inv = await workspaceAPI.listInvitations(
+            selectedId,
+            LIST_PAGE_SIZE,
+            0
+          );
+          if (!cancelled) {
+            setPendingInvitations(inv?.items || []);
+            setInvitationsHasMore((inv?.items || []).length >= LIST_PAGE_SIZE);
+          }
         } catch (_) {
           if (!cancelled) setPendingInvitations([]);
         }
@@ -702,6 +742,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
         if (!cancelled) {
           setMembers([]);
           setPendingInvitations([]);
+          setMembersHasMore(false);
+          setInvitationsHasMore(false);
         }
       }
     })();
@@ -711,10 +753,35 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     };
   }, [currentWorkspace?.id]);
 
-  async function reloadMembers(workspaceId) {
-    const res = await workspaceAPI.listMembers(workspaceId, 100, 0);
-    if (activeWorkspaceRef.current === workspaceId)
-      setMembers(res?.items || []);
+  // Reload the rows already shown, so a refresh keeps the same length.
+  async function reloadMembers(workspaceId, count = members.length) {
+    const limit = Math.min(200, Math.max(LIST_PAGE_SIZE, count));
+    const res = await workspaceAPI.listMembers(workspaceId, limit, 0);
+    if (activeWorkspaceRef.current !== workspaceId) return;
+    const items = res?.items || [];
+    setMembers(items);
+    setMembersHasMore(items.length >= limit);
+  }
+
+  async function showMoreMembers() {
+    const workspaceId = currentWorkspace?.id;
+    if (!workspaceId) return;
+    setLoadingMore('members');
+    try {
+      const res = await workspaceAPI.listMembers(
+        workspaceId,
+        LIST_PAGE_SIZE,
+        members.length
+      );
+      if (activeWorkspaceRef.current !== workspaceId) return;
+      const items = res?.items || [];
+      setMembers(prev => appendUniqueRows(prev, items, 'user_id'));
+      setMembersHasMore(items.length >= LIST_PAGE_SIZE);
+    } catch (_) {
+      // workspaceAPI already routes request failures through the global API toast.
+    } finally {
+      setLoadingMore(null);
+    }
   }
 
   async function changeMemberRole(member, nextRole) {
@@ -777,12 +844,42 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
     );
   }
 
-  async function reloadInvitations(workspaceId) {
+  async function reloadInvitations(
+    workspaceId,
+    count = pendingInvitations.length
+  ) {
+    const limit = Math.min(200, Math.max(LIST_PAGE_SIZE, count));
     try {
-      const res = await workspaceAPI.listInvitations(workspaceId, 100, 0);
-      setPendingInvitations(res?.items || []);
+      const res = await workspaceAPI.listInvitations(workspaceId, limit, 0);
+      if (activeWorkspaceRef.current !== workspaceId) return;
+      const items = res?.items || [];
+      setPendingInvitations(items);
+      setInvitationsHasMore(items.length >= limit);
     } catch (_) {
+      if (activeWorkspaceRef.current !== workspaceId) return;
       setPendingInvitations([]);
+      setInvitationsHasMore(false);
+    }
+  }
+
+  async function showMoreInvitations() {
+    const workspaceId = currentWorkspace?.id;
+    if (!workspaceId) return;
+    setLoadingMore('invitations');
+    try {
+      const res = await workspaceAPI.listInvitations(
+        workspaceId,
+        LIST_PAGE_SIZE,
+        pendingInvitations.length
+      );
+      if (activeWorkspaceRef.current !== workspaceId) return;
+      const items = res?.items || [];
+      setPendingInvitations(prev => appendUniqueRows(prev, items, 'id'));
+      setInvitationsHasMore(items.length >= LIST_PAGE_SIZE);
+    } catch (_) {
+      // workspaceAPI already routes request failures through the global API toast.
+    } finally {
+      setLoadingMore(null);
     }
   }
 
@@ -945,13 +1042,8 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       setWorkspaces(items);
                       setCurrentWorkspace(sel);
                       if (sel) {
-                        const res = await workspaceAPI.listMembers(
-                          sel.id,
-                          100,
-                          0
-                        );
-                        setMembers(res?.items || []);
-                        await reloadInvitations(sel.id);
+                        await reloadMembers(sel.id, 0);
+                        await reloadInvitations(sel.id, 0);
                         try {
                           // Keep user on the same page, only refresh context + nav
                           selectWorkspace(sel.id, { replace: true });
@@ -1278,47 +1370,55 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
               )}
 
               {!manualInvitesDisabled && (
-                <HStack spacing={3} mb={4} flexWrap='wrap' w='full'>
-                  <Input
-                    aria-label='Invite by email'
-                    placeholder='Invite by email'
-                    value={inviteEmail}
-                    onChange={e => setInviteEmail(e.target.value)}
-                    isDisabled={!canManage}
-                    flex='1'
-                    minW='200px'
-                  />
-                  <Select
-                    aria-label='Invitation role'
-                    value={inviteRole}
-                    onChange={e => setInviteRole(e.target.value)}
-                    maxW={{ base: '100%', sm: '220px' }}
-                    isDisabled={!canManage}
-                  >
-                    <option value='viewer'>Viewer</option>
-                    <option value='workspace_manager'>Manager</option>
-                  </Select>
-                  <Button
-                    onClick={async () => {
-                      if (!currentWorkspace || !inviteEmail) return;
-                      const email = inviteEmail.trim();
-                      if (!isValidEmail(email)) {
-                        showWarning('Invalid email');
-                        return;
-                      }
-                      await workspaceAPI.inviteMember(currentWorkspace.id, {
-                        email,
-                        role: inviteRole,
-                      });
-                      setInviteEmail('');
-                      await reloadMembers(currentWorkspace.id);
-                      await reloadInvitations(currentWorkspace.id);
-                    }}
-                    isDisabled={!canManage}
-                  >
-                    Invite
-                  </Button>
-                </HStack>
+                <>
+                  {currentWorkspace && (
+                    <Text fontSize='sm' color={muted} mb={2}>
+                      Invitations are sent to {currentWorkspace.name}.
+                    </Text>
+                  )}
+                  <HStack spacing={3} mb={4} flexWrap='wrap' w='full'>
+                    <Input
+                      aria-label='Invite by email'
+                      placeholder='Invite by email'
+                      value={inviteEmail}
+                      onChange={e => setInviteEmail(e.target.value)}
+                      isDisabled={!canManage}
+                      flex='1'
+                      minW='200px'
+                    />
+                    <Select
+                      aria-label='Invitation role'
+                      value={inviteRole}
+                      onChange={e => setInviteRole(e.target.value)}
+                      maxW={{ base: '100%', sm: '220px' }}
+                      isDisabled={!canManage}
+                    >
+                      <option value='viewer'>Viewer</option>
+                      <option value='workspace_manager'>Manager</option>
+                    </Select>
+                    <Button
+                      onClick={async () => {
+                        if (!currentWorkspace || !inviteEmail) return;
+                        const email = inviteEmail.trim();
+                        if (!isValidEmail(email)) {
+                          showWarning('Invalid email');
+                          return;
+                        }
+                        await workspaceAPI.inviteMember(currentWorkspace.id, {
+                          email,
+                          role: inviteRole,
+                        });
+                        if (activeWorkspaceRef.current === currentWorkspace.id)
+                          setInviteEmail('');
+                        await reloadMembers(currentWorkspace.id);
+                        await reloadInvitations(currentWorkspace.id);
+                      }}
+                      isDisabled={!canManage}
+                    >
+                      Invite
+                    </Button>
+                  </HStack>
+                </>
               )}
 
               <Box overflowX='auto' display={{ base: 'none', md: 'block' }}>
@@ -1500,10 +1600,27 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                 ))}
               </VStack>
 
+              {membersHasMore && (
+                <Box mt={3}>
+                  <Text fontSize='sm' color={muted} mb={2}>
+                    Showing {members.length} members
+                  </Text>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    isLoading={loadingMore === 'members'}
+                    onClick={showMoreMembers}
+                  >
+                    Show more members
+                  </Button>
+                </Box>
+              )}
+
               {pendingInvitations.length > 0 && (
                 <Box mt={6}>
                   <Text fontWeight='semibold' mb={2}>
-                    Pending invitations ({pendingInvitations.length})
+                    Pending invitations ({pendingInvitations.length}
+                    {invitationsHasMore ? '+' : ''})
                   </Text>
                   <Text fontSize='sm' color={muted} mb={3}>
                     Invitations that have not yet been accepted. They count
@@ -1592,6 +1709,21 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                       </Box>
                     ))}
                   </VStack>
+                  {invitationsHasMore && (
+                    <Box mt={3}>
+                      <Text fontSize='sm' color={muted} mb={2}>
+                        Showing {pendingInvitations.length} invitations
+                      </Text>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        isLoading={loadingMore === 'invitations'}
+                        onClick={showMoreInvitations}
+                      >
+                        Show more invitations
+                      </Button>
+                    </Box>
+                  )}
                 </Box>
               )}
             </DashboardPanel>
@@ -1633,6 +1765,12 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
             <DashboardModalDescription>
               Move selected assets from one workspace to another.
             </DashboardModalDescription>
+            {selectionIsAutoSynced && (
+              <DashboardModalDescription>
+                An auto-synced asset stops following the source workspace, which
+                can import it again at its next sync.
+              </DashboardModalDescription>
+            )}
           </AlertDialogHeader>
           <AlertDialogBody {...bodyProps} flex='1' minH={0} overflowY='auto'>
             <VStack align='stretch' spacing={4} minH='100%'>
@@ -2170,16 +2308,13 @@ export default function Workspaces({ session, onLogout, onAccountClick }) {
                     setCurrentWorkspace(next);
                     if (next) {
                       selectWorkspace(next.id, { replace: true });
-                      const res = await workspaceAPI.listMembers(
-                        next.id,
-                        100,
-                        0
-                      );
-                      setMembers(res?.items || []);
-                      await reloadInvitations(next.id);
+                      await reloadMembers(next.id, 0);
+                      await reloadInvitations(next.id, 0);
                     } else {
                       setMembers([]);
                       setPendingInvitations([]);
+                      setMembersHasMore(false);
+                      setInvitationsHasMore(false);
                     }
                     try {
                       window.dispatchEvent(

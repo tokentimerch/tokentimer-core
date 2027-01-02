@@ -9,6 +9,17 @@ const { attachJobPendingReasons } = require("../../apps/api/services/certops/job
 const { attachUserDisplayNames } = require("../../apps/api/services/certops/userDisplayNames");
 const viewerVisibility = require("../../apps/api/services/certops/viewerVisibility");
 
+it("lets a manager cancel an approved renewal that no agent has taken", () => {
+  const job = {
+    status: "pending", operation: "renew", mode: "real", source: "automation", executorKind: "agent",
+    approvedAt: new Date(), attemptCount: 0,
+  };
+  assert.equal(canCancelCertOpsJob(job), true);
+  assert.equal(canCancelCertOpsJob({ ...job, attemptCount: 1 }), false);
+  assert.equal(canCancelCertOpsJob({ ...job, operation: "deploy" }), false);
+  assert.equal(canCancelCertOpsJob({ ...job, payload: { publication: {} } }), false);
+});
+
 it("keeps job-detail cancellation unavailable for managed enrollment and distribution workflows", async () => {
   const job = {
     id: "70cf03d0-29ba-4a98-9e2b-c71d1852aa74",

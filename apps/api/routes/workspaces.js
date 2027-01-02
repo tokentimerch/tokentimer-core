@@ -1045,7 +1045,7 @@ router.get(
        FROM workspace_memberships wm
        JOIN users u ON u.id = wm.user_id
        WHERE wm.workspace_id = $1
-       ORDER BY wm.created_at ASC
+       ORDER BY wm.created_at ASC, wm.user_id ASC
        LIMIT $2 OFFSET $3`,
         [req.workspace.id, limit, offset],
       );
@@ -1086,7 +1086,7 @@ router.get(
            LEFT JOIN users u ON u.id = wi.invited_by
           WHERE wi.workspace_id = $1
             AND wi.accepted_at IS NULL
-          ORDER BY wi.created_at DESC
+          ORDER BY wi.created_at DESC, wi.id DESC
           LIMIT $2 OFFSET $3`,
         [req.workspace.id, limit, offset],
       );
