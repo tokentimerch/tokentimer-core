@@ -3,7 +3,13 @@
 const crypto = require("node:crypto");
 const { pool } = require("../../db/database");
 const { SOLO_CONFIRMATION } = require("./jobApprovalAuthority");
-const { HTTP01_CHALLENGE, findHttp01Problem, usesHttp01 } = require("./acmeChallenge");
+const {
+  CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
+  HTTP01_CHALLENGE,
+  cannotServeHttp01,
+  findHttp01Problem,
+  usesHttp01,
+} = require("./acmeChallenge");
 const {
   assertNoUnredactedGenericSecretMaterial,
   containsPrivateKeyMaterial,
@@ -1547,6 +1553,10 @@ async function resolveManagedCertificateJobDefaults({
               SELECT status FROM certops_agents
                WHERE workspace_id = mc.workspace_id AND id = mc.deployed_agent_id
             ) END AS deployment_agent_status,
+            CASE WHEN $3::boolean THEN (
+              SELECT platform FROM certops_agents
+               WHERE workspace_id = mc.workspace_id AND id = mc.deployed_agent_id
+            ) END AS deployment_agent_platform,
             mc.deployed_agent_id,
             mc.public_metadata->'controllerObservation'->>'agentId'
               AS discovery_agent_id,
@@ -1629,6 +1639,12 @@ async function resolveManagedCertificateJobDefaults({
       );
       error.agentRetired = true;
       throw error;
+    }
+    if (source !== "automation" && cannotServeHttp01(row.deployment_agent_platform)) {
+      throw serviceError(
+        "HTTP-01 needs a Linux agent, and the agent that installed this certificate does not run on Linux. Use DNS-01 for this certificate.",
+        CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
+      );
     }
     return { autoAssignedAgentId: row.deployed_agent_id || null };
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 
 import {
@@ -30,12 +30,14 @@ const PAGE_ONE = Array.from({ length: 50 }, (_, i) => ({
 const RANK_51 = { id: 'p-51', name: 'Rank 51', role: 'admin' };
 
 function Probe() {
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, selectWorkspace, linkRefused } = useWorkspace();
   const location = useLocation();
   return (
     <div>
       <span data-testid='ws'>{workspaceId || ''}</span>
       <span data-testid='search'>{location.search}</span>
+      <span data-testid='refused'>{String(linkRefused)}</span>
+      <button onClick={() => selectWorkspace('p-3')}>Choose</button>
     </div>
   );
 }
@@ -111,6 +113,35 @@ describe('WorkspaceProvider with more workspaces than one page', () => {
     await waitFor(() =>
       expect(screen.getByTestId('ws').textContent).toBe('p-1')
     );
+  });
+
+  it('reports a refused link until the user chooses a workspace', async () => {
+    apiGetMock.mockRejectedValue(httpError(403));
+    renderAt('/automation-tokens?workspace=p-51');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('refused').textContent).toBe('true')
+    );
+    expect(screen.getByTestId('ws').textContent).toBe('p-1');
+    fireEvent.click(screen.getByText('Choose'));
+    await waitFor(() =>
+      expect(screen.getByTestId('refused').textContent).toBe('false')
+    );
+    expect(screen.getByTestId('ws').textContent).toBe('p-3');
+  });
+
+  it.each([
+    ['a link that opens', '/dashboard?workspace=p-51', { data: RANK_51 }],
+    ['no link', '/dashboard', { data: RANK_51 }],
+  ])('reports no refusal for %s', async (_case, path, answer) => {
+    apiGetMock.mockResolvedValue(answer);
+    renderAt(path);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('search').textContent).toContain('workspace=p-')
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(screen.getByTestId('refused').textContent).toBe('false');
   });
 
   it('falls back when the rank 51 workspace is frozen', async () => {

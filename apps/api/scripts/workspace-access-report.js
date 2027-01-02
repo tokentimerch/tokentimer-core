@@ -74,12 +74,13 @@ async function detectSchema(client) {
   };
 }
 
-// An unverified creator still counts as an active admin for recovery, so a
-// replacement is refused until that person verifies the email address.
+// A creator without a membership still counts as an admin for recovery. An
+// unverified one blocks a replacement until that person verifies the email
+// address. A creator with another role does not block it.
 function resolutionForWorkspaceWithoutAdmin({ creator_state: state, creator_role: role }) {
-  if (state === "unverified") return "verify_creator";
-  if (state !== "active") return "choose_admin";
-  return role === null ? "add_creator_membership" : "review_creator_role";
+  if (state !== "active" && state !== "unverified") return "choose_admin";
+  if (role !== null) return "review_creator_role";
+  return state === "unverified" ? "verify_creator" : "add_creator_membership";
 }
 
 async function findWorkspacesWithoutAdmin(client) {

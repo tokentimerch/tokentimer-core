@@ -3,8 +3,8 @@
 /**
  * The workspace access report suggests how to name a new owner. The suggestion
  * must match what recover-workspace-admin accepts: a replacement is refused
- * while the creator is unverified, and a deleted or missing creator does not
- * block it.
+ * while an unverified creator keeps implicit owner access. A deleted or missing
+ * creator, or a creator with another role, does not block it.
  */
 
 const { describe, it } = require("node:test");
@@ -21,6 +21,16 @@ describe("workspace access report suggestions for a workspace without an admin",
       resolutionForWorkspaceWithoutAdmin({ creator_state: "unverified", creator_role: null }),
       "verify_creator",
     );
+  });
+
+  it("asks to review the role when an unverified creator has one", () => {
+    for (const creator_role of ["viewer", "workspace_manager"]) {
+      assert.equal(
+        resolutionForWorkspaceWithoutAdmin({ creator_state: "unverified", creator_role }),
+        "review_creator_role",
+        creator_role,
+      );
+    }
   });
 
   it("lets an operator choose a new owner when the creator is deleted or missing", () => {

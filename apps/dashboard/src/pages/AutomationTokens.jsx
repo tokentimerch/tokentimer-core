@@ -33,7 +33,7 @@ const SCOPES = [
 ];
 const DEFAULT_SCOPES = ['scan', 'import'];
 
-function WorkspaceTokens({ workspaceId }) {
+function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
   const { border, muted } = useDashboardTheme();
   const path = `/api/v1/workspaces/${workspaceId}/automation-tokens`;
   const [workspace, setWorkspace] = useState(null);
@@ -216,6 +216,27 @@ function WorkspaceTokens({ workspaceId }) {
                   </DashboardActionButton>
                   <Text role='status'>{copyStatus}</Text>
                 </HStack>
+              </VStack>
+            ) : linkRefused ? (
+              <VStack align='stretch' spacing={3}>
+                <DashboardPanelHeader
+                  title='Check the workspace'
+                  description={
+                    <>
+                      You cannot open the workspace in this link. You are now in{' '}
+                      <strong>{workspace.name}</strong>. Continue here, or
+                      choose another workspace at the top of the page.
+                    </>
+                  }
+                  mb={0}
+                />
+                <DashboardActionButton
+                  alignSelf='start'
+                  variant='outline'
+                  onClick={onContinue}
+                >
+                  Continue in {workspace.name}
+                </DashboardActionButton>
               </VStack>
             ) : (
               <VStack as='form' align='stretch' spacing={4} onSubmit={create}>
@@ -434,7 +455,7 @@ export default function AutomationTokens({
   onLogout,
   onAccountClick,
 }) {
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, selectWorkspace, linkRefused } = useWorkspace();
   return (
     <DashboardPageLayout
       session={session}
@@ -444,7 +465,12 @@ export default function AutomationTokens({
       variant='wide'
     >
       {workspaceId && (
-        <WorkspaceTokens key={workspaceId} workspaceId={workspaceId} />
+        <WorkspaceTokens
+          key={workspaceId}
+          workspaceId={workspaceId}
+          linkRefused={linkRefused}
+          onContinue={() => selectWorkspace(workspaceId, { replace: true })}
+        />
       )}
       {!workspaceId && (
         <DashboardPanel>

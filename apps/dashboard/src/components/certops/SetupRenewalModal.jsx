@@ -41,6 +41,7 @@ import {
   WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
+  isWindowsForHttp01,
   lacksWebroot,
   validationFromProfile,
   validationPayload,
@@ -156,7 +157,7 @@ export default function SetupRenewalModal({
   const [createdJob, setCreatedJob] = useState(null);
   const createdJobId = createdJob?.id;
   const awaitingApproval = createdJob?.status === 'pending_approval';
-  const [webrootMissing, setWebrootMissing] = useState(false);
+  const [http01Agent, setHttp01Agent] = useState(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -311,21 +312,23 @@ export default function SetupRenewalModal({
       ? certificate?.deployedAgentId
       : null;
   useEffect(() => {
-    setWebrootMissing(false);
+    setHttp01Agent(null);
     if (!workspaceId || !http01AgentId) return undefined;
     let cancelled = false;
     listAgents(workspaceId)
       .then(data => {
         if (cancelled) return;
-        const agent = data?.items?.find(item => item.id === http01AgentId);
-        setWebrootMissing(lacksWebroot(agent));
+        setHttp01Agent(
+          data?.items?.find(item => item.id === http01AgentId) || null
+        );
       })
-      // Only the warning is lost: the API still holds the job for this agent.
+      // Only the advice is lost: the API refuses an agent that cannot do this.
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [workspaceId, http01AgentId]);
+  const windowsConflict = isWindowsForHttp01(http01Agent);
 
   const canSubmit =
     Boolean(workspaceId) &&
@@ -337,7 +340,8 @@ export default function SetupRenewalModal({
     Boolean(resolvedFields.commandRef) &&
     Boolean(resolvedFields.caEndpoint) &&
     isValidationComplete(resolvedValidation) &&
-    !wildcardConflict;
+    !wildcardConflict &&
+    !windowsConflict;
 
   const handleConfirm = async () => {
     if (!canSubmit) return;
@@ -725,7 +729,18 @@ export default function SetupRenewalModal({
                 </>
               )}
 
-              {webrootMissing && !wildcardConflict ? (
+              {windowsConflict ? (
+                <Alert status='error' variant='subtle' borderRadius='md'>
+                  <AlertIcon boxSize={4} />
+                  <AlertDescription fontSize='sm'>
+                    HTTP-01 needs a Linux agent. The agent that installed this
+                    certificate runs on Windows.{' '}
+                    {usingPreset
+                      ? 'Pick a DNS-01 profile, or enter DNS-01 details manually.'
+                      : 'Select DNS-01 above.'}
+                  </AlertDescription>
+                </Alert>
+              ) : lacksWebroot(http01Agent) && !wildcardConflict ? (
                 <Alert status='warning' variant='subtle' borderRadius='md'>
                   <AlertIcon boxSize={4} />
                   <AlertDescription fontSize='sm'>

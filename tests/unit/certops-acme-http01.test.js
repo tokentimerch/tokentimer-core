@@ -159,6 +159,16 @@ describe("HTTP-01 job requests", () => {
     await assert.rejects(createJob(retired, "renew", payload), { message: /replacement host/, agentRetired: true });
     assert.equal(retired.inserted.length, 0);
 
+    const windows = database({ ...owned, deployment_agent_platform: "win32" });
+    const refused = { code: "CERTOPS_HTTP01_PLATFORM_UNSUPPORTED", message: /Use DNS-01/ };
+    await assert.rejects(createJob(windows, "renew", payload), refused);
+    await assert.rejects(routing({ ...owned, deployment_agent_platform: "win32" }, payload), refused);
+    assert.equal(windows.inserted.length, 0);
+    for (const deployment_agent_platform of ["linux", null]) {
+      const allowed = database({ ...owned, deployment_agent_platform });
+      await assert.rejects(createJob(allowed, "renew", payload), /job inserted/);
+    }
+
     const orphan = database({ ...owned, deployed_agent_id: null });
     await assert.rejects(createJob(orphan, "renew", payload), { code: "CERTOPS_CERTIFICATE_NOT_AGENT_DEPLOYABLE" });
     assert.equal(orphan.inserted.length, 0);

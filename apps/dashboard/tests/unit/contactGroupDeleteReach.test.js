@@ -69,4 +69,37 @@ describe('describeGroupDelete for alert kinds that never use WhatsApp', () => {
       '"Network" becomes the default. Assets, websites and agents that relied on this group will alert nobody: "Network" has no usable recipient.'
     );
   });
+
+  describe('while email alerts are off', () => {
+    const describeOff = (defaultId, groups) =>
+      describeGroupDelete({
+        groupId: 'g1',
+        groups: [platform, ...groups],
+        defaultId,
+        webhookNames: ['noc'],
+        emailEnabled: false,
+      }).effect;
+    const ops = { id: 'g5', name: 'Ops', email_contact_ids: ['c2'] };
+    const opsPhone = { ...ops, whatsapp_contact_ids: ['c3'] };
+    const OFF =
+      'email alerts are off for this workspace, and "Ops" has no webhook.';
+
+    it('warns that an email-only group alerts nobody', () => {
+      expect(describeOff('g1', [ops])).toBe(
+        `"Ops" becomes the default. Assets, websites and agents that relied on this group will alert nobody: ${OFF}`
+      );
+      expect(describeOff('g5', [ops])).toBe(
+        `Assets, websites and agents that use only this group will alert nobody: ${OFF}`
+      );
+    });
+
+    it('still counts WhatsApp for assets and webhooks for every alert', () => {
+      expect(describeOff('g1', [opsPhone])).toBe(
+        `"Ops" becomes the default. Assets and websites that relied on this group will alert "Ops". Agents and failed renewals will alert nobody: ${OFF}`
+      );
+      expect(describeOff('g1', [network])).toBe(
+        '"Network" becomes the default. Assets, websites and agents that relied on this group will alert "Network".'
+      );
+    });
+  });
 });

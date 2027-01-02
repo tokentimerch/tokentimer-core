@@ -30,12 +30,15 @@
 const crypto = require("crypto");
 
 const { createCertificateJob } = require("./jobs");
-const { usesHttp01 } = require("./acmeChallenge");
+const {
+  CERTOPS_HTTP01_PLATFORM_UNSUPPORTED,
+  cannotServeHttp01,
+  usesHttp01,
+} = require("./acmeChallenge");
 const { assertNoPrivateKeyMaterial } = require("../../utils/secretMaterial");
 
 const CERTOPS_JOB_INVALID = "CERTOPS_JOB_INVALID";
 const CERTOPS_CERTIFICATE_PATH_IN_USE = "CERTOPS_CERTIFICATE_PATH_IN_USE";
-const CERTOPS_HTTP01_PLATFORM_UNSUPPORTED = "CERTOPS_HTTP01_PLATFORM_UNSUPPORTED";
 // Job outcomes that leave nothing behind. orphaned_unknown_effect is excluded
 // on purpose: the agent may have placed a certificate we cannot account for.
 const ABANDONED_JOB_STATUS_SQL =
@@ -95,7 +98,7 @@ async function refuseHttp01OnNonLinuxAgent(client, { workspaceId, agentId, paylo
     `SELECT platform FROM certops_agents WHERE workspace_id = $1 AND id = $2::uuid`,
     [workspaceId, agentId],
   );
-  if (typeof agent?.platform !== "string" || agent.platform === "" || agent.platform === "linux") return;
+  if (!cannotServeHttp01(agent?.platform)) return;
   const error = new Error(
     "HTTP-01 needs a Linux agent. Choose a Linux agent, or use DNS-01 for this certificate.",
   );

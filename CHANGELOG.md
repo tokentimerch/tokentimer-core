@@ -40,7 +40,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **ACME certificates in the Windows certificate store** no longer show **Renewal path unavailable** while their agent can renew them.
 - **Jobs and approvals** name the certificate and the agent, and say what happens after **Approve** or **Reject**. The jobs API returns the name in `subjectName`.
 - **Expired certificates** with automatic renewal show **Renewal overdue** in red. Before, a green badge promised a renewal on a past date.
-- **Deploy an agent** confirms only the agent that used the token you just created. Before, another agent registering at the same time could be shown as connected. The token settings lock once the token exists.
+- **Deploy an agent** confirms only the agent that used the token you just created. Before, another agent registering at the same time could be shown as connected. It now says when that agent has stopped reporting or is retired. The token settings lock once the token exists.
 - **More than 50 workspaces.** Direct links, the last workspace used and manager pages work for every workspace you can open.
 - **Webhooks** stay listed when their deletion fails.
 - **Asset deletion dialogs** show the exact expiry date in every time zone. The inventory shows that it is loading instead of **No assets yet**.

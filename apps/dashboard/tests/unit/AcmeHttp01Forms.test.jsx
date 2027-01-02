@@ -348,6 +348,44 @@ describe('renewal setup', () => {
     expect(confirm()).toBeEnabled();
   });
 
+  it.each([
+    ['a copied profile', true, /Pick a DNS-01 profile/],
+    ['manual entry', false, /Select DNS-01 above/],
+  ])(
+    'blocks HTTP-01 from %s when the agent runs on Windows',
+    async (_source, preset, advice) => {
+      mocks.listRenewalProfiles.mockResolvedValue({
+        items: preset ? [profile] : [],
+      });
+      mocks.listAgents.mockResolvedValue({
+        items: [
+          {
+            id: 'win-agent',
+            platform: 'win32',
+            declaredCapabilities: ['acme-http01-webroot-v1'],
+          },
+        ],
+      });
+      setUp({ deployedAgentId: 'win-agent' });
+      if (!preset) {
+        await screen.findByLabelText(/^ACME command profile/);
+        fill(/^ACME command profile/, 'certbot-csr');
+        fill(/^CA endpoint/, CA);
+        fill(/^Domain validation/, 'http-01');
+        fill(/^Webroot name/, 'site');
+      }
+      const message = await screen.findByText(/runs on Windows/);
+      expect(message).toHaveTextContent(advice);
+      expect(confirm()).toBeDisabled();
+      if (preset) return;
+      fill(/^Domain validation/, 'dns-01');
+      fill(/^DNS provider/, 'cloudflare');
+      fill(/^DNS zone/, 'example.com');
+      await waitFor(() => expect(confirm()).toBeEnabled());
+      expect(screen.queryByText(/runs on Windows/)).toBeNull();
+    }
+  );
+
   it('explains which agent must serve the webroot when setup is refused', async () => {
     const error = 'Check the recorded deployment agent for this webroot.';
     mocks.listRenewalProfiles.mockResolvedValue({ items: [profile] });

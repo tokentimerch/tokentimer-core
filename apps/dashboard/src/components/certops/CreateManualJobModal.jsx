@@ -46,6 +46,7 @@ import {
   WEBROOT_NOT_DECLARED,
   hasWildcardConflict,
   isValidationComplete,
+  isWindowsForHttp01,
   lacksWebroot,
   validationPayload,
 } from './acmeChallenge.js';
@@ -283,12 +284,8 @@ function agentSelectLabel(agent) {
   return `${primary}${idSuffix}${offlineSuffix}`;
 }
 
-// HTTP-01 is served from a Linux webroot, so a Windows agent cannot take it.
 const HTTP01_NEEDS_LINUX =
   'HTTP-01 needs a Linux agent. This agent runs on Windows, so it cannot take this job.';
-function isWindowsForHttp01(agent) {
-  return agent?.platform === 'win32';
-}
 
 /**
  * True when `agent` didn't declare `operation` on its last successful

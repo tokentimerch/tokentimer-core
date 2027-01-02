@@ -149,6 +149,30 @@ function createErrorMessage(err) {
   );
 }
 
+/** What to say about the agent that used the token, from its current state. */
+function describeRegistration(agent) {
+  const name = agent?.name || agent?.hostname || agent?.agentId;
+  if (agent?.livenessState === 'live') {
+    return {
+      status: 'success',
+      title: 'Agent registered',
+      text: `${name} is now connected. Manage it in the agent fleet table.`,
+    };
+  }
+  if (agent?.livenessState === 'retired' || agent?.status === 'retired') {
+    return {
+      status: 'warning',
+      title: 'Agent registered, then retired',
+      text: `${name} used this token, but it is retired and takes no jobs. To use this server, deploy another agent.`,
+    };
+  }
+  return {
+    status: 'warning',
+    title: 'Agent registered, not connected',
+    text: `${name} used this token, but it has stopped reporting. Check that its service is running on the server, then check its state in the agent fleet table.`,
+  };
+}
+
 /**
  * Guided "Deploy an agent" flow, as a modal launched from a button on the
  * Agents tab (U4). The bootstrap-token list and its revoke dialog stay
@@ -402,6 +426,21 @@ export default function DeployAgentModal({
 
   if (!canManage) return null;
 
+  // Before the token exists, and again next to the command that would fail.
+  const plainHttpWarning = plainHttpApiUrl ? (
+    <Alert status='warning' variant='subtle' borderRadius='md'>
+      <AlertIcon />
+      <Text fontSize='sm'>
+        Agents need an HTTPS address they can reach from their host. This
+        address is plain http, so the install command fails.{' '}
+        {loopbackApiUrl
+          ? 'For an agent on this same machine only, add --allow-insecure-local-http to the install command to test.'
+          : `Give TokenTimer an HTTPS address before you ${plaintextToken ? 'run it' : 'create the token'}.`}
+      </Text>
+    </Alert>
+  ) : null;
+  const registration = describeRegistration(registeredAgent);
+
   return (
     <Modal
       isOpen={isOpen}
@@ -508,19 +547,7 @@ export default function DeployAgentModal({
                   </FormHelperText>
                 </FormControl>
 
-                {plainHttpApiUrl && !plaintextToken ? (
-                  <Alert status='warning' variant='subtle' borderRadius='md'>
-                    <AlertIcon />
-                    <Text fontSize='sm'>
-                      Agents need an HTTPS address they can reach from their
-                      host. This address is plain http, so the install command
-                      fails.{' '}
-                      {loopbackApiUrl
-                        ? 'For an agent on this same machine only, add --allow-insecure-local-http to the install command to test.'
-                        : 'Give TokenTimer an HTTPS address before you create the token.'}
-                    </Text>
-                  </Alert>
-                ) : null}
+                {!plaintextToken ? plainHttpWarning : null}
                 {!plaintextToken ? (
                   <Button
                     {...primaryButtonProps}
@@ -660,6 +687,7 @@ export default function DeployAgentModal({
                       After the checks and dry run pass, run the installation
                       command.
                     </Text>
+                    {plaintextToken ? plainHttpWarning : null}
                     <CopyBlock label='Install command' text={installCommand} />
                   </>
                 ) : (
@@ -679,6 +707,7 @@ export default function DeployAgentModal({
                       <Code fontSize='xs'>--dry-run</Code> first to see what it
                       will change.
                     </Text>
+                    {plaintextToken ? plainHttpWarning : null}
                     <CopyableCodeBlock
                       code={installCommand}
                       label='Install command'
@@ -774,18 +803,17 @@ export default function DeployAgentModal({
             ) : null}
 
             {waitState === 'registered' && registeredAgent ? (
-              <Alert status='success' borderRadius='md' variant='left-accent'>
+              <Alert
+                status={registration.status}
+                borderRadius='md'
+                variant='left-accent'
+              >
                 <AlertIcon />
                 <VStack align='stretch' spacing={2} flex='1'>
                   <Text fontSize='sm' fontWeight='semibold'>
-                    Agent registered
+                    {registration.title}
                   </Text>
-                  <Text fontSize='sm'>
-                    {registeredAgent.name ||
-                      registeredAgent.hostname ||
-                      registeredAgent.agentId}{' '}
-                    is now connected. Manage it in the agent fleet table.
-                  </Text>
+                  <Text fontSize='sm'>{registration.text}</Text>
                   <Button
                     size='xs'
                     variant='outline'

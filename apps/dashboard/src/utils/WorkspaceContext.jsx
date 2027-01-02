@@ -83,6 +83,9 @@ export function WorkspaceProvider({ children, accountId = null }) {
   const [workspaceId, setWorkspaceId] = useState(() => {
     return searchParams.get('workspace') || null;
   });
+  // True after a link named a workspace the user cannot open and another one
+  // was selected in its place. Choosing a workspace clears it.
+  const [linkRefused, setLinkRefused] = useState(false);
 
   const selectWorkspace = useCallback(
     (id, { replace = false } = {}) => {
@@ -110,6 +113,7 @@ export function WorkspaceProvider({ children, accountId = null }) {
         '';
       navigate(`${path}?${params.toString()}${hash}`, { replace });
       setWorkspaceId(id);
+      setLinkRefused(false);
       writeLastWorkspaceId(accountId, id);
     },
     [navigate, accountId]
@@ -194,12 +198,14 @@ export function WorkspaceProvider({ children, accountId = null }) {
         return;
       }
 
+      const linked = searchParamsRef.current.get('workspace');
       const requested = await pickRequestedWorkspace(
-        [searchParamsRef.current.get('workspace'), lastWorkspaceId],
+        [linked, lastWorkspaceId],
         items
       );
       if (cancelled || selectionEpochRef.current !== epochAtStart) return;
       applyChosen(requested ?? pickAccessibleWorkspace({ workspaces: items }));
+      setLinkRefused(Boolean(linked) && !idsEqual(linked, requested));
     }
 
     restoreAccessibleWorkspace();
@@ -209,8 +215,8 @@ export function WorkspaceProvider({ children, accountId = null }) {
   }, [accountId, location.pathname]);
 
   const value = useMemo(
-    () => ({ workspaceId, selectWorkspace }),
-    [workspaceId, selectWorkspace]
+    () => ({ workspaceId, selectWorkspace, linkRefused }),
+    [workspaceId, selectWorkspace, linkRefused]
   );
 
   return (

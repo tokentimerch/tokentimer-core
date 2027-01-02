@@ -52,6 +52,31 @@ describe('workspace automation token creation', () => {
     expect(panel).not.toBeInTheDocument();
   });
 
+  it('asks to confirm the workspace after a link to a refused one', async () => {
+    const selectWorkspace = vi.fn();
+    useWorkspace.mockReturnValue({
+      workspaceId: 'operations',
+      selectWorkspace,
+      linkRefused: true,
+    });
+    const view = render(page());
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Continue in Operations' })
+    );
+    expect(
+      screen.getByText(/You cannot open the workspace in this link/)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create token' })).toBeNull();
+    expect(selectWorkspace).toHaveBeenCalledWith('operations', {
+      replace: true,
+    });
+    useWorkspace.mockReturnValue({ workspaceId: 'operations' });
+    view.rerender(page());
+    expect(
+      screen.getByRole('button', { name: 'Create token' })
+    ).toBeInTheDocument();
+  });
+
   it('ties cleanup to import in the creation form', async () => {
     render(page());
     const cleanup = await screen.findByRole('checkbox', {

@@ -3989,6 +3989,7 @@ export default function AlertPreferences({
                               groups: contactGroups,
                               defaultId: defaultContactGroupId,
                               webhookNames: webhookUrls.map(w => w?.name),
+                              emailEnabled,
                             })
                           );
                           setDeleteDialogOpen(true);

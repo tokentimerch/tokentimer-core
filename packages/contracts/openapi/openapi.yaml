@@ -9054,7 +9054,8 @@ paths:
         The payload selects the domain validation. DNS-01 needs dnsZone and
         dnsProvider. HTTP-01 needs challengeType "http-01" and webrootRef, and
         runs on the agent that recorded the deployment path. HTTP-01 is refused
-        for a certificate whose recorded names include a wildcard.
+        for a certificate whose recorded names include a wildcard, and when that
+        agent does not run on Linux.
       parameters:
         - $ref: "#/components/parameters/workspaceIdParam"
         - in: path

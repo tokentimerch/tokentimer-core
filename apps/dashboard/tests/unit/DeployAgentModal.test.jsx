@@ -319,12 +319,14 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-existing',
           name: 'old-agent',
           status: 'active',
+          livenessState: 'live',
         },
         {
           id: 'row-new',
           agentId: 'agent-new',
           name: 'dc1-edge',
           status: 'active',
+          livenessState: 'live',
         },
       ])
     );
@@ -341,6 +343,54 @@ describe('DeployAgentModal', () => {
     expect(screen.queryByText(/old-agent/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      'stale',
+      'offline',
+      'Agent registered, not connected',
+      /stopped reporting/,
+    ],
+    ['retired', 'retired', 'Agent registered, then retired', /takes no jobs/],
+  ])(
+    'does not call a %s agent connected',
+    async (livenessState, status, title, text) => {
+      useCertOpsCanManageMock.mockReturnValue(true);
+      createBootstrapTokenMock.mockResolvedValue({
+        token: { id: 'bt-1', name: 'dc1-edge' },
+        plaintextToken: 'ttboot_secret_value',
+      });
+      listBootstrapTokensMock.mockResolvedValue(
+        bootstrapTokenListResponse([
+          { id: 'bt-1', status: 'used', usedByAgentId: 'row-new' },
+        ])
+      );
+      listAgentsMock.mockResolvedValue(
+        agentListResponse([
+          { id: 'row-new', name: 'dc1-edge', status, livenessState },
+        ])
+      );
+      renderModal();
+
+      // The address is plain http, so the advice stays next to the command.
+      await createTokenAndAcknowledge();
+      const warning = screen.getByText(/Agents need an HTTPS address/);
+      expect(
+        warning.compareDocumentPosition(
+          screen.getByText(/The installer asks for the token/)
+        ) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'I pasted the token, start watching',
+        })
+      );
+
+      expect(await screen.findByText(title)).toBeInTheDocument();
+      expect(screen.getByText(text)).toHaveTextContent('dc1-edge');
+      expect(screen.queryByText(/is now connected/)).toBeNull();
+    }
+  );
+
   it('does not confirm another agent that registers while the token is unused', async () => {
     useCertOpsCanManageMock.mockReturnValue(true);
     createBootstrapTokenMock.mockResolvedValue({
@@ -350,7 +400,12 @@ describe('DeployAgentModal', () => {
     // Our token is still unused; a parallel installation used its own token.
     listBootstrapTokensMock.mockResolvedValue(
       bootstrapTokenListResponse([
-        { id: 'bt-1', status: 'active', usedByAgentId: null },
+        {
+          id: 'bt-1',
+          status: 'active',
+          livenessState: 'live',
+          usedByAgentId: null,
+        },
         { id: 'bt-2', status: 'used', usedByAgentId: 'row-other' },
       ])
     );
@@ -440,9 +495,7 @@ describe('DeployAgentModal', () => {
     expect(screen.getByLabelText(/^Name/)).toBeDisabled();
     expect(screen.getByLabelText(/^Expires/)).toBeDisabled();
     expect(
-      screen.getByText(
-        /This one stays valid until it expires or you revoke it/
-      )
+      screen.getByText(/This one stays valid until it expires or you revoke it/)
     ).toBeInTheDocument();
 
     fireEvent.click(
@@ -472,6 +525,7 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-1',
           name: 'dc1-edge',
           status: 'active',
+          livenessState: 'live',
         },
       ])
     );
@@ -506,6 +560,7 @@ describe('DeployAgentModal', () => {
           agentId: 'agent-1',
           name: 'dc1-edge',
           status: 'active',
+          livenessState: 'live',
         },
       ])
     );
@@ -947,6 +1002,7 @@ describe('DeployAgentModal', () => {
             agentId: 'agent-late',
             name: 'dc1-edge',
             status: 'active',
+            livenessState: 'live',
           },
         ])
       );
@@ -974,6 +1030,7 @@ describe('DeployAgentModal', () => {
             agentId: 'agent-1',
             name: 'dc1-edge',
             status: 'active',
+            livenessState: 'live',
           },
         ])
       );
