@@ -24,6 +24,29 @@ import {
 
 const WorkspaceContext = createContext(null);
 
+const SUBSTITUTE_KEY = 'tt_unconfirmed_workspace';
+
+// Kept per tab so that a reload still asks the user to confirm the workspace.
+function readSubstitute() {
+  try {
+    return JSON.parse(sessionStorage.getItem(SUBSTITUTE_KEY));
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeSubstitute(substitute) {
+  try {
+    if (substitute) {
+      sessionStorage.setItem(SUBSTITUTE_KEY, JSON.stringify(substitute));
+    } else {
+      sessionStorage.removeItem(SUBSTITUTE_KEY);
+    }
+  } catch (_) {
+    // The in-memory value still applies when storage is unavailable.
+  }
+}
+
 const PUBLIC_WORKSPACE_PATHS = new Set([
   '/login',
   '/register',
@@ -83,12 +106,16 @@ export function WorkspaceProvider({ children, accountId = null }) {
   const [workspaceId, setWorkspaceId] = useState(() => {
     return searchParams.get('workspace') || null;
   });
-  // True after a link named a workspace the user cannot open and another one
-  // was selected in its place. Choosing a workspace clears it.
-  const [linkRefused, setLinkRefused] = useState(false);
+  // The workspace selected in place of one that a link named and the user cannot
+  // open. It stays unconfirmed until the user continues in it or opens another.
+  const [substitute, setSubstitute] = useState(readSubstitute);
+  useEffect(() => writeSubstitute(substitute), [substitute]);
+  const linkRefused =
+    idsEqual(substitute?.workspaceId, workspaceId) &&
+    (substitute.accountId == null || idsEqual(substitute.accountId, accountId));
 
   const selectWorkspace = useCallback(
-    (id, { replace = false } = {}) => {
+    (id, { replace = false, confirm = false } = {}) => {
       if (id == null || id === '') return;
       pendingIdRef.current = String(id);
       selectionEpochRef.current += 1;
@@ -113,7 +140,12 @@ export function WorkspaceProvider({ children, accountId = null }) {
         '';
       navigate(`${path}?${params.toString()}${hash}`, { replace });
       setWorkspaceId(id);
-      setLinkRefused(false);
+      // Automatic selections repeat the current workspace: they confirm nothing.
+      setSubstitute(previousSubstitute =>
+        !confirm && idsEqual(previousSubstitute?.workspaceId, id)
+          ? previousSubstitute
+          : null
+      );
       writeLastWorkspaceId(accountId, id);
     },
     [navigate, accountId]
@@ -204,8 +236,17 @@ export function WorkspaceProvider({ children, accountId = null }) {
         items
       );
       if (cancelled || selectionEpochRef.current !== epochAtStart) return;
-      applyChosen(requested ?? pickAccessibleWorkspace({ workspaces: items }));
-      setLinkRefused(Boolean(linked) && !idsEqual(linked, requested));
+      const chosen =
+        requested ?? pickAccessibleWorkspace({ workspaces: items });
+      applyChosen(chosen);
+      if (!linked) return;
+      if (!idsEqual(linked, requested)) {
+        setSubstitute({ accountId, workspaceId: chosen });
+      } else {
+        setSubstitute(current =>
+          idsEqual(current?.workspaceId, linked) ? current : null
+        );
+      }
     }
 
     restoreAccessibleWorkspace();

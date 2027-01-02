@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 
 import {
   WorkspaceProvider,
@@ -32,20 +32,30 @@ const RANK_51 = { id: 'p-51', name: 'Rank 51', role: 'admin' };
 function Probe() {
   const { workspaceId, selectWorkspace, linkRefused } = useWorkspace();
   const location = useLocation();
+  const navigate = useNavigate();
   return (
     <div>
       <span data-testid='ws'>{workspaceId || ''}</span>
       <span data-testid='search'>{location.search}</span>
       <span data-testid='refused'>{String(linkRefused)}</span>
       <button onClick={() => selectWorkspace('p-3')}>Choose</button>
+      <button
+        onClick={() =>
+          selectWorkspace(workspaceId, { replace: true, confirm: true })
+        }
+      >
+        Continue
+      </button>
+      <button onClick={() => navigate('/audit')}>Leave</button>
+      <button onClick={() => navigate('/automation-tokens')}>Return</button>
     </div>
   );
 }
 
-function renderAt(path) {
+function renderAt(path, accountId = 'user-a') {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <WorkspaceProvider accountId='user-a'>
+      <WorkspaceProvider accountId={accountId}>
         <Probe />
       </WorkspaceProvider>
     </MemoryRouter>
@@ -61,6 +71,7 @@ function httpError(status) {
 describe('WorkspaceProvider with more workspaces than one page', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     workspaceListMock.mockReset();
     apiGetMock.mockReset();
     workspaceListMock.mockResolvedValue({ items: PAGE_ONE });
@@ -128,6 +139,84 @@ describe('WorkspaceProvider with more workspaces than one page', () => {
       expect(screen.getByTestId('refused').textContent).toBe('false')
     );
     expect(screen.getByTestId('ws').textContent).toBe('p-3');
+  });
+
+  async function openRefusedLink() {
+    apiGetMock.mockRejectedValue(httpError(403));
+    const view = renderAt('/automation-tokens?workspace=p-51');
+    await waitFor(() =>
+      expect(screen.getByTestId('refused').textContent).toBe('true')
+    );
+    return view;
+  }
+
+  async function settle() {
+    await waitFor(() => expect(workspaceListMock).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  it('still reports the refused link from the first render after a reload', async () => {
+    (await openRefusedLink()).unmount();
+    workspaceListMock.mockClear();
+    renderAt('/automation-tokens?workspace=p-1');
+
+    expect(screen.getByTestId('refused').textContent).toBe('true');
+    await settle();
+    expect(screen.getByTestId('refused').textContent).toBe('true');
+  });
+
+  it('still reports it when the page opens again without a workspace', async () => {
+    (await openRefusedLink()).unmount();
+    renderAt('/automation-tokens');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('search').textContent).toBe('?workspace=p-1')
+    );
+    await settle();
+    expect(screen.getByTestId('refused').textContent).toBe('true');
+  });
+
+  it('still reports it after a visit to another page', async () => {
+    await openRefusedLink();
+    for (const step of ['Leave', 'Return']) {
+      workspaceListMock.mockClear();
+      fireEvent.click(screen.getByText(step));
+      await settle();
+    }
+    expect(screen.getByTestId('search').textContent).toBe('?workspace=p-1');
+    expect(screen.getByTestId('refused').textContent).toBe('true');
+  });
+
+  it('forgets the refused link once the user continues', async () => {
+    const view = await openRefusedLink();
+    fireEvent.click(screen.getByText('Continue'));
+    await waitFor(() =>
+      expect(screen.getByTestId('refused').textContent).toBe('false')
+    );
+    view.unmount();
+    workspaceListMock.mockClear();
+    renderAt('/automation-tokens?workspace=p-1');
+    await settle();
+    expect(screen.getByTestId('refused').textContent).toBe('false');
+  });
+
+  it('forgets the refused link once another workspace opens', async () => {
+    (await openRefusedLink()).unmount();
+    for (const id of ['p-2', 'p-1']) {
+      workspaceListMock.mockClear();
+      const view = renderAt(`/automation-tokens?workspace=${id}`);
+      await settle();
+      expect(screen.getByTestId('ws').textContent).toBe(id);
+      expect(screen.getByTestId('refused').textContent).toBe('false');
+      view.unmount();
+    }
+  });
+
+  it('does not report the refused link of another account', async () => {
+    (await openRefusedLink()).unmount();
+    renderAt('/automation-tokens?workspace=p-1', 'user-b');
+    await settle();
+    expect(screen.getByTestId('refused').textContent).toBe('false');
   });
 
   it.each([

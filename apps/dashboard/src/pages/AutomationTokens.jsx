@@ -223,10 +223,10 @@ function WorkspaceTokens({ workspaceId, linkRefused, onContinue }) {
                   title='Check the workspace'
                   description={
                     <>
-                      You cannot open the workspace in this link. You are now in{' '}
-                      <strong>{workspace.name}</strong>. Continue here to manage
-                      its tokens, or choose another workspace at the top of the
-                      page.
+                      The link you opened names a workspace you cannot open. You
+                      are now in <strong>{workspace.name}</strong>. Continue
+                      here to manage its tokens, or choose another workspace at
+                      the top of the page.
                     </>
                   }
                   mb={0}
@@ -470,7 +470,9 @@ export default function AutomationTokens({
           key={workspaceId}
           workspaceId={workspaceId}
           linkRefused={linkRefused}
-          onContinue={() => selectWorkspace(workspaceId, { replace: true })}
+          onContinue={() =>
+            selectWorkspace(workspaceId, { replace: true, confirm: true })
+          }
         />
       )}
       {!workspaceId && (

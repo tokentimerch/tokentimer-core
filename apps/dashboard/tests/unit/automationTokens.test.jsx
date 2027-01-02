@@ -73,11 +73,12 @@ describe('workspace automation token creation', () => {
       screen.getByRole('button', { name: 'Continue in Operations' })
     );
     expect(
-      screen.getByText(/You cannot open the workspace in this link/)
+      screen.getByText(/The link you opened names a workspace you cannot open/)
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create token' })).toBeNull();
     expect(selectWorkspace).toHaveBeenCalledWith('operations', {
       replace: true,
+      confirm: true,
     });
     useWorkspace.mockReturnValue({ workspaceId: 'operations' });
     view.rerender(page());
